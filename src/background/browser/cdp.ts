@@ -1,5 +1,5 @@
 
-import { describeRestrictedUrl } from './tabs.ts';
+import { describeRestrictedUrl, getTab } from './tabs.ts';
 
 async function restrictedReasonFor(tabId: number): Promise<string | null> {
   if (typeof chrome === 'undefined' || !chrome.tabs?.get) return null;
@@ -325,6 +325,9 @@ export class CDPManager {
     if (typeof chrome === 'undefined' || !chrome.scripting || !chrome.scripting.executeScript) {
       return;
     }
+    if (this.attachedTabs.size > 0) return;
+    const tab = await getTab(tabId);
+    if (tab && tab.active === false) return;
 
     const readHeight = async (): Promise<number> => {
       try {

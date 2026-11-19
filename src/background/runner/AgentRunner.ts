@@ -10,9 +10,9 @@ import { runtimeRegistry, type RunRuntime } from './runtimeRegistry.ts';
 import { generateCompletion } from '../llm/index.ts';
 import { inputDispatcher } from '../browser/input.ts';
 import { cdp } from '../browser/cdp.ts';
-import { lastRuntimeError } from '../browser/tabs.ts';
+import { lastRuntimeError, getTab } from '../browser/tabs.ts';
 import { TOP_FRAME } from '../browser/frames.ts';
-import { ensureTarkaGroup, isTabInScope, groupIdForWindow } from '../browser/groups.ts';
+import { ensureTarkaGroup, isTabInScope, groupIdForWindow, type GroupContext } from '../browser/groups.ts';
 import { takeSnapshot } from '../browser/snapshot.ts';
 import { TarkaMCPClient, idleRequestTokens, type CallUsage } from '../mcp/client.ts';
 import { STOPPED_TEXT, partialResultEntry } from '../mcp/historyEntries.ts';
@@ -39,6 +39,12 @@ export interface CompactResult {
   success: boolean;
   error?: string;
   summary?: string;
+}
+
+export interface AgentRunnerOptions {
+  onTabAdopted?: (tabId: number) => void;
+  onTabReleased?: (tabId: number) => void;
+  isGroupClaimed?: (groupId: number) => boolean;
 }
 
 
@@ -104,7 +110,14 @@ export class AgentRunner {
   private chatSaver = new ChatSaver();
 
   public tarkaGroupIds = new Map<number, number>();
+  public sessionTabs = new Set<number>();
   public autoApprovePlan = true;
+  private groupAssigned = false;
+  private options: AgentRunnerOptions;
+  private interactionDepth = 0;
+  private interactionTabId: number | null = null;
+  private lastInteractionAt = 0;
+  private pendingChildTab: { tabId: number; ready: Promise<number | null> } | null = null;
 
   private taskClaimed = false;
   private stopDuringClaim = false;
@@ -128,12 +141,14 @@ export class AgentRunner {
 
   private mcpClient: TarkaMCPClient | null = null;
 
-  constructor(ownerTabId: number, windowId: number | 'default' = 'default') {
+  constructor(ownerTabId: number, windowId: number | 'default' = 'default', options: AgentRunnerOptions = {}) {
     this.ownerTabId = ownerTabId;
     this.sessionId = ownerTabId;
     this.threadId = String(ownerTabId);
     this.windowId = windowId;
     this._activeTabId = ownerTabId;
+    this.options = options;
+    this.sessionTabs.add(ownerTabId);
 
     this.bootId = (typeof crypto !== 'undefined' && crypto.randomUUID)
       ? crypto.randomUUID()
@@ -160,14 +175,69 @@ export class AgentRunner {
 
   set activeTabId(tabId: number | null) {
     this._activeTabId = tabId;
-    this.runtime.tabs.activeTabId = tabId;
+  }
+
+  private groupContext(): GroupContext {
+    return {
+      windowId: this.windowId,
+      groupIds: this.tarkaGroupIds,
+      persist: () => this.persistState(),
+      isGroupClaimed: this.options.isGroupClaimed
+    };
+  }
+
+  adoptTab(tabId: number): void {
+    if (!tabId || this.sessionTabs.has(tabId)) return;
+    this.sessionTabs.add(tabId);
+    this.options.onTabAdopted?.(tabId);
+    void this.persistState();
+  }
+
+  forgetTab(tabId: number): void {
+    if (!this.sessionTabs.delete(tabId)) return;
+    this.options.onTabReleased?.(tabId);
+    void this.persistState();
+  }
+
+  fallbackTabId(excludeTabId?: number): number | null {
+    if (this.ownerTabId !== excludeTabId && this.sessionTabs.has(this.ownerTabId)) return this.ownerTabId;
+    for (const id of this.sessionTabs) {
+      if (id !== excludeTabId) return id;
+    }
+    return null;
+  }
+
+  markInteractionStart(tabId: number): void {
+    this.interactionDepth += 1;
+    this.interactionTabId = tabId;
+    this.lastInteractionAt = Date.now();
+    this.pendingChildTab = null;
+  }
+
+  markInteractionEnd(tabId: number): void {
+    this.interactionDepth = Math.max(0, this.interactionDepth - 1);
+    this.interactionTabId = tabId;
+    this.lastInteractionAt = Date.now();
+  }
+
+  isExpectingChildTab(openerTabId: number): boolean {
+    if (this.status !== 'running' || openerTabId !== this._activeTabId) return false;
+    if (this.interactionDepth > 0) return true;
+    return this.interactionTabId === openerTabId && Date.now() - this.lastInteractionAt < 1500;
+  }
+
+  recordChildTab(tabId: number, ready: Promise<number | null>): void {
+    this.pendingChildTab = { tabId, ready };
+  }
+
+  consumeChildTab(): { tabId: number; ready: Promise<number | null> } | null {
+    const next = this.pendingChildTab;
+    this.pendingChildTab = null;
+    return next;
   }
 
   get tarkaGroupId(): number | null {
-    return groupIdForWindow(
-      { windowId: this.windowId, groupIds: this.tarkaGroupIds, persist: () => this.persistState() },
-      this.windowId
-    );
+    return groupIdForWindow(this.groupContext(), this.windowId);
   }
 
   private createRuntime(): RunRuntime {
@@ -220,10 +290,10 @@ export class AgentRunner {
     const browser = {
       tabInfo: async (tabId: number) => {
         if (typeof chrome === 'undefined' || !chrome.tabs?.get) return null;
-        return new Promise<{ url: string; title: string; windowId: number; groupId: number; status: string } | null>((resolve) => {
+        return new Promise<{ url: string; title: string; windowId: number; groupId: number; status: string; active: boolean } | null>((resolve) => {
           chrome.tabs.get(tabId, (tab) => {
             if (lastRuntimeError() || !tab) resolve(null);
-            else resolve({ url: tab.url ?? '', title: tab.title ?? '', windowId: tab.windowId, groupId: tab.groupId, status: tab.status ?? 'complete' });
+            else resolve({ url: tab.url ?? '', title: tab.title ?? '', windowId: tab.windowId, groupId: tab.groupId, status: tab.status ?? 'complete', active: tab.active === true });
           });
         });
       },
@@ -244,10 +314,24 @@ export class AgentRunner {
       },
       goBack: async (tabId: number) => {
         if (typeof chrome === 'undefined' || !chrome.tabs?.goBack) return;
-        await chrome.tabs.goBack(tabId);
+        try {
+          await chrome.tabs.goBack(tabId);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (!/history|cannot go back/i.test(msg)) throw err;
+        }
       },
-      waitForTabComplete: async (tabId: number, timeoutMs: number) => {
-        await this.waitForTabComplete(tabId, timeoutMs, control.stepSignal());
+      goForward: async (tabId: number) => {
+        if (typeof chrome === 'undefined' || !chrome.tabs?.goForward) return;
+        try {
+          await chrome.tabs.goForward(tabId);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (!/history|cannot go forward/i.test(msg)) throw err;
+        }
+      },
+      waitForTabComplete: async (tabId: number, timeoutMs: number, opts?: { requireNonBlankUrl?: boolean }) => {
+        await this.waitForTabComplete(tabId, timeoutMs, control.stepSignal(), opts);
       },
       waitDomQuiet: async (tabId: number, quietMs: number, maxMs: number) => {
         if (typeof chrome === 'undefined' || !chrome.tabs?.sendMessage) return;
@@ -278,20 +362,24 @@ export class AgentRunner {
         });
       },
       isTabInScope: async (tabId: number) => {
-        if (tabId === this.ownerTabId && this.tarkaGroupIds.size === 0) return true;
-        return await isTabInScope(
-          { windowId: this.windowId, groupIds: this.tarkaGroupIds, persist: () => this.persistState() },
-          tabId
-        );
+        if (tabId === this.ownerTabId && !this.groupAssigned && this.tarkaGroupIds.size === 0) return true;
+        return await isTabInScope(this.groupContext(), tabId);
       }
     };
 
+    const self = this;
     const runtime: RunRuntime = {
       threadId: this.threadId,
       ownerTabId: this.ownerTabId,
       bootId: this.bootId,
       control,
-      tabs: { activeTabId: this._activeTabId, ownerTabId: this.ownerTabId },
+      tabs: {
+        get activeTabId() { return self._activeTabId; },
+        set activeTabId(value: number | null) { self._activeTabId = value; },
+        get ownerTabId() { return self.ownerTabId; },
+        set ownerTabId(value: number) { self.ownerTabId = value; },
+        sessionTabs: this.sessionTabs
+      },
       windowId: this.windowId,
       tarkaGroupIds: this.tarkaGroupIds,
       resumedAfterRestart: false,
@@ -300,6 +388,9 @@ export class AgentRunner {
       browser,
       requestActionConfirmation: (req) => this.requestActionConfirmation(req),
       isOriginApproved: (origin: string) => Boolean(origin) && this.approvedOrigins.has(origin),
+      markInteractionStart: (tabId: number) => this.markInteractionStart(tabId),
+      markInteractionEnd: (tabId: number) => this.markInteractionEnd(tabId),
+      consumeChildTab: () => this.consumeChildTab(),
       emit: {
         enterNode: (name: string) => {
           this.currentPhase = name;
@@ -468,13 +559,16 @@ export class AgentRunner {
   }
 
 
+  async detachAllTabs(): Promise<void> {
+    const ids = new Set<number>(this.sessionTabs);
+    ids.add(this.ownerTabId);
+    if (typeof this._activeTabId === 'number') ids.add(this._activeTabId);
+    await Promise.allSettled(Array.from(ids).map((id) => cdp.detach(id)));
+  }
+
   private async detachIfDone(): Promise<void> {
     if (this.status === 'running' || this.status === 'paused') return;
-    const ids = new Set<number>([this.ownerTabId]);
-    if (typeof this._activeTabId === 'number') ids.add(this._activeTabId);
-
-
-    await Promise.allSettled(Array.from(ids).map((id) => cdp.detach(id)));
+    await this.detachAllTabs();
   }
 
   pause(): { success: boolean; error?: string } {
@@ -532,9 +626,11 @@ export class AgentRunner {
       return { success: false, error: 'No task is running or paused.' };
     }
 
-    const targetTabId = this._activeTabId ?? this.ownerTabId;
-    if (targetTabId) {
-      this.runtime.browser.clearBadges(targetTabId);
+    const ids = new Set<number>(this.sessionTabs);
+    ids.add(this.ownerTabId);
+    if (typeof this._activeTabId === 'number') ids.add(this._activeTabId);
+    for (const id of ids) {
+      if (id) void this.runtime.browser.clearBadges(id);
     }
     return { success: true };
   }
@@ -666,10 +762,10 @@ export class AgentRunner {
 
   // Chrome replaces a prerendered tab with a new ID.
   replaceTab(oldTabId: number, newTabId: number): void {
+    if (this.sessionTabs.delete(oldTabId)) this.sessionTabs.add(newTabId);
     if (this.ownerTabId === oldTabId) {
       this.ownerTabId = newTabId;
       this.runtime.ownerTabId = newTabId;
-      this.runtime.tabs.ownerTabId = newTabId;
       this.rekeyThread(newTabId);
     }
     if (this._activeTabId === oldTabId) this.activeTabId = newTabId;
@@ -724,6 +820,7 @@ export class AgentRunner {
     this.pauseReason = null;
     this.stepCount = 0;
     this.stateVersion = 0;
+    if (this.sessionTabs.has(this.ownerTabId)) this.activeTabId = this.ownerTabId;
     this.runtime.typedTexts = [];
     this.runtime.navigatedFrom = null;
     void this.meta.clear();
@@ -796,6 +893,7 @@ export class AgentRunner {
     this.status = 'idle';
     this.pauseReason = null;
     this.stepCount = stepCountOf(this.history);
+    if (this.sessionTabs.has(this.ownerTabId)) this.activeTabId = this.ownerTabId;
     this.dirty = true;
     Logger.event('agent', 'AgentRunner', `Opened the saved chat "${this.chatTitle}" on tab [${this.ownerTabId}]`, { chatId: this.chatId, rows: this.history.length, cutOff: saved.status === 'running' || saved.status === 'paused' });
     this.notifyStateChange();
@@ -917,7 +1015,8 @@ export class AgentRunner {
     await this.meta.writeImmediate({
       stateVersion: this.stateVersion,
       tarkaGroupIds: Array.from(this.tarkaGroupIds.entries()) as [number, number][],
-      aliases: [],
+      aliases: Array.from(this.sessionTabs).filter((id) => id !== this.ownerTabId),
+      groupAssigned: this.groupAssigned,
       pauseDetach: null,
       lastBeatAt: Date.now()
     });
@@ -925,41 +1024,51 @@ export class AgentRunner {
 
 
   async ensureTarkaGroup(tabId: number, explicitWindowId?: number) {
-    return await ensureTarkaGroup(
-      { windowId: this.windowId, groupIds: this.tarkaGroupIds, persist: () => this.persistState() },
-      tabId,
-      explicitWindowId
-    );
+    const groupId = await ensureTarkaGroup(this.groupContext(), tabId, explicitWindowId);
+    if (groupId) {
+      const wasAssigned = this.groupAssigned;
+      this.groupAssigned = true;
+      if (!wasAssigned) void this.persistState();
+    }
+    return groupId;
   }
 
-  async waitForTabComplete(tabId: number, timeoutMs = 15000, signal?: AbortSignal): Promise<void> {
+  async waitForTabComplete(
+    tabId: number,
+    timeoutMs = 15000,
+    signal?: AbortSignal,
+    opts?: { requireNonBlankUrl?: boolean }
+  ): Promise<void> {
     if (signal?.aborted) return;
     if (typeof chrome === 'undefined' || !chrome.tabs?.onUpdated) return;
+    const requireUrl = opts?.requireNonBlankUrl === true;
+    const ready = (status?: string, url?: string): boolean => {
+      if (status !== 'complete') return false;
+      if (!requireUrl) return true;
+      return Boolean(url) && url !== 'about:blank';
+    };
     try {
       await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('Tab load timeout')), timeoutMs);
-        const listener = (updatedTabId: number, changeInfo: any) => {
-          if (updatedTabId !== tabId) return;
-          if (changeInfo.status === 'complete') {
-            chrome.tabs.onUpdated.removeListener(listener);
-            clearTimeout(timer);
-            resolve();
-          }
-        };
-        chrome.tabs.onUpdated.addListener(listener);
-        signal?.addEventListener('abort', () => {
+        let settled = false;
+        const finish = (err?: Error) => {
+          if (settled) return;
+          settled = true;
           chrome.tabs.onUpdated.removeListener(listener);
           clearTimeout(timer);
-          resolve();
-        });
+          if (err) reject(err);
+          else resolve();
+        };
+        const timer = setTimeout(() => finish(new Error('Tab load timeout')), timeoutMs);
+        const listener = (updatedTabId: number, changeInfo: { status?: string; url?: string }, tab?: chrome.tabs.Tab) => {
+          if (updatedTabId !== tabId) return;
+          if (ready(changeInfo.status ?? tab?.status, changeInfo.url ?? tab?.url)) finish();
+        };
+        chrome.tabs.onUpdated.addListener(listener);
+        signal?.addEventListener('abort', () => finish(), { once: true });
         // Chrome can finish loading before the listener is registered.
         chrome.tabs.get?.(tabId, (tab) => {
           if (chrome.runtime?.lastError) return;
-          if (tab?.status === 'complete') {
-            chrome.tabs.onUpdated.removeListener(listener);
-            clearTimeout(timer);
-            resolve();
-          }
+          if (ready(tab?.status, tab?.url)) finish();
         });
       });
     } catch {
@@ -986,10 +1095,7 @@ export class AgentRunner {
 
 
   groupIdForWindow(windowId: number): number | null {
-    return groupIdForWindow(
-      { windowId: this.windowId, groupIds: this.tarkaGroupIds, persist: () => this.persistState() },
-      windowId
-    );
+    return groupIdForWindow(this.groupContext(), windowId);
   }
 
   private notifyStateChange(extra?: Record<string, any>) {
@@ -1089,7 +1195,20 @@ export class AgentRunner {
       const saved = await this.meta.read();
 
 
-      if (saved) this.restoreGroupMap(saved.tarkaGroupIds || []);
+      if (saved) {
+        this.restoreGroupMap(saved.tarkaGroupIds || []);
+        if (saved.groupAssigned === true || (saved.tarkaGroupIds && saved.tarkaGroupIds.length > 0)) {
+          this.groupAssigned = true;
+        }
+        const aliases = Array.isArray(saved.aliases) ? saved.aliases : [];
+        for (const aliasId of aliases) {
+          if (typeof aliasId !== 'number' || aliasId === this.ownerTabId || this.sessionTabs.has(aliasId)) continue;
+          const liveTab = await getTab(aliasId);
+          if (!liveTab) continue;
+          this.sessionTabs.add(aliasId);
+          this.options.onTabAdopted?.(aliasId);
+        }
+      }
     } catch {
 
     }

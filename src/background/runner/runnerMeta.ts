@@ -9,6 +9,7 @@ export interface RunnerMeta {
   stateVersion: number;
   tarkaGroupIds: [windowId: number, groupId: number][];
   aliases: number[];
+  groupAssigned?: boolean;
   pauseDetach: { tabIds: number[]; at: number } | null;
   lastBeatAt: number;
   evidence?: any;

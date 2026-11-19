@@ -5,6 +5,7 @@ export interface GroupContext {
   windowId?: number | 'default';
   groupIds: Map<number | 'default' | any, number>;
   persist(): void | Promise<void>;
+  isGroupClaimed?: (groupId: number) => boolean;
 }
 
 export function groupIdForWindow(ctx: GroupContext, windowId: number | 'default'): number | null {
@@ -118,7 +119,7 @@ export async function ensureTarkaGroup(
           resolve(g ?? null);
         });
       });
-      if (currentGrp && currentGrp.title === 'Tarka') {
+      if (currentGrp && currentGrp.title === 'Tarka' && !ctx.isGroupClaimed?.(tab.groupId)) {
         ctx.groupIds.set(windowId, tab.groupId);
         try { ctx.persist(); } catch (_) {}
         return tab.groupId;

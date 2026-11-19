@@ -941,7 +941,10 @@ export class TarkaMCPClient {
     const args = toolArguments(toolCall.function.arguments);
     const name = toolCall.function.name;
     const tabId = this.runtime.tabs.activeTabId ?? this.runtime.tabs.ownerTabId;
-    const sentence = describeStep(name, args, this.server.elementLabel(tabId, args.element_id));
+    const preElementLabel = args.element_id !== undefined && args.element_id !== null
+      ? this.server.elementLabel(tabId, args.element_id)
+      : '';
+    const sentence = describeStep(name, args, preElementLabel);
     const started = Date.now();
 
     const logStep = (ok: boolean, text: string, extra: Record<string, unknown> = {}) => {
@@ -1039,15 +1042,22 @@ export class TarkaMCPClient {
 
     const resultText = result.text || '';
     const ok = !result.isError;
+    const afterTabId = this.runtime.tabs.activeTabId ?? this.runtime.tabs.ownerTabId;
+    const afterInfo = afterTabId ? await this.runtime.browser.tabInfo(afterTabId).catch(() => null) : null;
+    const pageUrl = afterInfo?.url || '';
+    if (afterInfo) {
+      if (afterInfo.url) this.currentPageUrl = afterInfo.url;
+      if (afterInfo.title) this.currentPageTitle = afterInfo.title;
+    }
     logStep(ok, resultText, {
-      page: { url: this.currentPageUrl },
+      page: { url: pageUrl || this.currentPageUrl },
       ...(result.image ? { picture: { width: result.image.imageWidth, height: result.image.imageHeight, mediaType: result.image.mediaType } } : {})
     });
     if (name === 'take_screenshot') {
       this.runner.recordEntry(screenshotResultEntry(this.step, ok, summarizeToolResult(resultText), result.image));
     } else {
 
-      const label = args.element_id !== undefined && args.element_id !== null ? elementRowLabel(this.server.elementLabel(tabId, args.element_id)) : (result.label || '');
+      const label = preElementLabel ? elementRowLabel(preElementLabel) : (result.label || '');
       this.runner.recordEntry(executionResultEntry(this.step, ok, summarizeToolResult(resultText), undefined, label || undefined));
     }
     if (result.image) this.sawPicture = true;
@@ -1057,7 +1067,6 @@ export class TarkaMCPClient {
       return { done: true, content: resultText, image: result.image, table };
     }
 
-    const pageUrl = tabId ? (await this.runtime.browser.tabInfo(tabId).catch(() => null))?.url || '' : '';
     this.runner.noteRunData?.({ records: this.records, pageUrl });
     const guard = this.progress.record(name, args, resultText, {
       url: pageUrl,

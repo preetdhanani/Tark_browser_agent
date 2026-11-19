@@ -1,7 +1,7 @@
 
 import { describeRestrictedUrl } from './tabs.ts';
 import { checkWebUrl } from '../research/urlPolicy.ts';
-import { inputDispatcher } from './input.ts';
+import { inputDispatcher, type DispatchResult } from './input.ts';
 import type { ExecResult, RunRuntime } from '../runner/runtimeRegistry.ts';
 import type { EffectDetail, OneShot } from '../types.ts';
 
@@ -182,29 +182,51 @@ export async function executeAction(
     }
   };
 
+  const isInteractive = verb === 'click' || verb === 'click_at' || verb === 'type' || verb === 'press_key';
+  if (isInteractive) deps.runRuntime?.markInteractionStart?.(tabId);
   try {
     const urlBefore = await getTabUrl(tabId);
     const isNav = verb === 'navigate' || verb === 'go_back' || verb === 'go_forward';
 
-    const res = deps.dispatchAction
-      ? await deps.dispatchAction(tabId, action, { docId: deps.docId, signal })
-      : await inputDispatcher.dispatchAction(tabId, action, {
-          docId: deps.docId,
-          signal,
-          sleep:
-            deps.sleep ??
-            ((ms, s) =>
-              deps.runRuntime?.clock
-                ? deps.runRuntime.clock.sleep(ms, s)
-                : new Promise((r) => setTimeout(r, ms))),
-          control: deps.runRuntime
-            ? {
-                stopRequested: deps.runRuntime.control.stopRequested,
-                pauseRequested: deps.runRuntime.control.pauseRequested,
-                signal,
-              }
-            : undefined,
-        });
+    const dispatchBrowserNav = async (): Promise<DispatchResult | null> => {
+      const browser = deps.runRuntime?.browser;
+      if (deps.dispatchAction || !browser) return null;
+      if (verb === 'navigate' && typeof browser.navigate === 'function') {
+        await browser.navigate(tabId, String(action.url));
+        return { success: true, message: `Navigating to ${String(action.url)}`, via: 'background', effect: 'none' };
+      }
+      if (verb === 'go_back' && typeof browser.goBack === 'function') {
+        await browser.goBack(tabId);
+        return { success: true, message: 'Going back', via: 'background', effect: 'none' };
+      }
+      if (verb === 'go_forward' && typeof browser.goForward === 'function') {
+        await browser.goForward(tabId);
+        return { success: true, message: 'Going forward', via: 'background', effect: 'none' };
+      }
+      return null;
+    };
+
+    const navRes = isNav ? await dispatchBrowserNav() : null;
+    const res = navRes
+      ?? (deps.dispatchAction
+        ? await deps.dispatchAction(tabId, action, { docId: deps.docId, signal })
+        : await inputDispatcher.dispatchAction(tabId, action, {
+            docId: deps.docId,
+            signal,
+            sleep:
+              deps.sleep ??
+              ((ms, s) =>
+                deps.runRuntime?.clock
+                  ? deps.runRuntime.clock.sleep(ms, s)
+                  : new Promise((r) => setTimeout(r, ms))),
+            control: deps.runRuntime
+              ? {
+                  stopRequested: deps.runRuntime.control.stopRequested,
+                  pauseRequested: deps.runRuntime.control.pauseRequested,
+                  signal,
+                }
+              : undefined,
+          }));
 
     const viaSynthetic = res.via === 'synthetic';
     let effect =
@@ -282,5 +304,7 @@ export async function executeAction(
       via: verb === 'navigate' || verb === 'go_back' || verb === 'go_forward' ? 'background' : 'synthetic',
       effect: 'none',
     };
+  } finally {
+    if (isInteractive) deps.runRuntime?.markInteractionEnd?.(tabId);
   }
 }

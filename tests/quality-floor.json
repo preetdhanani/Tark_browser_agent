@@ -13,7 +13,7 @@
     "counts src, sidepanel, content and scripts, and counts a catch with an empty body even when the",
     "braces are on separate lines."
   ],
-  "anyOrUnknown": 323,
+  "anyOrUnknown": 319,
   "asCasts": 289,
   "asUnknownAs": 24,
   "emptyCatch": 69,
@@ -25,7 +25,7 @@
   },
   "timers": {
     "src/background/background.ts": {
-      "setTimeout": 1,
+      "setTimeout": 0,
       "setInterval": 1,
       "requestAnimationFrame": 0
     },

@@ -1,6 +1,7 @@
 import { takeSnapshot } from '../browser/snapshot.ts';
 import { TOP_FRAME, readFrameTexts } from '../browser/frames.ts';
-import { executeAction } from '../browser/execute.ts';
+import { executeAction, LOAD_COMPLETE_MAX_MS, SETTLE_QUIET_MAX_MS, tabGoneText } from '../browser/execute.ts';
+import { describeRestrictedUrl } from '../browser/tabs.ts';
 import { cdp } from '../browser/cdp.ts';
 import { captureScreenshot, ScreenshotError, chromePagePort, type ScreenshotDeps } from '../browser/screenshot.ts';
 import { checkFrame, imageToViewport, isInsideFrame, makeFrame, outOfFrameMessage, type CoordinateFrame } from '../browser/screenshotFrame.ts';
@@ -440,12 +441,74 @@ export class TarkaMCPServer {
     }
   }
 
+  private async tabInScope(tabId: number, rt: RunRuntime): Promise<boolean> {
+    if (typeof rt.browser.isTabInScope !== 'function') return false;
+    return await rt.browser.isTabInScope(tabId).catch(() => false);
+  }
+
+  private async assertTabAccessible(tabId: number, rt: RunRuntime): Promise<ToolOutcome | null> {
+    const info = await rt.browser.tabInfo(tabId).catch(() => null);
+    if (!info) return { text: `Error: ${tabGoneText(tabId)}`, isError: true };
+    const restricted = describeRestrictedUrl(info.url ?? '');
+    if (restricted) return { text: `Error: Refused by security policy: ${restricted}`, isError: true };
+    if (!(await this.tabInScope(tabId, rt))) {
+      return {
+        text: 'Error: Refused by security policy: that tab is outside this run\'s scope (it is not in the run\'s tab sandbox), so no action was sent to it.',
+        isError: true
+      };
+    }
+    return null;
+  }
+
+  private clearPageCache(tabId: number): void {
+    this.elementLines.delete(tabId);
+    this.frames.delete(tabId);
+  }
+
+  private async afterInteractiveAction(
+    tabId: number,
+    rt: RunRuntime,
+    message: string,
+    exec: ExecResult | undefined,
+    noNavNote = ''
+  ): Promise<ToolOutcome> {
+    const child = rt.consumeChildTab?.() ?? null;
+    if (child) {
+      const childTabId = await Promise.race([
+        child.ready.catch(() => null),
+        rt.clock.sleep(1500).then(() => null)
+      ]);
+      if (childTabId && childTabId !== tabId) {
+        await rt.browser.waitForTabComplete(childTabId, LOAD_COMPLETE_MAX_MS, { requireNonBlankUrl: true }).catch(() => undefined);
+        await rt.browser.waitDomQuiet(childTabId, 300, SETTLE_QUIET_MAX_MS).catch(() => undefined);
+        const childInfo = await rt.browser.tabInfo(childTabId).catch(() => null);
+        if (childInfo && await this.tabInScope(childTabId, rt)) {
+          rt.tabs.activeTabId = childTabId;
+          const arrived = await this.arrivedPageText(childTabId, rt);
+          return await this.observed(
+            childTabId,
+            `${message}\nOpened new tab [${childTabId}] (${childInfo.title || 'Untitled'}, ${childInfo.url || ''}) and switched active tab to [${childTabId}] (previous tab [${tabId}] is still open).${arrived}`,
+            exec
+          );
+        }
+      }
+    }
+    if (exec?.effect === 'url_changed') {
+      this.clearPageCache(tabId);
+      const arrived = await this.arrivedPageText(tabId, rt);
+      return await this.observed(tabId, `${message}${arrived}`, exec);
+    }
+    return await this.observed(tabId, `${message}${noNavNote}`, exec);
+  }
+
   private async executeTool(name: string, args: any, tabId: number): Promise<ToolOutcome> {
     const rt = this.runtime!;
     if (name !== 'type' && name !== 'click') this.lastTyped.delete(tabId);
 
     switch (name) {
       case 'read_page': {
+        const blocked = await this.assertTabAccessible(tabId, rt);
+        if (blocked) return blocked;
         const part = readPagePart(args?.part);
         if (part === null) return { text: `Error: part must be a whole number from 1 up, got ${JSON.stringify(args?.part)}.`, isError: true };
         const hasId = args?.element_id !== undefined && args?.element_id !== null;
@@ -465,8 +528,10 @@ export class TarkaMCPServer {
       }
 
       case 'get_page_elements': {
+        const blocked = await this.assertTabAccessible(tabId, rt);
+        if (blocked) return blocked;
         const snapshot = await takeSnapshot(tabId, { showBadges: false, maxElements: 100 }, {
-          isTabInScope: async () => true,
+          isTabInScope: (id) => this.tabInScope(id, rt),
           sleep: (ms) => rt.clock.sleep(ms)
         });
         this.elementLines.set(tabId, elementLinesById(snapshot.elementsText || ''));
@@ -474,6 +539,8 @@ export class TarkaMCPServer {
       }
 
       case 'find': {
+        const blocked = await this.assertTabAccessible(tabId, rt);
+        if (blocked) return blocked;
         const query = String(args?.query ?? '').trim();
         if (!query) return { text: 'Error: find needs a query: the plain words to look for, such as "next page".', isError: true };
         const outcome = await this.run(tabId, { action: 'find_element', query }, rt);
@@ -494,6 +561,8 @@ export class TarkaMCPServer {
       case 'click': {
         const refusal = coordinateClickRefusal(args);
         if (refusal) return { text: refusal, isError: true };
+        const blocked = await this.assertTabAccessible(tabId, rt);
+        if (blocked) return blocked;
         if (args?.element_id === undefined || args?.element_id === null) {
           return await this.clickAtCoordinates(tabId, args, rt);
         }
@@ -504,11 +573,18 @@ export class TarkaMCPServer {
         const outcome = await this.run(tabId, { action: 'click', element_id: args.element_id }, rt);
         if (!outcome.ok) return outcome.result;
         this.lastTyped.delete(tabId);
-        const arrived = outcome.exec?.effect === 'url_changed' ? await this.arrivedPageText(tabId, rt) : linkNotOpenedNote(target);
-        return await this.observed(tabId, `Clicked element [${args.element_id}]${args.reason ? `: ${args.reason}` : ''}${arrived}`, outcome.exec);
+        return await this.afterInteractiveAction(
+          tabId,
+          rt,
+          `Clicked element [${args.element_id}]${args.reason ? `: ${args.reason}` : ''}`,
+          outcome.exec,
+          linkNotOpenedNote(target)
+        );
       }
 
       case 'type': {
+        const blocked = await this.assertTabAccessible(tabId, rt);
+        if (blocked) return blocked;
         const hasId = args?.element_id !== undefined && args?.element_id !== null;
         const field = hasId ? this.elementLines.get(tabId)?.get(Number(args.element_id)) || '' : '';
         if (BOT_CHECK_PATTERN.test(field)) return { text: botCheckRefusal(args.element_id, field), isError: true };
@@ -526,24 +602,36 @@ export class TarkaMCPServer {
         }, rt);
         if (!outcome.ok) return outcome.result;
         this.lastTyped.add(tabId);
-        const arrived = outcome.exec?.effect === 'url_changed' ? await this.arrivedPageText(tabId, rt) : '';
         const where = hasId ? `element [${args.element_id}]` : `the focused element${outcome.exec?.label ? ` (${outcome.exec.label})` : ''}`;
         const how = mode === 'append' ? 'Appended to' : 'Typed into';
         const readBack = outcome.exec?.via === 'cdp' ? fieldReadBack(outcome.exec?.fieldText, String(args.text ?? '')) : '';
-        return await this.observed(tabId, `${how} ${where}${mode === 'replace' ? ' (replaced its content)' : ''}${args.submit ? ' and pressed Enter' : ''}${args.reason ? `: ${args.reason}` : ''}${readBack}${arrived}`, outcome.exec);
+        return await this.afterInteractiveAction(
+          tabId,
+          rt,
+          `${how} ${where}${mode === 'replace' ? ' (replaced its content)' : ''}${args.submit ? ' and pressed Enter' : ''}${args.reason ? `: ${args.reason}` : ''}${readBack}`,
+          outcome.exec
+        );
       }
 
       case 'press_key': {
+        const blocked = await this.assertTabAccessible(tabId, rt);
+        if (blocked) return blocked;
         const resolved = resolveKey(args?.key, args?.modifiers);
         if ('error' in resolved) return { text: resolved.error, isError: true };
         const outcome = await this.run(tabId, { action: 'press_key', key: args.key, modifiers: Array.isArray(args.modifiers) ? args.modifiers : [] }, rt);
         if (!outcome.ok) return outcome.result;
-        const arrived = outcome.exec?.effect === 'url_changed' ? await this.arrivedPageText(tabId, rt) : '';
         const label = outcome.exec?.label || resolved.label;
-        return await this.observed(tabId, `Pressed ${label}${args.reason ? `: ${args.reason}` : ''}${arrived}`, outcome.exec);
+        return await this.afterInteractiveAction(
+          tabId,
+          rt,
+          `Pressed ${label}${args.reason ? `: ${args.reason}` : ''}`,
+          outcome.exec
+        );
       }
 
       case 'scroll': {
+        const blocked = await this.assertTabAccessible(tabId, rt);
+        if (blocked) return blocked;
         const direction = args?.direction === 'up' ? 'up' : 'down';
         const action: Record<string, unknown> = { action: 'scroll', direction };
         const hasX = args?.x !== undefined && args?.x !== null;
@@ -566,6 +654,7 @@ export class TarkaMCPServer {
       case 'navigate': {
         const outcome = await this.run(tabId, { action: 'navigate', url: args.url }, rt);
         if (!outcome.ok) return outcome.result;
+        this.clearPageCache(tabId);
         return { text: `Navigated to ${args.url}${args.reason ? `: ${args.reason}` : ''}${await this.arrivedPageText(tabId, rt)}` };
       }
 
@@ -586,6 +675,7 @@ export class TarkaMCPServer {
             ? 'Did not move: there is no earlier page in this tab\'s history.'
             : 'Did not move: there is no later page in this tab\'s history.' };
         }
+        this.clearPageCache(tabId);
         const how = back ? 'Went back in history' : 'Went forward in history';
         return { text: `${how}${args?.reason ? `: ${args.reason}` : ''}${await this.arrivedPageText(tabId, rt)}` };
       }
@@ -779,11 +869,15 @@ export class TarkaMCPServer {
     const outcome = await this.run(tabId, { action: 'click_at', x: point.x, y: point.y }, rt);
     if (!outcome.ok) return outcome.result;
     this.lastTyped.delete(tabId);
-    const arrived = outcome.exec?.effect === 'url_changed' ? await this.arrivedPageText(tabId, rt) : '';
     const where = `(${Number(args.x)}, ${Number(args.y)})${mapped.reading === 'pixels' ? ' in the picture' : mapped.reading === 'fraction' ? ' (a fraction of the picture)' : ' on the 0-1000 scale'}`;
     const snapped = described.snapped ? `, moved ${described.snapped.distance} px onto the control next to it` : '';
     const hit = described.what ? ` - ${described.what}${described.interactive ? '' : ', which is not a control'}` : '';
-    return await this.observed(tabId, `Clicked at ${where}${snapped}${hit}${args.reason ? `: ${args.reason}` : ''}${arrived}`, outcome.exec);
+    return await this.afterInteractiveAction(
+      tabId,
+      rt,
+      `Clicked at ${where}${snapped}${hit}${args.reason ? `: ${args.reason}` : ''}`,
+      outcome.exec
+    );
   }
 
   private async observed(tabId: number, text: string, exec: ExecResult | undefined): Promise<ToolOutcome> {
@@ -791,10 +885,13 @@ export class TarkaMCPServer {
     const line = observationLine(exec?.effectDetail, urlAfter);
     const result: ToolOutcome = { text: `${text}\n${line}` };
     if (!this.visionUnavailable && isLargeChange(exec?.effectDetail)) {
-      const shot = await this.takeScreenshot(tabId);
-      if (shot.image && !shot.isError) {
-        result.image = shot.image;
-        result.text += '\nThe view changed a lot: a fresh screenshot of it is attached.';
+      const info = await this.runtime?.browser.tabInfo(tabId).catch(() => null);
+      if (info?.active !== false) {
+        const shot = await this.takeScreenshot(tabId);
+        if (shot.image && !shot.isError) {
+          result.image = shot.image;
+          result.text += '\nThe view changed a lot: a fresh screenshot of it is attached.';
+        }
       }
     }
     return result;
@@ -875,7 +972,7 @@ export class TarkaMCPServer {
     if (!rt || !tabId) return '';
     try {
       const snapshot = await takeSnapshot(tabId, { showBadges: false, maxElements: 0 }, {
-        isTabInScope: async () => true,
+        isTabInScope: (id) => this.tabInScope(id, rt),
         sleep: (ms) => rt.clock.sleep(ms)
       });
       return snapshot.pageText || '(page has no text)';
@@ -887,7 +984,7 @@ export class TarkaMCPServer {
   private async arrivedPageText(tabId: number, rt: RunRuntime): Promise<string> {
     try {
       const snapshot = await takeSnapshot(tabId, { showBadges: false, maxElements: 0 }, {
-        isTabInScope: async () => true,
+        isTabInScope: (id) => this.tabInScope(id, rt),
         sleep: (ms) => rt.clock.sleep(ms)
       });
       const head = `\n\nNOW ON: ${snapshot.title || 'Untitled'} (${snapshot.url || ''})`;

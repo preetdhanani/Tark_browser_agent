@@ -63,7 +63,8 @@ function makeRuntime(tabId: number | null, ownerTabId = 101): RunRuntime {
         };
       },
       waitForTabComplete: async () => {},
-      waitDomQuiet: async () => {}
+      waitDomQuiet: async () => {},
+      isTabInScope: async () => true
     } as any,
     emit: { enterNode: () => {}, setPhase: () => {} },
     clock,

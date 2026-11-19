@@ -693,7 +693,7 @@
           }
         };
 
-        if (typeof requestAnimationFrame === 'function') {
+        if (typeof requestAnimationFrame === 'function' && !document.hidden) {
           requestAnimationFrame(() => requestAnimationFrame(proceed));
         } else {
           setTimeout(proceed, 10);

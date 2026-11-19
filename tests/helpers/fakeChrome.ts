@@ -378,6 +378,7 @@ class World {
   #nextTabId = 1000;
   #nextWindowId = 1;
   #nextGroupId = 1;
+  #history = new Map<number, { urls: string[]; index: number }>();
   #fx: Effects;
 
   constructor(fx: Effects) {
@@ -528,6 +529,7 @@ class World {
     tab.highlighted = init.highlighted ?? tab.active;
     this.tabs.push(tab);
     this.reindex(windowId);
+    if (tab.url) this.#history.set(tab.id, { urls: [tab.url], index: 0 });
     if (tab.groupId !== -1 && !this.groups.has(tab.groupId)) {
       this.groups.set(tab.groupId, { id: tab.groupId, windowId, title: '', color: 'grey', collapsed: false });
       this.#nextGroupId = Math.max(this.#nextGroupId, tab.groupId + 1);
@@ -607,12 +609,45 @@ class World {
   /** Start a navigation: the URL commits and status goes loading (then complete, unless navigation is 'manual'). */
   navigate(tab: Tab, url: string, how: How): void {
     tab.pendingUrl = url;
+    this.#recordHistory(tab.id, url);
+    this.#commit(tab, url, how);
+  }
+
+  #recordHistory(tabId: number, url: string): void {
+    if (!url) return;
+    const entry = this.#history.get(tabId);
+    if (!entry) {
+      this.#history.set(tabId, { urls: [url], index: 0 });
+      return;
+    }
+    if (entry.urls[entry.index] === url) return;
+    entry.urls = entry.urls.slice(0, entry.index + 1);
+    entry.urls.push(url);
+    entry.index = entry.urls.length - 1;
+  }
+
+  goBack(tab: Tab, how: How): void {
+    const entry = this.#history.get(tab.id);
+    if (!entry || entry.index <= 0) return;
+    entry.index -= 1;
+    const url = entry.urls[entry.index];
+    tab.pendingUrl = url;
+    this.#commit(tab, url, how);
+  }
+
+  goForward(tab: Tab, how: How): void {
+    const entry = this.#history.get(tab.id);
+    if (!entry || entry.index >= entry.urls.length - 1) return;
+    entry.index += 1;
+    const url = entry.urls[entry.index];
+    tab.pendingUrl = url;
     this.#commit(tab, url, how);
   }
 
   #commit(tab: Tab, url: string, how: How): void {
     this.#fx.step(how, () => {
       if (!this.tab(tab.id)) return;
+      if (!this.#history.has(tab.id) && url) this.#history.set(tab.id, { urls: [url], index: 0 });
       tab.url = url;
       delete tab.pendingUrl;
       tab.status = 'loading';
@@ -665,6 +700,11 @@ class World {
     this.#nextTabId = Math.max(this.#nextTabId, id + 1);
     const tab: Tab = { ...old, ...init, id, windowId: old.windowId, index: old.index, groupId: old.groupId, active: old.active, highlighted: old.highlighted };
     this.tabs.splice(this.tabs.indexOf(old), 1, tab);
+    const hist = this.#history.get(oldId);
+    if (hist) {
+      this.#history.delete(oldId);
+      this.#history.set(id, hist);
+    }
     this.#fx.fire(how, 'tabs.onReplaced', id, oldId);
     return tab;
   }
@@ -672,6 +712,7 @@ class World {
   removeTab(id: number, how: How, windowClosing = false): void {
     const tab = this.mustTab(id);
     this.tabs.splice(this.tabs.indexOf(tab), 1);
+    this.#history.delete(id);
     this.reindex(tab.windowId);
     this.#fx.fire(how, 'tabs.onRemoved', id, { windowId: tab.windowId, isWindowClosing: windowClosing });
     if (tab.groupId !== -1) this.#dropGroupIfEmpty(tab.groupId, how);
@@ -939,6 +980,7 @@ function buildTabs(ctx: Ctx, opts: TabsOptions): Built {
     onRemoved: ctx.event('tabs.onRemoved'),
     onActivated: ctx.event('tabs.onActivated'),
     onReplaced: ctx.event('tabs.onReplaced'),
+    onAttached: ctx.event('tabs.onAttached'),
     get: call('get', (tabId: unknown) => snapshot(world.mustTab(intArg('tabs.get', tabId)))),
     query: call('query', (q: unknown = {}) => {
       if (!isObject(q)) throw invalid('tabs.query');
@@ -965,6 +1007,16 @@ function buildTabs(ctx: Ctx, opts: TabsOptions): Built {
       const tab = typeof tabId === 'number' ? world.mustTab(tabId) : world.activeTab();
       if (!tab) throw new ChromeError('No active tab to reload.');
       world.navigate(tab, tab.url, 'later');
+    }),
+    goBack: call('goBack', (tabId?: unknown) => {
+      const tab = typeof tabId === 'number' ? world.mustTab(tabId) : world.activeTab();
+      if (!tab) throw new ChromeError('No active tab to go back.');
+      world.goBack(tab, 'later');
+    }),
+    goForward: call('goForward', (tabId?: unknown) => {
+      const tab = typeof tabId === 'number' ? world.mustTab(tabId) : world.activeTab();
+      if (!tab) throw new ChromeError('No active tab to go forward.');
+      world.goForward(tab, 'later');
     }),
     group: call('group', (details: unknown) => {
       const o = checkKeys('tabs.group', details, ['tabIds', 'groupId', 'createProperties']);

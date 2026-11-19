@@ -52,12 +52,13 @@ export interface ExecResult {
 }
 
 export interface BrowserPort {
-  tabInfo(tabId: number): Promise<{ url: string; title: string; windowId: number; groupId: number; status: string } | null>;
+  tabInfo(tabId: number): Promise<{ url: string; title: string; windowId: number; groupId: number; status: string; active?: boolean } | null>;
   snapshot(tabId: number, opts: { showBadges: boolean; maxElements: number }): Promise<unknown>;
   navigate(tabId: number, url: string): Promise<void>;
   reload(tabId: number): Promise<void>;
   goBack(tabId: number): Promise<void>;
-  waitForTabComplete(tabId: number, ms: number): Promise<void>;
+  goForward(tabId: number): Promise<void>;
+  waitForTabComplete(tabId: number, ms: number, opts?: { requireNonBlankUrl?: boolean }): Promise<void>;
   waitDomQuiet(tabId: number, quietMs: number, maxMs: number): Promise<void>;
   cdp: {
     ensureAttached(tabId: number): Promise<{ mode: 'cdp' | 'synthetic'; reason: string | null }>;
@@ -87,7 +88,7 @@ export interface RunRuntime {
   ownerTabId: number;
   bootId: string;
   control: RunControl;
-  tabs: { activeTabId: number | null; ownerTabId: number };
+  tabs: { activeTabId: number | null; ownerTabId: number; sessionTabs?: ReadonlySet<number> };
   windowId: number | 'default';
   tarkaGroupIds: Map<number, number>;
   resumedAfterRestart: boolean;
@@ -105,6 +106,9 @@ export interface RunRuntime {
   finishPolicy?: (ctx: GateContext) => GateDecision;
   requestActionConfirmation?: (req: ActionConfirmationRequest) => Promise<boolean>;
   isOriginApproved?: (origin: string) => boolean;
+  markInteractionStart?: (tabId: number) => void;
+  markInteractionEnd?: (tabId: number) => void;
+  consumeChildTab?: () => { tabId: number; ready: Promise<number | null> } | null;
   typedTexts?: string[];
   navigatedFrom?: { site: string; before: string } | null;
 }

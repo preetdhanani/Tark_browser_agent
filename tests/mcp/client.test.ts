@@ -103,7 +103,8 @@ function makeRuntime(activeTabId: number | null = 101): RunRuntime {
         return { url: tab.url ?? '', title: tab.title ?? '', windowId: tab.windowId, groupId: tab.groupId ?? -1, status: tab.status ?? 'complete' };
       },
       waitForTabComplete: async () => {},
-      waitDomQuiet: async () => {}
+      waitDomQuiet: async () => {},
+      isTabInScope: async () => true
     } as any,
     emit: { enterNode: () => {}, setPhase: () => {} },
     clock

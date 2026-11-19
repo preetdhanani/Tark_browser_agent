@@ -58,7 +58,29 @@ export interface BackgroundSession {
   ownerTabId: number;
 }
 
+interface PendingChildTab {
+  session: BackgroundSession;
+  groupPromise: Promise<number | null>;
+  resolve: (tabId: number | null) => void;
+}
+
 const sessions = new Map<number, BackgroundSession>();
+const pendingChildTabs = new Map<number, PendingChildTab>();
+
+function settlePendingChild(tabId: number, result: number | null): void {
+  const pending = pendingChildTabs.get(tabId);
+  if (!pending) return;
+  pendingChildTabs.delete(tabId);
+  pending.resolve(result);
+}
+
+function clearPendingChildrenForSession(session: BackgroundSession): void {
+  for (const [tabId, pending] of Array.from(pendingChildTabs.entries())) {
+    if (pending.session !== session) continue;
+    pendingChildTabs.delete(tabId);
+    pending.resolve(null);
+  }
+}
 
 function adoptTabIntoSession(session: BackgroundSession, tabId?: number | null): void {
   if (!tabId || sessions.get(tabId) === session) return;
@@ -69,23 +91,46 @@ function adoptTabIntoSession(session: BackgroundSession, tabId?: number | null):
 const START_URL = 'https://www.google.com';
 
 function getOrCreateSession(tabId: number, windowId?: number): BackgroundSession {
-  let session = sessions.get(tabId);
-  if (session) return session;
+  const existing = sessions.get(tabId);
+  if (existing) return existing;
 
-  const engine = new AgentRunner(tabId, windowId);
+  let session: BackgroundSession | undefined;
+  const engine = new AgentRunner(tabId, windowId, {
+    onTabAdopted: (adoptedId) => {
+      if (!session) return;
+      adoptTabIntoSession(session, adoptedId);
+      setPanelVisibility(adoptedId, true);
+    },
+    onTabReleased: (releasedId) => {
+      if (!session || releasedId === session.ownerTabId) return;
+      if (sessions.get(releasedId) === session) sessions.delete(releasedId);
+      setPanelVisibility(releasedId, false);
+    },
+    isGroupClaimed: (groupId) => {
+      for (const other of new Set(sessions.values())) {
+        if (session && other === session) continue;
+        for (const gid of other.engine.tarkaGroupIds.values()) {
+          if (gid === groupId) return true;
+        }
+      }
+      return false;
+    }
+  });
   session = { engine, ports: new Set<chrome.runtime.Port>(), lastBroadcastHadNoListeners: false, ownerTabId: tabId };
   sessions.set(tabId, session);
 
+  const created = session;
   engine.setStateChangeCallback((state) => {
-    broadcastToSession(session!, 'STATE_UPDATE', state);
+    broadcastToSession(created, 'STATE_UPDATE', state);
     syncKeepaliveAlarm();
   });
 
   Logger.debug('Background', `[SESSION_CREATED] New session for tab [${tabId}].`);
-  return session;
+  return created;
 }
 
 function endSessionForClosedTab(tabId: number): void {
+  settlePendingChild(tabId, null);
   const session = sessions.get(tabId);
   if (!session) {
     AgentRunner.dropStoredState(tabId);
@@ -94,18 +139,29 @@ function endSessionForClosedTab(tabId: number): void {
   sessions.delete(tabId);
 
   if (session.ownerTabId !== tabId) {
+    session.engine.forgetTab(tabId);
     if (session.engine.activeTabId === tabId) {
-      void returnRunToOwnerTab(session, tabId);
+      const nextTabId = session.engine.fallbackTabId(tabId);
+      session.engine.activeTabId = nextTabId;
+      if (nextTabId !== null) {
+        Logger.info('Background', `[TAB_FALLBACK] The working tab [${tabId}] closed. The run continues on tab [${nextTabId}].`);
+      }
+      void verifyFallbackTab(session, nextTabId);
     }
     Logger.debug('Background', `[SESSION_TAB_CLOSED] Tab [${tabId}] closed, but its session lives on in its owner tab [${session.ownerTabId}].`);
     return;
   }
 
+  clearPendingChildrenForSession(session);
   for (const [otherTabId, other] of Array.from(sessions.entries())) {
-    if (other === session) sessions.delete(otherTabId);
+    if (other === session) {
+      sessions.delete(otherTabId);
+      setPanelVisibility(otherTabId, false);
+    }
   }
 
-  session.engine.endRun('stopped', partialResultEntry(TAB_CLOSED_TEXT, 'stopped'));
+  const ended = session.engine.endRun('stopped', partialResultEntry(TAB_CLOSED_TEXT, 'stopped'));
+  if (!ended) void session.engine.detachAllTabs();
   AgentRunner.forgetSession(session.engine.sessionId);
   Logger.debug('Background', `[SESSION_CLOSED] Tab [${tabId}] closed. Its session and persisted state are gone.`);
   syncKeepaliveAlarm();
@@ -135,11 +191,13 @@ function tabStillExists(tabId: number): Promise<boolean> {
   });
 }
 
-async function returnRunToOwnerTab(session: BackgroundSession, closedTabId: number): Promise<void> {
-  const ownerTabId = session.ownerTabId;
-  if (!(await tabStillExists(ownerTabId))) return;
-  session.engine.activeTabId = ownerTabId;
-  Logger.info('Background', `[TAB_FALLBACK] The working tab [${closedTabId}] closed. The run continues on the owner tab [${ownerTabId}].`);
+async function verifyFallbackTab(session: BackgroundSession, candidateId: number | null): Promise<void> {
+  if (candidateId === null) return;
+  if (await tabStillExists(candidateId)) return;
+  session.engine.forgetTab(candidateId);
+  if (session.engine.activeTabId === candidateId) {
+    session.engine.activeTabId = session.engine.fallbackTabId(candidateId);
+  }
 }
 
 if (typeof chrome !== 'undefined') {
@@ -272,7 +330,7 @@ function broadcastToAllSidepanels(type: string, payload: unknown): void {
   if (isBroadcastingToAll) return;
   isBroadcastingToAll = true;
   try {
-    for (const session of sessions.values()) {
+    for (const session of new Set(sessions.values())) {
       broadcastToSession(session, type, payload);
     }
   } finally {
@@ -332,8 +390,10 @@ function syncKeepaliveAlarm(): void {
 }
 
 function tabsInUse(): Set<number> {
-  const ids = new Set<number>(sessions.keys());
-  for (const session of sessions.values()) {
+  const ids = new Set<number>();
+  for (const session of new Set(sessions.values())) {
+    if (session.engine.status !== 'running' && session.engine.status !== 'paused') continue;
+    for (const id of session.engine.sessionTabs) ids.add(id);
     const active = session.engine.activeTabId;
     if (typeof active === 'number') ids.add(active);
   }
@@ -363,6 +423,27 @@ function releaseUserTabFromGroup(tab: chrome.tabs.Tab, groupIdForThisWindow?: nu
   });
 }
 
+function finalizePendingChild(
+  tabId: number,
+  session: BackgroundSession,
+  groupPromise: Promise<number | null>,
+  resolve: (id: number | null) => void
+): void {
+  void groupPromise.then((gid) => {
+    if (!sessions.has(tabId) || session.engine.status !== 'running') {
+      resolve(null);
+      return;
+    }
+    if (gid !== null || session.engine.tarkaGroupIds.size === 0) {
+      Logger.debug('Background', `[NEW_TAB_DETECTED] Automation switching to newly opened Tab ID [${tabId}]`);
+      session.engine.activeTabId = tabId;
+      resolve(tabId);
+    } else {
+      resolve(null);
+    }
+  }, () => resolve(null));
+}
+
 if (typeof chrome !== 'undefined' && chrome.tabs) {
   if (chrome.tabs.onCreated) {
     chrome.tabs.onCreated.addListener((tab: chrome.tabs.Tab) => {
@@ -374,8 +455,7 @@ if (typeof chrome !== 'undefined' && chrome.tabs) {
       const groupIdForThisWindow = session.engine.groupIdForWindow(tab.windowId);
 
       const openedByThisSession = tab.openerTabId !== undefined
-        && tab.openerTabId === session.engine.activeTabId
-        && session.engine.status === 'running';
+        && session.engine.isExpectingChildTab(tab.openerTabId);
       if (!openedByThisSession) {
         if (groupIdForThisWindow) {
           Logger.debug('Background', `[TAB_LEFT_ALONE] Tab [${tab.id}] was opened by the user, not by automation - keeping it outside the 'Tarka' group (window [${tab.windowId}]).`);
@@ -384,30 +464,45 @@ if (typeof chrome !== 'undefined' && chrome.tabs) {
         return;
       }
 
-      if (typeof tab.id === 'number') {
-        adoptTabIntoSession(session, tab.id);
+      if (typeof tab.id !== 'number') return;
+      const childId = tab.id;
+      adoptTabIntoSession(session, childId);
+      session.engine.adoptTab(childId);
+      setPanelVisibility(childId, true);
+
+      const groupPromise = session.engine.ensureTarkaGroup(childId, tab.windowId).catch(() => null);
+      const initialUrl = tab.url || tab.pendingUrl || '';
+      const ready = new Promise<number | null>((resolve) => {
+        if (isValidWebTab({ url: initialUrl })) {
+          finalizePendingChild(childId, session, groupPromise, resolve);
+        } else {
+          pendingChildTabs.set(childId, { session, groupPromise, resolve });
+        }
+      });
+      session.engine.recordChildTab(childId, ready);
+    });
+  }
+
+  if (chrome.tabs.onUpdated) {
+    chrome.tabs.onUpdated.addListener((tabId, changeInfo, updatedTab) => {
+      const pending = pendingChildTabs.get(tabId);
+      if (!pending) return;
+      const url = changeInfo.url || updatedTab?.url || updatedTab?.pendingUrl || '';
+      if (isValidWebTab({ url })) {
+        pendingChildTabs.delete(tabId);
+        finalizePendingChild(tabId, pending.session, pending.groupPromise, pending.resolve);
+      } else if (changeInfo.status === 'complete' && url && url !== 'about:blank') {
+        pendingChildTabs.delete(tabId);
+        pending.resolve(null);
       }
+    });
+  }
 
-      if (groupIdForThisWindow && typeof chrome.tabs.group === 'function' && typeof tab.id === 'number') {
-        chrome.tabs.group({ tabIds: tab.id, groupId: groupIdForThisWindow }, () => {
-          lastRuntimeError();
-          Logger.debug('Background', `[TAB_SANDBOX] Auto-grouped newly created Tab ID [${tab.id}] into 'Tarka' tab group [${groupIdForThisWindow}] (window [${tab.windowId}])`);
-        });
-      }
-
-      if (typeof tab.id === 'number') setPanelVisibility(tab.id, true);
-
-      if (session.engine.status === 'running' && typeof tab.id === 'number') {
-        const newlyCreatedTabId = tab.id;
-        setTimeout(() => {
-          chrome.tabs.get(newlyCreatedTabId, (createdTab: chrome.tabs.Tab) => {
-            if (lastRuntimeError()) return;
-            if (createdTab && isValidWebTab(createdTab) && typeof createdTab.id === 'number') {
-              Logger.debug('Background', `[NEW_TAB_DETECTED] Automation switching to newly opened Tab ID [${createdTab.id}] (window [${tab.windowId}])`);
-              session.engine.activeTabId = createdTab.id;
-            }
-          });
-        }, 500);
+  if (chrome.tabs.onAttached) {
+    chrome.tabs.onAttached.addListener((tabId, attachInfo) => {
+      const session = sessions.get(tabId);
+      if (session && session.ownerTabId === tabId && typeof attachInfo?.newWindowId === 'number') {
+        session.engine.windowId = attachInfo.newWindowId;
       }
     });
   }
@@ -690,11 +785,18 @@ async function getActiveTab(session: BackgroundSession, requestingTabId?: number
     chrome.tabs.get(id, (t) => { lastRuntimeError(); resolve(t || null); });
   })));
   const live = candidates.filter((t): t is chrome.tabs.Tab => Boolean(t));
-  const focused = live.find((t) => t.active) || live.find((t) => t.id === session.ownerTabId) || live[0] || null;
+  const requested = typeof requestingTabId === 'number' ? live.find((t) => t.id === requestingTabId) || null : null;
+  const validTab = (requested && isValidWebTab(requested) ? requested : null)
+    || live.find((t) => t.active && isValidWebTab(t))
+    || live.find((t) => t.id === session.ownerTabId && isValidWebTab(t))
+    || live.find((t) => isValidWebTab(t))
+    || null;
 
-  if (focused && isValidWebTab(focused)) {
-    return focused;
+  if (validTab) {
+    return validTab;
   }
+
+  const focused = requested || live.find((t) => t.active) || live.find((t) => t.id === session.ownerTabId) || live[0] || null;
 
   if (focused && typeof focused.id === 'number' && isDisposableTab(focused) && typeof chrome !== 'undefined' && chrome.tabs && chrome.tabs.update) {
     const focusedTabId = focused.id;
@@ -735,6 +837,7 @@ async function getActiveTab(session: BackgroundSession, requestingTabId?: number
 
   if (typeof newTab.id === 'number') {
     adoptTabIntoSession(session, newTab.id);
+    session.engine.adoptTab(newTab.id);
   }
 
   if (typeof newTab.id === 'number') {

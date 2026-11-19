@@ -55,6 +55,7 @@ function makeRuntime(
       tabInfo: async () => ({ url: PAGE_URL, title: 'Checkout', windowId: 1, groupId: -1, status: 'complete' }),
       waitForTabComplete: async () => {},
       waitDomQuiet: async () => {},
+      isTabInScope: async () => true,
     } as any,
     emit: { enterNode: () => {}, setPhase: () => {} },
     clock: { now: () => 0, sleep: async () => {} },
