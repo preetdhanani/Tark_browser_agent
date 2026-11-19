@@ -147,7 +147,7 @@ The summary ends with a table per task (runs that succeeded, and the median and 
 
 A task may list the sites it needs (`reachable`): the harness asks each first, and a site that does not answer skips the task with the reason, never a failure.
 
-Four default tasks run on local pages that copy a real case; the model acts on them like on any site.
+Five default tasks run on local pages that copy a real case; the model acts on them like on any site.
 
 | Task | Page | The question |
 | --- | --- | --- |
@@ -155,6 +155,7 @@ Four default tasks run on local pages that copy a real case; the model acts on t
 | `web-credentials-json` | `credentials.html` | a JSON file of the ten certifications with name, issue date and credential URL (the LinkedIn case); the file must hold every one, and an answer that pastes the whole file is printed as a note |
 | `web-chat-chain` | `credentials.html`, then `notebook.html` | how many certifications the page lists (10); after a Compact, in the same chat on a page without the fact: that number times 7, the result only (70) |
 | `web-resume-chat` | `credentials.html` | the JSON file task, stopped by the user after its first `save_data`; after New chat the chat is reopened from Recent tasks and "resume" is typed: the resumed run must hand over the file of all ten certificates |
+| `web-multi-tab-check` | `notebook.html` and `cookie-banner.html` | edit cell 2 without saving, open the cookie banner page in a background tab, accept all cookies to read the headline, close the temporary tab, and confirm cell 2's unsaved edit survived untouched |
 
 ### A follow-up turn in the same chat (`followUp`)
 

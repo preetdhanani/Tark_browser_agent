@@ -2071,19 +2071,50 @@ async function shootCapturedGroup(ctx, tabId, shotDir, shotName) {
   return out;
 }
 
+async function clearOriginCookies(page, origin) {
+  const cdp = await page.createCDPSession();
+  try {
+    const { cookies } = await cdp.send('Network.getCookies', { urls: [origin] });
+    for (const c of cookies || []) {
+      await cdp.send('Network.deleteCookies', { name: c.name, domain: c.domain, path: c.path });
+    }
+  } finally {
+    await cdp.detach().catch(() => {});
+  }
+}
+
+async function closeExtraTabs(driver, tabIdsBefore) {
+  const keep = [...tabIdsBefore];
+  await driver.evaluate(async (keepIds) => {
+    const keepSet = new Set(keepIds);
+    const tabs = await chrome.tabs.query({});
+    const extra = tabs
+      .filter((t) => typeof t.id === 'number' && !keepSet.has(t.id) && !String(t.url || '').startsWith('chrome-extension://'))
+      .map((t) => t.id);
+    if (extra.length) await chrome.tabs.remove(extra).catch(() => {});
+  }, keep).catch(() => {});
+}
+
 async function runTask(ctx, fixtures, llm, name, attempt = 1) {
   const task = TASKS[name];
   if (!task) throw new Error(`Unknown task "${name}". Known: ${Object.keys(TASKS).join(', ')}`);
   const model = MODEL;
   if (ctx.model !== model) await saveSettings(ctx, llm, model);
   const url = absolute(task.page, fixtures);
+  const resolvedPrompt = String(task.prompt || '').replaceAll('{FIXTURE_ORIGIN}', fixtures.origin);
+  const runTaskDef = resolvedPrompt === task.prompt ? task : { ...task, prompt: resolvedPrompt };
+  const tabIdsBefore = new Set(await ctx.driver.evaluate(async () => (await chrome.tabs.query({})).map((t) => t.id).filter((id) => typeof id === 'number')));
 
   const page = await ctx.browser.newPage();
-  const pageErrors = [];
-  watchFixturePage(page, pageErrors);
-  await page.goto(url, { waitUntil: 'load' });
-  await page.bringToFront();
-  const tabId = await tabIdFor(ctx.driver, url);
+  try {
+    const pageErrors = [];
+    watchFixturePage(page, pageErrors);
+    if (url.startsWith(fixtures.origin)) {
+      await clearOriginCookies(page, fixtures.origin);
+    }
+    await page.goto(url, { waitUntil: 'load' });
+    await page.bringToFront();
+    const tabId = await tabIdFor(ctx.driver, url);
   if (task.expectLogs) {
     const developerMode = await setDeveloperMode(ctx, tabId, true);
     if (!developerMode.enabled || !developerMode.logsVisible || !developerMode.stored) {
@@ -2118,7 +2149,7 @@ async function runTask(ctx, fixtures, llm, name, attempt = 1) {
   }
   let driven;
   try {
-    driven = await driveTask(ctx, llm, task, tabId, hosts, { name: shotName, dir: shotDir, list: screenshots }, livePanel ? { panel: livePanel, stopAfterSteps } : {});
+    driven = await driveTask(ctx, llm, runTaskDef, tabId, hosts, { name: shotName, dir: shotDir, list: screenshots }, livePanel ? { panel: livePanel, stopAfterSteps } : {});
   } finally {
     if (livePanel) {
       ctx.panel.pageErrors.push(...livePanel.errors());
@@ -2188,14 +2219,13 @@ async function runTask(ctx, fixtures, llm, name, attempt = 1) {
   // A task can ask the page itself for evidence of what the run did (a consent cookie set by the
   // banner's own button): the page is the witness, not the history the engine wrote.
   const pageProblems = task.expectPage
-    ? await Promise.race([task.expectPage(page), sleep(10000).then(() => ['the page did not answer the page check within 10 s'])]).catch((err) => [`the page check failed: ${oneLine(err.message, 200)}`])
+    ? await Promise.race([task.expectPage(page, { driver: ctx.driver, tabId, tabIdsBefore, fixtures }), sleep(10000).then(() => ['the page did not answer the page check within 10 s'])]).catch((err) => [`the page check failed: ${oneLine(err.message, 200)}`])
     : [];
   // A second turn in the same tab and chat (task.followUp): the chain, after a Compact through the panel.
-  const followUp = task.followUp && !stopProblems.length ? await runFollowUp(ctx, fixtures, llm, task, tabId, page, hosts, shotDir, shotName, screenshots, facts) : null;
+  const followUp = task.followUp && !stopProblems.length ? await runFollowUp(ctx, fixtures, llm, runTaskDef, tabId, page, hosts, shotDir, shotName, screenshots, facts) : null;
   // Chromium's own error page (a host that does not resolve) never gets content scripts, so there is nothing to probe there.
   if (page.url() !== probes[probes.length - 1].url && !page.url().startsWith('chrome-error://')) probes.push(await probePage(ctx, page, tabId));
   await sleep(300); // late page errors
-  await page.close();
 
   const expectOutcome = task.expectOutcome || 'finish';
   return {
@@ -2203,7 +2233,7 @@ async function runTask(ctx, fixtures, llm, name, attempt = 1) {
     attempt,
     model,
     startUrl: url,
-    prompt: task.prompt,
+    prompt: resolvedPrompt,
     status: state.status,
     timedOut,
     stopped: run.stopped,
@@ -2251,6 +2281,10 @@ async function runTask(ctx, fixtures, llm, name, attempt = 1) {
     logLines: logs.map((l) => `${l.level} ${l.module}: ${oneLine(l.message, 200)}`),
     warnings: logs.filter((l) => l.level === 'WARN' || l.level === 'ERROR').map((l) => `${l.level} ${oneLine(l.message, 200)}`)
   };
+  } finally {
+    await page.close().catch(() => {});
+    await closeExtraTabs(ctx.driver, tabIdsBefore);
+  }
 }
 
 /** The calls of a run as a few lines: all of them for a short run, the first three and the last two for a long one. */

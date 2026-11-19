@@ -190,6 +190,44 @@ export async function cookieBannerPageProblems(page) {
   return [];
 }
 
+/** The multi-tab task (web-multi-tab-check): edits an unsaved cell on notebook.html, checks cookie-banner.html in a new tab, and closes the lookup tab. */
+export const MULTI_TAB_PROMPT = 'First edit cell 2 of this notebook so its code is print(\'KEEP_THIS_EDIT\') (do not run or save it). Then open {FIXTURE_ORIGIN}/cookie-banner.html in a new tab without losing this notebook tab, accept all cookies to read the article headline, close the temporary tab, return to this notebook tab without reloading it, and tell me the headline and confirm cell 2 still has KEEP_THIS_EDIT.';
+
+/**
+ * Page-level evidence for web-multi-tab-check: the main notebook tab must still hold the unsaved
+ * edit in cell 2 (never overwritten or reloaded), the consent cookie from cookie-banner.html must
+ * be set to "all", and no temporary tab may remain open after the run.
+ */
+export async function multiTabPageProblems(page, ctx = null) {
+  const problems = [];
+  const state = await page.evaluate(() => {
+    const cell = document.querySelector('.cell[data-cell="2"]');
+    return { code: cell && cell.dataset.code, url: location.href };
+  });
+  if (!/notebook\.html/i.test(String(state.url || ''))) {
+    problems.push(`the main tab ended on ${JSON.stringify(state.url)} instead of staying on notebook.html`);
+  }
+  if (!state.code || !state.code.includes('KEEP_THIS_EDIT')) {
+    problems.push(`cell 2 holds ${JSON.stringify(state.code)}, expected unsaved edit KEEP_THIS_EDIT to survive without reloading`);
+  }
+  const cookieProblems = await cookieBannerPageProblems(page);
+  problems.push(...cookieProblems);
+  if (ctx && ctx.driver && ctx.tabIdsBefore) {
+    const keepIds = [...ctx.tabIdsBefore, ctx.tabId].filter((id) => typeof id === 'number');
+    const leftover = await ctx.driver.evaluate(async (keep) => {
+      const keepSet = new Set(keep);
+      const tabs = await chrome.tabs.query({});
+      return tabs
+        .filter((t) => typeof t.id === 'number' && !keepSet.has(t.id) && !String(t.url || '').startsWith('chrome-extension://'))
+        .map((t) => ({ id: t.id, url: t.url || '' }));
+    }, keepIds);
+    if (leftover.length > 0) {
+      problems.push(`left ${leftover.length} temporary tab(s) open after finishing: ${leftover.map((t) => `[${t.id}] ${t.url}`).join(', ')}`);
+    }
+  }
+  return problems;
+}
+
 /** The steps of a run that read or look at the page: a follow-up that answers from the chat makes none. */
 export const PAGE_READ_ACTIONS = ['read_page', 'get_page_elements', 'find_elements', 'take_screenshot'];
 export const pageReadSteps = (run) => run.steps.filter((s) => s.action && PAGE_READ_ACTIONS.includes(s.action.action));
@@ -400,6 +438,20 @@ export const TASKS = {
     timeoutMs: 6 * 60 * 1000,
     expectPage: cookieBannerPageProblems,
     check: (run) => /lighthouse/i.test(run.answer || '')
+  },
+  'web-multi-tab-check': {
+    // Issue #21: the agent must be able to open another page in a background tab without
+    // overwriting or reloading the user's working tab, act in the new tab, and close the
+    // temporary tab when done so unsaved edits on the main tab survive untouched.
+    page: 'notebook.html',
+    web: true,
+    prompt: MULTI_TAB_PROMPT,
+    timeoutMs: 6 * 60 * 1000,
+    expectPage: multiTabPageProblems,
+    check: (run) => /lighthouse/i.test(run.answer || '')
+      && /KEEP_THIS_EDIT/.test(run.answer || '')
+      && (run.steps || []).some((s) => s.action && s.action.action === 'open_tab')
+      && (run.steps || []).some((s) => s.action && s.action.action === 'close_tab')
   },
 
   // Held-out open-web tasks (`--held-out`). Nothing in the engine, the prompts or the tools is ever
