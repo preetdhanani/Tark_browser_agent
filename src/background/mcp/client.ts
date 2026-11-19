@@ -382,7 +382,19 @@ export function recordFields(records: Array<Record<string, unknown>>): { fields:
   return { fields, empty };
 }
 
-export function formatRunState({ task, planSteps, records, step, maxSteps, sinceProgress, restoredFrom = null }: {
+export function formatRunState({
+  task,
+  planSteps,
+  records,
+  step,
+  maxSteps,
+  sinceProgress,
+  restoredFrom = null,
+  activeTabId = null,
+  ownerTabId = null,
+  pageUrl = '',
+  openTabCount = 0
+}: {
   task: string;
   planSteps: Array<{ text: string; status: string }>;
   records: Array<Record<string, unknown>>;
@@ -391,6 +403,10 @@ export function formatRunState({ task, planSteps, records, step, maxSteps, since
   sinceProgress: number;
 
   restoredFrom?: number | null;
+  activeTabId?: number | null;
+  ownerTabId?: number | null;
+  pageUrl?: string;
+  openTabCount?: number;
 }): string {
   const plan = planSteps.length
     ? planSteps.map((st, i) => `${i + 1} [${st.status === 'completed' ? 'done' : ' '}] ${st.text}`).join('; ')
@@ -401,10 +417,14 @@ export function formatRunState({ task, planSteps, records, step, maxSteps, since
     : 'nothing saved with save_data yet';
   const restored = restoredFrom !== null && records.length ? `; restored from turn ${restoredFrom}` : '';
   const goal = task.length > 300 ? `${task.slice(0, 299)}…` : task;
+  const tabLine = activeTabId !== null
+    ? `Tab: [${activeTabId}]${pageUrl ? ` ${pageUrl}` : ''}${openTabCount > 1 ? ` (${openTabCount} tabs in group; main: [${ownerTabId ?? activeTabId}])` : ''}`
+    : '';
   return [
     `${RUN_STATE_PREFIX} Goal: ${goal}`,
     `Plan: ${plan}`,
     `Collected: ${collected}${restored}`,
+    ...(tabLine ? [tabLine] : []),
     `Steps: ${step} of ${maxSteps}. Steps since the last progress: ${sinceProgress}.`
   ].join('\n');
 }
@@ -426,7 +446,7 @@ export function systemPromptText(p: SystemPromptInput): string {
 
   const coords = coordinateWords(p.space);
   const userRules = p.instructions ? `USER INSTRUCTIONS (from Settings, follow them):\n${p.instructions}\n\n` : '';
-  return `${userRules}You are Tarka, an AI browser agent controlling a Chrome tab.
+  return `${userRules}You are Tarka, an AI browser agent controlling Chrome tabs in a Tarka tab group.
 
 CURRENT CONTEXT:
 - Active tab: ${p.tabId ?? ''}
@@ -452,8 +472,13 @@ ${p.autoApprovePlan ? '' : '   - MANUAL APPROVAL IS ON: call update_plan before 
 4. READING vs ACTING:
    - If answer is on current page: call read_page, then finish. A long page comes in parts: the
      result says "part i of M"; read the next part with read_page {part: i+1}
-   - If action needed: call click/type/scroll/navigate, then continue
-   - navigate, and a click or a type that opens a new page, return the start of the new page's
+   - If action needed: call click/type/scroll/open_tab/navigate, then continue
+   - TABS: When you are working on a page (editor, form, scroll position, results list) and need
+     to check another page, call open_tab instead of navigate so the main tab stays open and
+     untouched. Use list_tabs and switch_tab to move between tabs in your group without reloading
+     them, and close_tab to close temporary tabs you opened when done (unless the user asked to
+     keep them open). Never try to close the main tab
+   - open_tab, navigate, and a click or a type that opens a new page, return the start of the page's
      text with the result. Read it before calling read_page for that page
    - scroll moves the page or the app's main panel and says how far it moved; "Did not move"
      means scrolling further that way is useless
@@ -534,9 +559,9 @@ Example 2 - Click & Download (action task):
   -> find "View PDF" -> click [id] -> finish
 
 Example 3 - Multi-step (planning required):
-  User: "Find cheapest Framework laptop across 3 sites"
-  -> update_plan {plan: ["Search site1", "Search site2", "Search site3", "Compare prices"]}
-  -> (user approves) -> navigate (returns the page text) -> navigate -> ... -> finish
+  User: "Check another site while keeping my current page open"
+  -> update_plan {plan: ["Open the other site in a new tab", "Read what is needed and close the temporary tab", "Return to the main tab and answer"]}
+  -> (user approves) -> open_tab (returns the page text) -> close_tab -> finish
 
 Example 4 - Look at the page (visual task):
   User: "Click the green Download button"
@@ -913,6 +938,7 @@ export class TarkaMCPClient {
   }
 
   runStateText(): string {
+    const activeTabId = this.runtime.tabs.activeTabId ?? this.runtime.tabs.ownerTabId;
     return formatRunState({
       task: this.task,
       planSteps: this.runner.planSteps,
@@ -920,7 +946,11 @@ export class TarkaMCPClient {
       step: this.step,
       maxSteps: this.maxStepsSeen,
       sinceProgress: this.progress.stepsSinceProgress,
-      restoredFrom: this.restoredFrom
+      restoredFrom: this.restoredFrom,
+      activeTabId,
+      ownerTabId: this.runtime.tabs.ownerTabId,
+      pageUrl: this.currentPageUrl,
+      openTabCount: this.runtime.tabs.sessionTabs?.size ?? 1
     });
   }
 
@@ -1070,6 +1100,7 @@ export class TarkaMCPClient {
     this.runner.noteRunData?.({ records: this.records, pageUrl });
     const guard = this.progress.record(name, args, resultText, {
       url: pageUrl,
+      tabId: afterTabId ?? undefined,
       taskProgress: name === 'save_data' && result.saved !== undefined && result.saved > 0,
       neutral: this.compactedKeys.has(stepKey(name, args))
     });

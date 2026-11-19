@@ -12,6 +12,7 @@ export const STALL_FALLBACK_TEXT = `The run stopped: it made no progress for ${S
 export interface StepContext {
   planFirst?: boolean;
   url?: string;
+  tabId?: number;
   taskProgress?: boolean;
   neutral?: boolean;
 }
@@ -23,7 +24,7 @@ export const REFLECTION_THRESHOLD = 4;
 export const REPEAT_AT = 2;
 export const COORDINATE_GRID = 24;
 
-const READ_TOOLS = new Set(['read_page', 'get_page_elements', 'find', 'take_screenshot', 'web_search', 'fetch_url']);
+const READ_TOOLS = new Set(['read_page', 'get_page_elements', 'find', 'take_screenshot', 'web_search', 'fetch_url', 'list_tabs']);
 
 const NOT_COUNTED = new Set(['update_plan', 'save_data', 'finish']);
 
@@ -66,7 +67,7 @@ type Verdict = 'progress' | 'none' | 'pending';
 
 export function actionChangedNothing(tool: string, result: string): boolean {
   const text = String(result || '');
-  if ((tool === 'scroll' || tool === 'go_back' || tool === 'go_forward') && DID_NOT_MOVE.test(text)) return true;
+  if ((tool === 'scroll' || tool === 'go_back' || tool === 'go_forward' || tool === 'switch_tab') && DID_NOT_MOVE.test(text)) return true;
   return QUIET_OBSERVATION.test(text);
 }
 
@@ -144,7 +145,8 @@ export class ProgressTracker {
       return true;
     };
     if (tool === 'read_page' && normalizedElementId(args.element_id) === undefined) {
-      return place(`page ${ctx.url || ''} part ${Number(args.part) || 1}`);
+      const tabScope = ctx.tabId !== undefined ? `tab:${ctx.tabId} ` : '';
+      return place(`${tabScope}page ${ctx.url || ''} part ${Number(args.part) || 1}`);
     }
     if (tool === 'web_search') return place(`search ${normalizedValue('query', args.query)}`);
     if (tool === 'fetch_url') return place(`fetch ${String(args.url || '')} part ${Number(args.part) || 1} ${normalizedValue('query', args.query) || ''}`);
@@ -176,7 +178,8 @@ export class ProgressTracker {
       if (tool === 'finish') return nothing;
       return { ...nothing, stall: this.stallOf(tool, args || {}, String(result || ''), 'none', ctx) };
     }
-    const key = stepKey(tool, args);
+    const rawKey = stepKey(tool, args);
+    const key = ctx.tabId !== undefined ? `tab:${ctx.tabId}:${rawKey}` : rawKey;
     const text = String(result || '');
     const verdict = this.verdictOf(tool, key, text);
     const stall = this.stallOf(tool, args || {}, text, verdict, ctx);

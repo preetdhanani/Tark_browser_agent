@@ -144,7 +144,7 @@ export const TARKA_TOOLS: ToolDef[] = [
   },
   {
     name: 'navigate',
-    description: 'Navigate to a new URL. Must be full https:// or http:// URL.',
+    description: 'Navigate the current active tab to a new URL (replaces the current page). Must be full https:// or http:// URL. Use open_tab instead when you want to check another page without losing the current tab\'s state.',
     inputSchema: { 
       type: 'object', 
       properties: { 
@@ -153,6 +153,57 @@ export const TARKA_TOOLS: ToolDef[] = [
       }, 
       required: ['url', 'reason'],
       additionalProperties: false 
+    }
+  },
+  {
+    name: 'open_tab',
+    description: 'Open a URL in a new background tab inside Tarka\'s tab group and make it your active tab, WITHOUT overwriting or reloading the current tab. Use this whenever you need to check another page while keeping your main working tab (editor, form, scroll position, open menus) intact. Must be full https:// or http:// URL. Returns the new tab ID and the start of its page text.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        url: { type: 'string', pattern: '^https?://', description: 'The full http:// or https:// URL to open in a new tab' },
+        reason: { type: 'string', description: REASON_TEXT }
+      },
+      required: ['url', 'reason'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'list_tabs',
+    description: 'List all open tabs in this task\'s Tarka tab group, showing each tab\'s ID, title, URL, and which tab is currently active and which is the main working tab.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        reason: { type: 'string', description: REASON_TEXT }
+      },
+      required: ['reason'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'switch_tab',
+    description: 'Switch your active target to another open tab in this task\'s Tarka tab group by its tab_id (from open_tab or list_tabs), WITHOUT reloading it. Your next tools will act on that tab.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tab_id: { type: 'integer', minimum: 1, description: 'The numeric tab ID to switch to (from open_tab or list_tabs)' },
+        reason: { type: 'string', description: REASON_TEXT }
+      },
+      required: ['tab_id', 'reason'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'close_tab',
+    description: 'Close a temporary tab in this task\'s Tarka tab group when you are done checking it, and switch back to the main working tab (or another open tab in the group). You cannot close the main working tab.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tab_id: { type: 'integer', minimum: 1, description: 'The tab ID to close. Leave it out to close the current active tab (if it is not the main tab).' },
+        reason: { type: 'string', description: REASON_TEXT }
+      },
+      required: ['reason'],
+      additionalProperties: false
     }
   },
   {

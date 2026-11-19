@@ -2489,6 +2489,10 @@ function describeAction(action, outcome) {
 
   switch (action.action) {
     case 'navigate':      return { icon: ICONS.globe, text: `Opened ${quote(host(action.url || ''))}` };
+    case 'open_tab':      return { icon: ICONS.globe, text: `Opened ${quote(host(action.url || ''))} in a new tab` };
+    case 'list_tabs':     return { icon: ICONS.layers, text: 'Listed open tabs' };
+    case 'switch_tab':    return { icon: ICONS.layers, text: `Switched to tab ${escapeHtml(String(action.tab_id || ''))}` };
+    case 'close_tab':     return { icon: ICONS.cross, text: action.tab_id !== undefined && action.tab_id !== null ? `Closed tab ${escapeHtml(String(action.tab_id))}` : 'Closed temporary tab' };
     case 'read_page': {
       const part = Number.isInteger(action.part) && action.part > 1 ? ` (part ${escapeHtml(String(action.part))})` : '';
       return { icon: ICONS.eye, text: action.element_id !== undefined && action.element_id !== null ? `Read the text of ${label ? quote(label) : `element ${escapeHtml(String(action.element_id))}`}${part}` : `Read page text${part}` };

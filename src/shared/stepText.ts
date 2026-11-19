@@ -15,6 +15,10 @@ export function describeStep(tool: string, args: Record<string, any> = {}, label
   let what: string;
   switch (tool) {
     case 'navigate': what = `Opening ${short(args.url, 120)}`; break;
+    case 'open_tab': what = `Opening ${short(args.url, 120)} in a new tab`; break;
+    case 'list_tabs': what = 'Listing open tabs in the Tarka group'; break;
+    case 'switch_tab': what = `Switching to tab [${args.tab_id}]`; break;
+    case 'close_tab': what = args.tab_id !== undefined && args.tab_id !== null ? `Closing tab [${args.tab_id}]` : 'Closing the current temporary tab'; break;
     case 'click':
       what = args.element_id !== undefined && args.element_id !== null
         ? `Clicking ${element(args.element_id)}`

@@ -203,3 +203,22 @@ test('save_data takes a list of records, and finish can name a file of them', ()
   assert.equal(finish.inputSchema.properties.records_file.type, 'string');
   assert.deepEqual(finish.inputSchema.properties.files.items.required, ['name', 'content']);
 });
+
+test('tab tools expose strict schemas for open_tab, list_tabs, switch_tab, and close_tab', () => {
+  const open = TOOL_MAP.get('open_tab')!;
+  assert.deepEqual(open.inputSchema.required, ['url', 'reason']);
+  assert.equal(open.inputSchema.properties.url.pattern, '^https?://');
+
+  const list = TOOL_MAP.get('list_tabs')!;
+  assert.deepEqual(list.inputSchema.required, ['reason']);
+
+  const sw = TOOL_MAP.get('switch_tab')!;
+  assert.deepEqual(sw.inputSchema.required, ['tab_id', 'reason']);
+  assert.equal(sw.inputSchema.properties.tab_id.type, 'integer');
+  assert.equal(sw.inputSchema.properties.tab_id.minimum, 1);
+
+  const close = TOOL_MAP.get('close_tab')!;
+  assert.deepEqual(close.inputSchema.required, ['reason']);
+  assert.equal(close.inputSchema.properties.tab_id.type, 'integer');
+  assert.equal(close.inputSchema.properties.tab_id.minimum, 1);
+});

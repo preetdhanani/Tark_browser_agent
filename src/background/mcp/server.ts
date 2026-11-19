@@ -238,6 +238,15 @@ export function readPagePart(raw: unknown): number | null {
   return Number.isInteger(n) && n >= 1 ? n : null;
 }
 
+function parseTabId(raw: number | string | null | undefined): number | null {
+  const n = typeof raw === 'number' ? raw : typeof raw === 'string' && /^\s*\d+\s*$/.test(raw) ? Number(raw) : NaN;
+  return Number.isInteger(n) && n >= 1 ? n : null;
+}
+
+function cleanTabText(value: string): string {
+  return String(value || '').replace(/[\r\n]+/g, ' ').trim();
+}
+
 export interface ScrollMeasurement {
   moved: number;
   label: string;
@@ -465,6 +474,13 @@ export class TarkaMCPServer {
     this.frames.delete(tabId);
   }
 
+  private dropTabState(tabId: number): void {
+    this.clearPageCache(tabId);
+    this.lastTyped.delete(tabId);
+    this.lastTextHash.delete(tabId);
+    this.lastShotKey.delete(tabId);
+  }
+
   private async afterInteractiveAction(
     tabId: number,
     rt: RunRuntime,
@@ -656,6 +672,84 @@ export class TarkaMCPServer {
         if (!outcome.ok) return outcome.result;
         this.clearPageCache(tabId);
         return { text: `Navigated to ${args.url}${args.reason ? `: ${args.reason}` : ''}${await this.arrivedPageText(tabId, rt)}` };
+      }
+
+      case 'open_tab': {
+        const blocked = await this.assertTabAccessible(tabId, rt);
+        if (blocked) return blocked;
+        if (typeof rt.browser.openTab !== 'function') {
+          return { text: 'Error: opening tabs is not supported in this session.', isError: true };
+        }
+        const opened = await rt.browser.openTab(String(args?.url ?? ''));
+        if (!opened.ok) return { text: `Error: ${opened.error}`, isError: true };
+        const newTabId = opened.tab.id;
+        await rt.browser.waitForTabComplete(newTabId, LOAD_COMPLETE_MAX_MS, { requireNonBlankUrl: true }).catch(() => undefined);
+        await rt.browser.waitDomQuiet(newTabId, 300, SETTLE_QUIET_MAX_MS).catch(() => undefined);
+        const liveInfo = await rt.browser.tabInfo(newTabId).catch(() => null);
+        const liveUrl = liveInfo?.url || opened.tab.url;
+        const arrived = await this.arrivedPageText(newTabId, rt);
+        return {
+          text: `Opened new tab [${newTabId}] at ${liveUrl} (main tab [${rt.ownerTabId}] stays open and untouched). Active tab is now [${newTabId}].${args?.reason ? ` Reason: ${args.reason}` : ''}${arrived}`
+        };
+      }
+
+      case 'list_tabs': {
+        if (typeof rt.browser.listTabs !== 'function') {
+          return { text: 'Error: listing tabs is not supported in this session.', isError: true };
+        }
+        const tabs = await rt.browser.listTabs();
+        if (!tabs.length) {
+          return { text: 'No open tabs found in this run\'s Tarka tab group.' };
+        }
+        const lines = tabs.map((tab) => {
+          const flags = [tab.isMain ? 'main' : '', tab.isActive ? 'active' : ''].filter(Boolean);
+          const tag = flags.length ? ` (${flags.join(', ')})` : '';
+          const title = cleanTabText(tab.title) || 'Untitled';
+          const url = cleanTabText(tab.url);
+          return `[${tab.id}]${tag} ${title} - ${url}`;
+        });
+        return {
+          text: `Open tabs in Tarka group (${tabs.length}):\n${wrapUntrusted('open browser tabs', lines.join('\n'))}`
+        };
+      }
+
+      case 'switch_tab': {
+        const targetId = parseTabId(args?.tab_id);
+        if (targetId === null) {
+          return { text: `Error: switch_tab needs a positive integer tab_id (from open_tab or list_tabs), got ${JSON.stringify(args?.tab_id)}.`, isError: true };
+        }
+        if (targetId === tabId) {
+          return { text: `Did not move: already on tab [${tabId}].` };
+        }
+        if (typeof rt.browser.switchTab !== 'function') {
+          return { text: 'Error: switching tabs is not supported in this session.', isError: true };
+        }
+        const switched = await rt.browser.switchTab(targetId);
+        if (!switched.ok) return { text: `Error: ${switched.error}`, isError: true };
+        const preview = await this.arrivedPageText(targetId, rt);
+        return {
+          text: `Switched active tab to [${targetId}] (${cleanTabText(switched.tab.title) || 'Untitled'}, ${cleanTabText(switched.tab.url)}). The tab was not reloaded.${args?.reason ? ` Reason: ${args.reason}` : ''}${preview}`
+        };
+      }
+
+      case 'close_tab': {
+        const hasTarget = args?.tab_id !== undefined && args?.tab_id !== null;
+        const targetId = hasTarget ? parseTabId(args.tab_id) : tabId;
+        if (targetId === null) {
+          return { text: `Error: close_tab tab_id must be a positive integer, got ${JSON.stringify(args?.tab_id)}.`, isError: true };
+        }
+        if (typeof rt.browser.closeTab !== 'function') {
+          return { text: 'Error: closing tabs is not supported in this session.', isError: true };
+        }
+        const closed = await rt.browser.closeTab(targetId);
+        if (!closed.ok) return { text: `Error: ${closed.error}`, isError: true };
+        this.dropTabState(targetId);
+        const nextLine = closed.nextTab
+          ? ` Active tab is now [${closed.nextTab.id}] (${cleanTabText(closed.nextTab.title) || 'Untitled'}, ${cleanTabText(closed.nextTab.url)}).`
+          : '';
+        return {
+          text: `Closed tab [${targetId}].${nextLine}${args?.reason ? ` Reason: ${args.reason}` : ''}`
+        };
       }
 
       case 'wait': {

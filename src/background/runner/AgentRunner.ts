@@ -10,9 +10,10 @@ import { runtimeRegistry, type RunRuntime } from './runtimeRegistry.ts';
 import { generateCompletion } from '../llm/index.ts';
 import { inputDispatcher } from '../browser/input.ts';
 import { cdp } from '../browser/cdp.ts';
-import { lastRuntimeError, getTab } from '../browser/tabs.ts';
+import { lastRuntimeError, getTab, describeRestrictedUrl } from '../browser/tabs.ts';
 import { TOP_FRAME } from '../browser/frames.ts';
 import { ensureTarkaGroup, isTabInScope, groupIdForWindow, type GroupContext } from '../browser/groups.ts';
+import { openGroupTab, listGroupTabs, closeGroupTab, type SwitchTabResult } from '../browser/tabSession.ts';
 import { takeSnapshot } from '../browser/snapshot.ts';
 import { TarkaMCPClient, idleRequestTokens, type CallUsage } from '../mcp/client.ts';
 import { STOPPED_TEXT, partialResultEntry } from '../mcp/historyEntries.ts';
@@ -364,6 +365,68 @@ export class AgentRunner {
       isTabInScope: async (tabId: number) => {
         if (tabId === this.ownerTabId && !this.groupAssigned && this.tarkaGroupIds.size === 0) return true;
         return await isTabInScope(this.groupContext(), tabId);
+      },
+      openTab: async (url: string) => {
+        const result = await openGroupTab({
+          url,
+          anchorTabId: this._activeTabId,
+          ownerTabId: this.ownerTabId,
+          ensureGroup: (id, winId) => this.ensureTarkaGroup(id, winId)
+        });
+        if (!result.ok) return result;
+        this.adoptTab(result.tab.id);
+        this.activeTabId = result.tab.id;
+        return result;
+      },
+      listTabs: async () => {
+        return await listGroupTabs({
+          groupIds: this.tarkaGroupIds.values(),
+          sessionTabs: this.sessionTabs,
+          activeTabId: this._activeTabId,
+          ownerTabId: this.ownerTabId,
+          isTabInScope: (id) => browser.isTabInScope(id)
+        });
+      },
+      switchTab: async (tabId: number): Promise<SwitchTabResult> => {
+        const tab = await getTab(tabId);
+        if (!tab || typeof tab.id !== 'number') {
+          return { ok: false, error: `Tab [${tabId}] does not exist (it may have been closed). Call list_tabs to see open tabs.` };
+        }
+        if (!(await browser.isTabInScope(tabId))) {
+          return { ok: false, error: `Refused: tab [${tabId}] is outside this run's Tarka tab group. Call list_tabs to see tabs in your group.` };
+        }
+        const restricted = describeRestrictedUrl(tab.url ?? '');
+        if (restricted) {
+          return { ok: false, error: restricted };
+        }
+        this.adoptTab(tabId);
+        this.activeTabId = tabId;
+        return {
+          ok: true,
+          tab: {
+            id: tabId,
+            url: tab.url || tab.pendingUrl || '',
+            title: tab.title || '',
+            isActive: true,
+            isMain: tabId === this.ownerTabId
+          }
+        };
+      },
+      closeTab: async (tabId: number) => {
+        const result = await closeGroupTab(tabId, {
+          groupIds: this.tarkaGroupIds.values(),
+          sessionTabs: this.sessionTabs,
+          activeTabId: this._activeTabId,
+          ownerTabId: this.ownerTabId,
+          isTabInScope: (id) => browser.isTabInScope(id),
+          detachCdp: (id) => cdp.detach(id)
+        });
+        if (!result.ok) return result;
+        this.forgetTab(tabId);
+        if (this._activeTabId === tabId) {
+          this.activeTabId = result.nextTab?.id ?? this.fallbackTabId(tabId);
+        }
+        return result;
       }
     };
 

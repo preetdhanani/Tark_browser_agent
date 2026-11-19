@@ -41,6 +41,16 @@ export function mapToolToAction(name: string, args: Record<string, any> | null):
           : { action: 'scroll', direction: a.direction };
     case 'navigate':
       return { action: 'navigate', url: a.url };
+    case 'open_tab':
+      return { action: 'open_tab', url: a.url };
+    case 'list_tabs':
+      return { action: 'list_tabs' };
+    case 'switch_tab':
+      return { action: 'switch_tab', tab_id: a.tab_id };
+    case 'close_tab':
+      return a.tab_id !== undefined && a.tab_id !== null
+        ? { action: 'close_tab', tab_id: a.tab_id }
+        : { action: 'close_tab' };
     case 'web_search':
       return { action: 'web_search', query: a.query };
     case 'fetch_url':

@@ -1,4 +1,5 @@
 import type { Settings } from '../../shared/storage.ts';
+import type { TabSummary, OpenTabResult, SwitchTabResult, CloseTabResult } from '../browser/tabSession.ts';
 import type {
   ControlSnapshot, Effect, EffectDetail, OneShot, GateContext, GateDecision,
 } from '../types.ts';
@@ -65,6 +66,10 @@ export interface BrowserPort {
   };
   clearBadges(tabId: number): Promise<void>;
   isTabInScope(tabId: number): Promise<boolean>;
+  openTab?(url: string): Promise<OpenTabResult>;
+  listTabs?(): Promise<TabSummary[]>;
+  switchTab?(tabId: number): Promise<SwitchTabResult>;
+  closeTab?(tabId: number): Promise<CloseTabResult>;
 }
 
 export interface ActionConfirmationRequest {
