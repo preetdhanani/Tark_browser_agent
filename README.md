@@ -260,7 +260,6 @@ For module boundaries and deeper architecture notes, see [DEVELOPMENT.md](DEVELO
 
    ```bash
    npm run build
-   npm run verify
    ```
 
 3. **Load into Google Chrome:**
