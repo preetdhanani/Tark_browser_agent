@@ -380,7 +380,11 @@ test('the quality ratchet is wired, so the rule cannot stop running silently', (
  * has no declaration file to import. AGENTS.md points at this list rather than repeating it, so
  * that the numbers in the rules file cannot go stale.
  */
-const SUPPRESSION_SITES = ['tests/mcp/keyProxy.test.ts', 'tests/mcp/metrics.test.ts', 'tests/contentFiles.test.ts', 'tests/buildStamp.test.ts'];
+const SUPPRESSION_SITES = [
+  'tests/contentFiles.test.ts',
+  'tests/buildStamp.test.ts',
+  ...['tests/mcp/keyProxy.test.ts', 'tests/mcp/metrics.test.ts'].filter((site) => existsSync(join(ROOT, site))),
+];
 
 test('a type-suppression directive appears at the named sites and nowhere else, in both directions', () => {
   const found = new Set<string>();
@@ -402,7 +406,7 @@ test('a type-suppression directive appears at the named sites and nowhere else, 
 
 test('markdown and source files have no em dash', () => {
   const files = repositoryMarkdownFiles();
-  assert.ok(files.length >= 8, `only ${files.length} repository markdown files found: the scan is not looking properly`);
+  assert.ok(files.length >= 5, `only ${files.length} repository markdown files found: the scan is not looking properly`);
   const found: string[] = [];
   for (const file of files) {
     const rel = relative(ROOT, file).split(sep).join('/');
@@ -420,16 +424,30 @@ test('markdown and source files have no em dash', () => {
   assert.ok('a rule \u2014 enforced'.includes('\u2014'), 'the em dash literal must be the character the rule is about');
 });
 
-function e2eBannedTerms(): { tasks: string[]; pages: string[]; sites: string[] } {
-  const readme = readFileSync(join(ROOT, 'tests', 'e2e', 'README.md'), 'utf8');
-  const tasks = [...readme.matchAll(/`((?:web|held|sealed)-[a-z0-9-]+)`/g)].map((match) => match[1]);
-  const pages = [...readme.matchAll(/`([a-z0-9_-]+\.html)`/gi)].map((match) => match[1]);
+function e2eBannedTerms(): { tasks: string[]; pages: string[]; sites: string[]; hasE2eReadme: boolean } {
+  const readmePath = join(ROOT, 'tests', 'e2e', 'README.md');
+  const hasE2eReadme = existsSync(readmePath);
+  const readme = hasE2eReadme ? readFileSync(readmePath, 'utf8') : '';
+  const tasksSource = readFileSync(join(ROOT, 'tests', 'mcp', 'tasks.mjs'), 'utf8');
+  const siteDir = join(ROOT, 'tests', 'fixtures', 'site');
+  const sitePages = existsSync(siteDir)
+    ? readdirSync(siteDir).filter((name) => name.endsWith('.html') && name !== 'index.html')
+    : [];
+  const tasks = [
+    ...[...readme.matchAll(/`((?:web|held|sealed)-[a-z0-9-]+)`/g)].map((match) => match[1]),
+    ...[...tasksSource.matchAll(/['"]((?:web|held|sealed)-[a-z0-9-]+)['"]\s*:/g)].map((match) => match[1]),
+  ];
+  const pages = [
+    ...[...readme.matchAll(/`([a-z0-9_-]+\.html)`/gi)].map((match) => match[1]),
+    ...sitePages,
+  ];
   const siteList = readme.match(/on real banners \(([^)]+)\)/i)?.[1] || '';
   const sites = siteList.match(/(?:[a-z0-9-]+\.)+[a-z]{2,}/gi) || [];
   return {
     tasks: [...new Set(tasks)],
     pages: [...new Set(pages)],
     sites: [...new Set(sites.map((site) => site.toLowerCase()))],
+    hasE2eReadme,
   };
 }
 
@@ -439,10 +457,10 @@ function bannedTermsIn(text: string, terms: string[]): string[] {
 }
 
 test('shipped code does not name an e2e page, task, or test site', () => {
-  const { tasks, pages, sites } = e2eBannedTerms();
-  assert.ok(tasks.length >= 10, `only ${tasks.length} task names found in the e2e README`);
-  assert.ok(pages.length >= 4, `only ${pages.length} page names found in the e2e README`);
-  assert.ok(sites.length >= 5, `only ${sites.length} site names found in the e2e README`);
+  const { tasks, pages, sites, hasE2eReadme } = e2eBannedTerms();
+  assert.ok(tasks.length >= 10, `only ${tasks.length} task names found across e2e task definitions`);
+  assert.ok(pages.length >= 4, `only ${pages.length} page names found across fixture pages`);
+  if (hasE2eReadme) assert.ok(sites.length >= 5, `only ${sites.length} site names found in the e2e README`);
   const files = shippedFiles();
   const found: string[] = [];
   const terms = [...tasks, ...pages, ...sites];

@@ -32,4 +32,4 @@ console.log(`verify: ${STEPS.length} steps (${STEPS.join(', ')})`);
 const total = Date.now();
 for (const script of STEPS) run(script);
 console.log(`verify: all ${STEPS.length} steps green in ${((Date.now() - total) / 1000).toFixed(1)}s.`);
-console.log('verify: next, the second layer: npm run test:e2e');
+console.log('verify: dist/ is ready to load unpacked in chrome://extensions');

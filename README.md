@@ -239,7 +239,7 @@ Before opening a pull request, read:
 
 - [CONTRIBUTING.md](CONTRIBUTING.md) for code style and pull request guidelines.
 - [DEVELOPMENT.md](DEVELOPMENT.md) for architecture boundaries and build details.
-- [AGENTS.md](AGENTS.md) for unit verification (`npm run verify`) and Chromium end-to-end rules (`tests/e2e/README.md`).
+- Run `npm run verify` locally before opening a PR to check syntax, types, unit tests, the production build, CSP eval scan, and zip packaging.
 
 ---
 

@@ -8,7 +8,7 @@
 
 ### Setup
 You need Node.js 22.18 or newer and Chrome.
-Follow **Quick Setup** in [README.md](README.md): `npm ci`, `npm run build`, then **Load unpacked** on the `dist/` folder (not the repository folder).
+Follow **Get started** in [README.md](README.md) to install dependencies (`npm ci`), build (`npm run build`), and **Load unpacked** on the `dist/` folder (not the repository folder).
 
 ### Extension Reloading
 Chrome runs the built files in `dist/`, not the sources, so build again after every code change.
@@ -35,7 +35,6 @@ With nothing committed, `-dirty` is the same for every build, so the time is wha
 | `npm test` | Runs the unit tests (`tests/**/*.test.js` and `tests/**/*.test.ts`) with `node --test`, no browser and no build step needed: Node runs the `.ts` files by stripping their types. |
 | `npm run evalscan` | Fails when `dist/` calls `eval`, `new Function` or `Function()` (hits are allowed only through the 4 library entries of `ALLOWLIST` in `scripts/evalscan.mjs`, see "Worker Bundle and CSP" in section 3), so run `npm run build` first. |
 | `npm run zip` | Zips the contents of `dist/` into `tarka-chrome-extension.zip` in the repository root, without sourcemaps, so run `npm run build` first. |
-| `npm run test:e2e` | Builds, then runs the real-model tasks in Chromium on LISA (`lisa-pro`, an OpenAI-compatible custom endpoint the run adds through the "Custom model API" dialog): the open-web tasks start on a neutral page with only a question, and the model picks and opens the real websites itself; five more run on local fixture pages (`notebook.html`, `credentials.html`, `cookie-banner.html`). Needs `LISA_API_KEY` in the shell or `LISA_API` in the repo `.env` (one-time setup, see "E2E Smoke" in section 3). Add `-- --held-out` for the held-out tasks, `-- --sealed` for the sealed ones, or `-- --provider=nvidia` for NVIDIA NIM. |
 
 ### CI
 `.github/workflows/ci.yml` runs on every push to `main` or `dev` and on every pull request into them, on Node 22.x.
@@ -135,7 +134,6 @@ Minify stays off, and `vite.config.mjs` has the reasons that do not depend on a 
 
 The extension CSP (`script-src 'self'`) forbids `eval` and `new Function`, and Chromium reports even a caught `new Function('')` as a CSP violation.
 No dependency that ships in the bundles probes them (zod, which did, is gone from the dependencies), and `npm run evalscan` fails the build on any hit, so a dependency that would probe shows up before it ships.
-The smoke test watches the worker's CSP violations too, which Chromium reports only to the CDP Audits domain and not as a console message.
 
 `npm run evalscan` reads the map of a built file from `<file>.map` only, and refuses a built file that ends in a `sourceMappingURL` comment, because the build writes hidden maps and a string of our own code must not be able to name a map.
 `ALLOWLIST` in `scripts/evalscan.mjs` is empty, so every hit fails the scan and no entry can hide a hit anywhere, and `tests/evalscan.test.js` pins that.
@@ -172,7 +170,7 @@ The tool calls in `src/background/llm/index.ts` apply the fields, and a 400 that
 The tool loop (`src/background/mcp/client.ts`) sends the chosen level on the first round, after a failed tool and at the step limit, and one level less on routine rounds unless `effortAdaptive` is false.
 Each "Model call" log event carries the effort as chosen and as sent, and the model's reasoning text when the provider returns it.
 The side panel asks `GET_EFFORT_SUPPORT` whenever the model changes and offers only the supported levels.
-Tests: `tests/llm/effort.test.ts`, and the effort wire check of `tests/e2e/smoke.mjs`.
+Tests: `tests/llm/effort.test.ts` covers effort normalization, support discovery, and fallback behavior.
 
 The loop keeps the model useful without a graph engine: a tool block whose steps changed nothing on the page earns a reflection note that asks for a different approach or an honest finish (`REFLECTION_TEXT` in `src/background/mcp/progress.ts`), steps that bring no new data and finish no plan step earn a stall note, and a second stall in a row starts a finish-only round that ends the run with what it has.
 There is no orchestrator, no replanning and no per-site budget any more: one runner per tab drives one tool loop from the first step to the finish.
@@ -227,29 +225,6 @@ The helpers have their own tests: `tests/fakeChrome.test.js`, `tests/fakeStorage
 The helpers are TypeScript files, and Node runs them directly through type stripping, which is on by default from Node 22.18.
 Tests need no build step.
 
-### E2E Smoke
-The E2E smoke test loads the built extension (`dist/`) into Chromium and runs tasks with a real model through the real background code: the open-web tasks start on a neutral page with only a question, and five run on local fixture pages the harness serves from `tests/fixtures/site`.
-There is no offline mock model: the run talks to a real endpoint, LISA by default (`lisa-pro`, an OpenAI-compatible custom endpoint), or NVIDIA NIM or a local Ollama with `--provider`.
-It is not part of `npm test`.
-
-One-time setup:
-```bash
-(cd tests/e2e && npm ci)
-```
-You also need a Chromium binary, because branded Chrome ignores `--load-extension`.
-Set `CHROMIUM_PATH` if it is not at the macOS default (`/Applications/Chromium.app/Contents/MacOS/Chromium`).
-
-Run (on LISA, with your key in the shell or as `LISA_API` in the repo `.env`):
-```bash
-export LISA_API_KEY=...
-npm run test:e2e
-```
-The key stays in the harness: a local proxy adds it to each request, and the extension only holds a placeholder.
-It builds first, runs the tasks, and ends with `SMOKE PASSED` or `SMOKE FAILED`.
-It fails on a console error or an exception in the worker, on a CSP violation in the worker or in the side panel, and on an error on a fixture page.
-See [tests/e2e/README.md](tests/e2e/README.md) for all options and what a run checks.
-CI does not run it: it needs a model key.
-
 ---
 
 ## 4. Chrome Web Store Publishing Checklist
@@ -281,7 +256,6 @@ Before packaging for the Chrome Web Store:
 ## 5. Build Foundation and What Comes Next
 
 > Status: the extension is the MCP tool loop with the confirmation gate, built on the shared TypeScript core.
-> See section 3 of [PRD.md](PRD.md) for architecture and roadmap details.
 
 What is true today:
 - `npm run build` bundles the extension with Vite into `dist/`, and you load `dist/` unpacked in `chrome://extensions`, not the repository folder.

@@ -21,7 +21,7 @@ Thank you for your interest in contributing to **Tarka AI Browser Agent**!
 
 ## Development Setup
 
-See **Quick Setup** in [README.md](README.md) to load the unpacked extension.
+See **Get started** in [README.md](README.md) to load the unpacked extension.
 Run `npm run build` after each code change, and load the `dist/` folder in Chrome, not the repository folder.
 Once it's loaded, open any webpage, open the Tarka Side Panel, and test your changes there before opening a PR.
 
