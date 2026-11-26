@@ -145,8 +145,23 @@ const SPECIAL_KEYS: Record<string, KeyDefinition> = {
   Home: { code: 'Home', windowsVirtualKeyCode: 36 },
   End: { code: 'End', windowsVirtualKeyCode: 35 },
   Delete: { code: 'Delete', windowsVirtualKeyCode: 46 },
-  Space: { code: 'Space', windowsVirtualKeyCode: 32, text: ' ', unmodifiedText: ' ' }
+  Insert: { code: 'Insert', windowsVirtualKeyCode: 45 },
+  Space: { code: 'Space', windowsVirtualKeyCode: 32, text: ' ', unmodifiedText: ' ' },
+  F1: { code: 'F1', windowsVirtualKeyCode: 112 },
+  F2: { code: 'F2', windowsVirtualKeyCode: 113 },
+  F3: { code: 'F3', windowsVirtualKeyCode: 114 },
+  F4: { code: 'F4', windowsVirtualKeyCode: 115 },
+  F5: { code: 'F5', windowsVirtualKeyCode: 116 },
+  F6: { code: 'F6', windowsVirtualKeyCode: 117 },
+  F7: { code: 'F7', windowsVirtualKeyCode: 118 },
+  F8: { code: 'F8', windowsVirtualKeyCode: 119 },
+  F9: { code: 'F9', windowsVirtualKeyCode: 120 },
+  F10: { code: 'F10', windowsVirtualKeyCode: 121 },
+  F11: { code: 'F11', windowsVirtualKeyCode: 122 },
+  F12: { code: 'F12', windowsVirtualKeyCode: 123 }
 };
+
+const PICKER_INPUT_TYPES = new Set(['date', 'time', 'datetime-local', 'month', 'week', 'color']);
 
 export const SPECIAL_KEY_NAMES = Object.keys(SPECIAL_KEYS);
 
@@ -321,6 +336,12 @@ export class InputDispatcher {
       case 'click_at':
         return await this.handleClickAt(tabId, actionPayload, signal, sleep, control);
 
+      case 'hover':
+        return await this.handleHover(tabId, actionPayload, docId, signal, sleep, control);
+
+      case 'hover_at':
+        return await this.handleHoverAt(tabId, actionPayload, signal, sleep, control);
+
       case 'type':
         return await this.handleType(tabId, actionPayload, docId, signal, sleep, control);
 
@@ -340,6 +361,14 @@ export class InputDispatcher {
     }
   }
 
+  private waitMs(
+    ms: number,
+    signal?: AbortSignal,
+    sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
+  ): Promise<void> {
+    return sleep ? sleep(ms, signal) : new Promise((r) => setTimeout(r, ms));
+  }
+
   private async handleClick(
     tabId: number,
     payload: Record<string, any>,
@@ -356,6 +385,9 @@ export class InputDispatcher {
         via: 'synthetic'
       };
     }
+    const button = payload.button === 'right' ? 'right' : 'left';
+    const clickCount = Math.min(3, Math.max(1, Math.trunc(Number(payload.click_count) || 1)));
+    const isStandardLeft = button === 'left' && clickCount === 1;
 
     let urlBefore = '';
     try {
@@ -365,12 +397,20 @@ export class InputDispatcher {
 
     const attach = await this.ensureCdpAttached(tabId);
     if (!attach.ok) {
-      return await this.syntheticWithUrlChange(tabId, payload, attach.reason, urlBefore);
+      if (!isStandardLeft) {
+        return {
+          success: false,
+          error: `This click needs the debugger, which could not attach: ${attach.reason}.`,
+          via: 'cdp',
+          syntheticReason: attach.reason
+        };
+      }
+      return await this.syntheticWithUrlChange(tabId, payload, attach.reason, urlBefore, docId, false);
     }
 
-    const resolveRes = await this.resolvePoint(tabId, targetId, docId);
+    const resolveRes = await this.resolvePoint(tabId, Number(targetId), docId);
     if (!resolveRes.success) {
-      if (resolveRes.stale || resolveRes.obscuredBy) {
+      if (resolveRes.stale || resolveRes.obscuredBy || !isStandardLeft) {
         return {
           success: false,
           error: resolveRes.error,
@@ -383,12 +423,14 @@ export class InputDispatcher {
         tabId,
         payload,
         `element point could not be resolved: ${resolveRes.error}`,
-        urlBefore
+        urlBefore,
+        docId,
+        false
       );
     }
 
     if (resolveRes.tag === 'select') {
-      return await this.syntheticWithUrlChange(tabId, payload, 'native select element', urlBefore);
+      return await this.syntheticWithUrlChange(tabId, payload, 'native select element', urlBefore, docId, true);
     }
 
     if (resolveRes.fieldKind && MASKED_FIELD_KINDS.has(resolveRes.fieldKind)) {
@@ -397,30 +439,30 @@ export class InputDispatcher {
 
     await this.probeBegin(tabId);
 
+    const clickState = { pressStarted: false };
     try {
       await this.clickCoordinates(tabId, resolveRes.point.x, resolveRes.point.y, signal, sleep, control, {
         elementId: Number(targetId),
-        expectedOrigin: originOf(urlBefore)
+        expectedOrigin: originOf(urlBefore),
+        button,
+        clickCount,
+        state: clickState
       });
     } catch (err: any) {
       if (err instanceof SecurityRefusalError) {
         return { success: false, error: err.message, via: 'cdp', securityRefusal: true };
       }
-      if (signal?.aborted || control?.stopRequested || control?.pauseRequested) {
+      if (signal?.aborted || control?.stopRequested || control?.pauseRequested || !isStandardLeft || clickState.pressStarted) {
         return {
           success: false,
           error: err.message || 'Action aborted',
           via: 'cdp'
         };
       }
-      return await this.syntheticWithUrlChange(tabId, payload, `CDP click failed: ${err.message || err}`, urlBefore);
+      return await this.syntheticWithUrlChange(tabId, payload, `CDP click failed: ${err.message || err}`, urlBefore, docId, true);
     }
 
-    if (sleep) {
-      await sleep(300, signal);
-    } else {
-      await new Promise((r) => setTimeout(r, 300));
-    }
+    await this.waitMs(300, signal, sleep);
 
     const probe = await this.probeEnd(tabId);
     let effect = probe.effect;
@@ -434,7 +476,8 @@ export class InputDispatcher {
     }
 
     const label = resolveRes.text || null;
-    const message = `Clicked element [${targetId}]${label ? ` ("${label}")` : ''}`;
+    const verb = button === 'right' ? 'Right-clicked' : clickCount === 2 ? 'Double-clicked' : clickCount === 3 ? 'Triple-clicked' : 'Clicked';
+    const message = `${verb} element [${targetId}]${label ? ` ("${label}")` : ''}`;
 
     return {
       success: true,
@@ -459,6 +502,8 @@ export class InputDispatcher {
     if (!Number.isFinite(x) || !Number.isFinite(y)) {
       return { success: false, error: 'A coordinate click needs a numeric x and y.', via: 'synthetic' };
     }
+    const button = payload.button === 'right' ? 'right' : 'left';
+    const clickCount = Math.min(3, Math.max(1, Math.trunc(Number(payload.click_count) || 1)));
 
     let urlBefore = '';
     try {
@@ -478,7 +523,11 @@ export class InputDispatcher {
 
     await this.probeBegin(tabId);
     try {
-      await this.clickCoordinates(tabId, x, y, signal, sleep, control, { expectedOrigin: originOf(urlBefore) });
+      await this.clickCoordinates(tabId, x, y, signal, sleep, control, {
+        expectedOrigin: originOf(urlBefore),
+        button,
+        clickCount
+      });
     } catch (err: any) {
       if (err instanceof SecurityRefusalError) {
         return { success: false, error: err.message, via: 'cdp', securityRefusal: true };
@@ -486,11 +535,7 @@ export class InputDispatcher {
       return { success: false, error: err.message || 'The coordinate click failed.', via: 'cdp' };
     }
 
-    if (sleep) {
-      await sleep(300, signal);
-    } else {
-      await new Promise((r) => setTimeout(r, 300));
-    }
+    await this.waitMs(300, signal, sleep);
 
     const probe = await this.probeEnd(tabId);
     let effect = probe.effect;
@@ -501,9 +546,10 @@ export class InputDispatcher {
     } catch (_) {}
     if (urlAfter && urlBefore !== urlAfter) effect = 'url_changed';
 
+    const verb = button === 'right' ? 'Right-clicked' : clickCount === 2 ? 'Double-clicked' : clickCount === 3 ? 'Triple-clicked' : 'Clicked';
     return {
       success: true,
-      message: `Clicked at (${Math.round(x)}, ${Math.round(y)})`,
+      message: `${verb} at (${Math.round(x)}, ${Math.round(y)})`,
       effect,
       urlAfter: urlAfter || undefined,
       via: 'cdp',
@@ -511,13 +557,145 @@ export class InputDispatcher {
     };
   }
 
+  private async handleHover(
+    tabId: number,
+    payload: { element_id?: number | string; index?: number | string; elementId?: number | string },
+    docId?: string,
+    signal?: AbortSignal,
+    sleep?: (ms: number, signal?: AbortSignal) => Promise<void>,
+    control?: { stopRequested?: boolean; pauseRequested?: boolean; signal?: AbortSignal }
+  ): Promise<DispatchResult> {
+    const targetId = payload.element_id ?? payload.index ?? payload.elementId;
+    if (targetId === undefined || targetId === null) {
+      return { success: false, error: 'Hover action requires an element_id.', via: 'cdp' };
+    }
+    let urlBefore = '';
+    try {
+      const tab = await this.getTab(tabId);
+      urlBefore = tab?.url || '';
+    } catch (_) {
+      urlBefore = '';
+    }
+    const attach = await this.ensureCdpAttached(tabId);
+    if (!attach.ok) {
+      return {
+        success: false,
+        error: `Hovering needs the debugger, which could not attach: ${attach.reason}.`,
+        via: 'cdp',
+        syntheticReason: attach.reason
+      };
+    }
+    const resolveRes = await this.resolvePoint(tabId, Number(targetId), docId);
+    if (!resolveRes.success) {
+      return {
+        success: false,
+        error: resolveRes.error,
+        stale: resolveRes.stale,
+        obscuredBy: resolveRes.obscuredBy,
+        via: 'cdp'
+      };
+    }
+    if (resolveRes.fieldKind && MASKED_FIELD_KINDS.has(resolveRes.fieldKind)) {
+      return { success: false, error: MASKED_CLICK_REFUSAL, via: 'cdp', securityRefusal: true };
+    }
+    await this.probeBegin(tabId);
+    try {
+      await this.hoverCoordinates(tabId, resolveRes.point.x, resolveRes.point.y, signal, sleep, control, {
+        elementId: Number(targetId),
+        expectedOrigin: originOf(urlBefore)
+      });
+    } catch (err) {
+      if (err instanceof SecurityRefusalError) {
+        return { success: false, error: err.message, via: 'cdp', securityRefusal: true };
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      return { success: false, error: msg || 'CDP hover failed.', via: 'cdp' };
+    }
+    const probe = await this.probeEnd(tabId);
+    const label = resolveRes.text || null;
+    return {
+      success: true,
+      label,
+      message: `Hovered over element [${targetId}]${label ? ` ("${label}")` : ''}`,
+      effect: probe.effect,
+      via: 'cdp',
+      ...(probe.detail ? { effectDetail: probe.detail } : {})
+    };
+  }
+
+  private async handleHoverAt(
+    tabId: number,
+    payload: { x?: number | string; y?: number | string },
+    signal?: AbortSignal,
+    sleep?: (ms: number, signal?: AbortSignal) => Promise<void>,
+    control?: { stopRequested?: boolean; pauseRequested?: boolean; signal?: AbortSignal }
+  ): Promise<DispatchResult> {
+    const x = Number(payload.x);
+    const y = Number(payload.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      return { success: false, error: 'A coordinate hover needs a numeric x and y.', via: 'cdp' };
+    }
+    let urlBefore = '';
+    try {
+      const tab = await this.getTab(tabId);
+      urlBefore = tab?.url || '';
+    } catch (_) {
+      urlBefore = '';
+    }
+    const attach = await this.ensureCdpAttached(tabId);
+    if (!attach.ok) {
+      return {
+        success: false,
+        error: `Hovering needs the debugger, which could not attach: ${attach.reason}.`,
+        via: 'cdp',
+        syntheticReason: attach.reason
+      };
+    }
+    await this.probeBegin(tabId);
+    try {
+      await this.hoverCoordinates(tabId, x, y, signal, sleep, control, { expectedOrigin: originOf(urlBefore) });
+    } catch (err) {
+      if (err instanceof SecurityRefusalError) {
+        return { success: false, error: err.message, via: 'cdp', securityRefusal: true };
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      return { success: false, error: msg || 'The coordinate hover failed.', via: 'cdp' };
+    }
+    const probe = await this.probeEnd(tabId);
+    return {
+      success: true,
+      message: `Hovered at (${Math.round(x)}, ${Math.round(y)})`,
+      effect: probe.effect,
+      via: 'cdp',
+      ...(probe.detail ? { effectDetail: probe.detail } : {})
+    };
+  }
+
+  private async hoverCoordinates(
+    tabId: number,
+    x: number,
+    y: number,
+    signal?: AbortSignal,
+    sleep?: (ms: number, signal?: AbortSignal) => Promise<void>,
+    control?: { stopRequested?: boolean; pauseRequested?: boolean; signal?: AbortSignal },
+    verify?: { elementId?: number; expectedOrigin?: string }
+  ): Promise<void> {
+    if (signal?.aborted || control?.stopRequested || control?.pauseRequested) throw new Error('Action aborted');
+    await this.verifyClickPoint(tabId, x, y, verify);
+    await this.cdp.sendCommand(tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y }, control);
+    await this.waitMs(150, signal, sleep);
+    if (signal?.aborted || control?.stopRequested || control?.pauseRequested) throw new Error('Action aborted');
+  }
+
   private async syntheticWithUrlChange(
     tabId: number,
     payload: Record<string, any>,
     reason: string,
-    urlBefore: string
+    urlBefore: string,
+    docId?: string,
+    alreadyCheckedSecurity = false
   ): Promise<DispatchResult> {
-    const res = await this.fallbackToSynthetic(tabId, payload, reason);
+    const res = await this.fallbackToSynthetic(tabId, payload, reason, docId, alreadyCheckedSecurity);
     let urlAfter = '';
     try {
       const tab = await this.getTab(tabId);
@@ -541,7 +719,7 @@ export class InputDispatcher {
     const targetId = payload.element_id ?? payload.index ?? payload.elementId;
     const text = payload.text == null ? '' : String(payload.text);
     const submit = Boolean(payload.submit);
-    const append = payload.mode === 'append';
+    const mode = payload.mode === 'append' ? 'append' : payload.mode === 'insert' ? 'insert' : 'replace';
     const hasTarget = targetId !== undefined && targetId !== null;
 
     let urlBefore = '';
@@ -560,13 +738,13 @@ export class InputDispatcher {
           syntheticReason: attach.reason
         };
       }
-      return await this.syntheticWithUrlChange(tabId, payload, attach.reason, urlBefore);
+      return await this.syntheticWithUrlChange(tabId, payload, attach.reason, urlBefore, docId, false);
     }
 
     let label: string | null = null;
     let point: { x: number; y: number } | null = null;
     if (hasTarget) {
-      const resolveRes = await this.resolvePoint(tabId, targetId, docId);
+      const resolveRes = await this.resolvePoint(tabId, Number(targetId), docId);
       if (!resolveRes.success) {
         return {
           success: false,
@@ -580,7 +758,10 @@ export class InputDispatcher {
         return { success: false, error: MASKED_TYPE_REFUSAL, via: 'cdp', securityRefusal: true };
       }
       if (resolveRes.tag === 'select') {
-        return await this.syntheticWithUrlChange(tabId, payload, 'native select element', urlBefore);
+        return await this.syntheticWithUrlChange(tabId, payload, 'native select element', urlBefore, docId, true);
+      }
+      if (resolveRes.tag === 'input' && resolveRes.type && PICKER_INPUT_TYPES.has(resolveRes.type.toLowerCase())) {
+        return await this.syntheticWithUrlChange(tabId, payload, 'native picker input', urlBefore, docId, true);
       }
       label = resolveRes.text || null;
       point = resolveRes.point;
@@ -610,33 +791,87 @@ export class InputDispatcher {
 
     let fieldText: string | null = null;
     try {
-      if (point) await this.clickCoordinates(tabId, point.x, point.y, signal, sleep, control, {
-        elementId: hasTarget ? Number(targetId) : undefined,
-        expectedOrigin: originOf(urlBefore)
-      });
-
-      if (signal?.aborted || control?.stopRequested || control?.pauseRequested) throw new Error('Action aborted');
-
-      const primary = this.mac ? KEY_MODIFIER_BITS.meta : KEY_MODIFIER_BITS.ctrl;
-      const prepare = append
-        ? { key: 'End', code: 'End', windowsVirtualKeyCode: 35, modifiers: primary, commands: ['moveToEndOfDocument'] }
-        : { key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, commands: ['selectAll'] };
-      let prepareDownSent = false;
-      try {
-        await this.cdp.sendCommand(tabId, 'Input.dispatchKeyEvent', { type: 'rawKeyDown', ...prepare }, control);
-        prepareDownSent = true;
-      } finally {
-        if (prepareDownSent) {
-          try {
-            const { commands: _commands, ...up } = prepare as any;
-            await this.cdp.sendCommand(tabId, 'Input.dispatchKeyEvent', { type: 'keyUp', ...up }, control);
-          } catch (_) {}
+      if (point) {
+        await this.clickCoordinates(tabId, point.x, point.y, signal, sleep, control, {
+          elementId: hasTarget ? Number(targetId) : undefined,
+          expectedOrigin: originOf(urlBefore)
+        });
+        const postProbe = await this.readProbe(tabId);
+        const postFocus = postProbe?.focus;
+        if (postFocus?.fieldKind && MASKED_FIELD_KINDS.has(String(postFocus.fieldKind))) {
+          throw new SecurityRefusalError(MASKED_TYPE_REFUSAL);
+        }
+        if (postFocus && postFocus.editable === false) {
+          return {
+            success: false,
+            error: `Clicking the target moved focus to ${postFocus.label || 'a non-editable element'}, so nothing was typed.`,
+            via: 'cdp'
+          };
         }
       }
 
       if (signal?.aborted || control?.stopRequested || control?.pauseRequested) throw new Error('Action aborted');
 
-      await this.cdp.sendCommand(tabId, 'Input.insertText', { text }, control);
+      const primary = this.mac ? KEY_MODIFIER_BITS.meta : KEY_MODIFIER_BITS.ctrl;
+      if (mode !== 'insert') {
+        const prepare = mode === 'append'
+          ? (this.mac
+            ? { key: 'ArrowDown', code: 'ArrowDown', windowsVirtualKeyCode: 40, modifiers: primary, commands: ['moveToEndOfDocument'] }
+            : { key: 'End', code: 'End', windowsVirtualKeyCode: 35, modifiers: primary, commands: ['moveToEndOfDocument'] })
+          : { key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: primary, commands: ['selectAll'] };
+        let prepareDownSent = false;
+        try {
+          await this.cdp.sendCommand(tabId, 'Input.dispatchKeyEvent', { type: 'rawKeyDown', ...prepare }, control);
+          prepareDownSent = true;
+        } finally {
+          if (prepareDownSent) {
+            try {
+              const { commands: _commands, ...up } = prepare;
+              await this.cdp.sendCommand(tabId, 'Input.dispatchKeyEvent', { type: 'keyUp', ...up }, control);
+            } catch (_) {}
+          }
+        }
+      }
+
+      if (signal?.aborted || control?.stopRequested || control?.pauseRequested) throw new Error('Action aborted');
+
+      if (text.length === 0) {
+        if (mode === 'replace') {
+          let delDownSent = false;
+          try {
+            await this.cdp.sendCommand(tabId, 'Input.dispatchKeyEvent', {
+              type: 'rawKeyDown',
+              key: 'Backspace',
+              code: 'Backspace',
+              windowsVirtualKeyCode: 8,
+              commands: ['deleteBackward']
+            }, control);
+            delDownSent = true;
+          } finally {
+            if (delDownSent) {
+              try {
+                await this.cdp.sendCommand(tabId, 'Input.dispatchKeyEvent', {
+                  type: 'keyUp',
+                  key: 'Backspace',
+                  code: 'Backspace',
+                  windowsVirtualKeyCode: 8
+                }, control);
+              } catch (_) {
+                delDownSent = false;
+              }
+            }
+          }
+        }
+      } else if (text.includes('\n')) {
+        const pasteHandled = await this.dispatchMainWorldPaste(tabId, text);
+        if (pasteHandled) {
+          await this.waitMs(150, signal, sleep);
+        } else {
+          await this.cdp.sendCommand(tabId, 'Input.insertText', { text }, control);
+        }
+      } else {
+        await this.cdp.sendCommand(tabId, 'Input.insertText', { text }, control);
+      }
 
       const readBack = await this.probeEnd(tabId);
       fieldText = readBack.detail?.focus && typeof readBack.detail.focus.text === 'string' ? readBack.detail.focus.text : null;
@@ -679,11 +914,7 @@ export class InputDispatcher {
     }
 
     if (submit) {
-      if (sleep) {
-        await sleep(300, signal);
-      } else {
-        await new Promise((r) => setTimeout(r, 300));
-      }
+      await this.waitMs(300, signal, sleep);
     }
 
     const probe = await this.probeEnd(tabId);
@@ -756,6 +987,14 @@ export class InputDispatcher {
       return { success: false, error: frameSubmitRefusal(), via: 'cdp', securityRefusal: true };
     }
 
+    let urlBefore = '';
+    try {
+      const tab = await this.getTab(tabId);
+      urlBefore = tab?.url || '';
+    } catch (_) {
+      urlBefore = '';
+    }
+
     try {
       await this.sendResolvedKey(tabId, resolved, signal, control);
     } catch (err: any) {
@@ -766,15 +1005,26 @@ export class InputDispatcher {
       };
     }
 
-    if (sleep) await sleep(300, signal);
-    else await new Promise((r) => setTimeout(r, 300));
+    await this.waitMs(300, signal, sleep);
 
     const probe = await this.probeEnd(tabId);
+    let effect = probe.effect;
+    let urlAfter = '';
+    try {
+      const tab = await this.getTab(tabId);
+      urlAfter = tab?.url || '';
+    } catch (_) {
+      urlAfter = '';
+    }
+    if (urlAfter && urlBefore !== urlAfter) {
+      effect = 'url_changed';
+    }
     return {
       success: true,
       message: `Pressed ${resolved.label}`,
       label: resolved.label,
-      effect: probe.effect,
+      effect,
+      urlAfter: urlAfter || undefined,
       via: 'cdp',
       ...(probe.detail ? { effectDetail: probe.detail } : {})
     };
@@ -924,13 +1174,9 @@ export class InputDispatcher {
     signal?: AbortSignal,
     sleep?: (ms: number, signal?: AbortSignal) => Promise<void>,
     control?: { stopRequested?: boolean; pauseRequested?: boolean; signal?: AbortSignal },
-    verify?: { elementId?: number; expectedOrigin?: string }
+    verify?: { elementId?: number; expectedOrigin?: string; button?: 'left' | 'right'; clickCount?: number; state?: { pressStarted: boolean } }
   ): Promise<void> {
     if (signal?.aborted || control?.stopRequested || control?.pauseRequested) throw new Error('Action aborted');
-
-    const doSleep = sleep
-      ? (ms: number) => sleep(ms, signal)
-      : (ms: number) => new Promise((r) => setTimeout(r, ms));
 
     try {
       await this.sendToTab(tabId, { action: 'SHOW_CLICK_ANIMATION', payload: { x, y } });
@@ -943,38 +1189,49 @@ export class InputDispatcher {
       y
     }, control);
 
-    await doSleep(30);
+    await this.waitMs(30, signal, sleep);
     if (signal?.aborted || control?.stopRequested || control?.pauseRequested) throw new Error('Action aborted');
 
     await this.verifyClickPoint(tabId, x, y, verify);
 
-    let mousePressed = false;
-    try {
-      await this.cdp.sendCommand(tabId, 'Input.dispatchMouseEvent', {
-        type: 'mousePressed',
-        button: 'left',
-        buttons: 1,
-        clickCount: 1,
-        x,
-        y
-      }, control);
-      mousePressed = true;
+    const btn = verify?.button === 'right' ? 'right' : 'left';
+    const buttonsMask = btn === 'right' ? 2 : 1;
+    const count = Math.min(3, Math.max(1, Math.trunc(Number(verify?.clickCount) || 1)));
 
-      await doSleep(50);
-      if (signal?.aborted || control?.stopRequested || control?.pauseRequested) throw new Error('Action aborted');
-    } finally {
-      if (mousePressed) {
-        try {
-          await this.cdp.sendCommand(tabId, 'Input.dispatchMouseEvent', {
-            type: 'mouseReleased',
-            button: 'left',
-            buttons: 0,
-            clickCount: 1,
-            x,
-            y
-          }, control);
-        } catch (_) {
+    for (let i = 1; i <= count; i++) {
+      let mousePressed = false;
+      try {
+        if (verify?.state) verify.state.pressStarted = true;
+        await this.cdp.sendCommand(tabId, 'Input.dispatchMouseEvent', {
+          type: 'mousePressed',
+          button: btn,
+          buttons: buttonsMask,
+          clickCount: i,
+          x,
+          y
+        }, control);
+        mousePressed = true;
+
+        await this.waitMs(50, signal, sleep);
+        if (signal?.aborted || control?.stopRequested || control?.pauseRequested) throw new Error('Action aborted');
+      } finally {
+        if (mousePressed) {
+          try {
+            await this.cdp.sendCommand(tabId, 'Input.dispatchMouseEvent', {
+              type: 'mouseReleased',
+              button: btn,
+              buttons: 0,
+              clickCount: i,
+              x,
+              y
+            }, control);
+          } catch (_) {
+          }
         }
+      }
+      if (i < count) {
+        await this.waitMs(30, signal, sleep);
+        if (signal?.aborted || control?.stopRequested || control?.pauseRequested) throw new Error('Action aborted');
       }
     }
   }
@@ -1117,8 +1374,32 @@ export class InputDispatcher {
   async fallbackToSynthetic(
     tabId: number,
     actionPayload: Record<string, any>,
-    reason?: string
+    reason?: string,
+    docId?: string,
+    alreadyCheckedSecurity = false
   ): Promise<DispatchResult> {
+    if (!alreadyCheckedSecurity && (actionPayload.action === 'click' || actionPayload.action === 'type')) {
+      const targetId = actionPayload.element_id ?? actionPayload.index ?? actionPayload.elementId;
+      if (targetId !== undefined && targetId !== null) {
+        let sec: Record<string, string | boolean> | null = null;
+        try {
+          sec = await this.sendToTab(tabId, {
+            action: 'ELEMENT_SECURITY',
+            payload: { element_id: targetId, ...(docId ? { docId } : {}) }
+          });
+        } catch (_) {
+          sec = null;
+        }
+        if (sec && typeof sec === 'object' && 'fieldKind' in sec && MASKED_FIELD_KINDS.has(String(sec.fieldKind))) {
+          return {
+            success: false,
+            error: actionPayload.action === 'type' ? MASKED_TYPE_REFUSAL : MASKED_CLICK_REFUSAL,
+            via: 'synthetic',
+            securityRefusal: true
+          };
+        }
+      }
+    }
     await this.probeBegin(tabId);
     try {
       const response = await this.sendToTab<any>(tabId, {
@@ -1163,19 +1444,113 @@ export class InputDispatcher {
     });
   }
 
+  private async dispatchMainWorldPaste(tabId: number, text: string): Promise<boolean> {
+    if (typeof chrome === 'undefined' || !chrome.scripting?.executeScript) return false;
+    try {
+      const results = await chrome.scripting.executeScript({
+        target: { tabId },
+        world: 'MAIN',
+        args: [text],
+        func: async (pasteText: string) => {
+          try {
+            const page = Object(globalThis);
+            const doc = page.document;
+            let el = doc ? doc.activeElement : null;
+            while (el) {
+              if (el.shadowRoot && el.shadowRoot.activeElement) {
+                el = el.shadowRoot.activeElement;
+                continue;
+              }
+              if ((el.tagName === 'IFRAME' || el.tagName === 'FRAME') && el.contentDocument && el.contentDocument.activeElement) {
+                el = el.contentDocument.activeElement;
+                continue;
+              }
+              break;
+            }
+            const CE = page.ClipboardEvent;
+            if (!el || typeof CE !== 'function') return false;
+            const clip = {
+              types: ['text/plain'],
+              files: [],
+              items: [{
+                kind: 'string',
+                type: 'text/plain',
+                getAsFile: () => null,
+                webkitGetAsEntry: () => null,
+                getAsString: (cb: (val: string) => void) => {
+                  if (typeof cb === 'function') cb(pasteText);
+                }
+              }],
+              getData: (mime: string) => {
+                const k = String(mime || '').toLowerCase();
+                return k === 'text/plain' || k === 'text' ? pasteText : '';
+              }
+            };
+            const cbObj = page.navigator && page.navigator.clipboard;
+            const hadRead = Boolean(cbObj && Object.prototype.hasOwnProperty.call(cbObj, 'read'));
+            const hadReadText = Boolean(cbObj && Object.prototype.hasOwnProperty.call(cbObj, 'readText'));
+            const origRead = hadRead ? Object.getOwnPropertyDescriptor(cbObj, 'read') : null;
+            const origReadText = hadReadText ? Object.getOwnPropertyDescriptor(cbObj, 'readText') : null;
+            let patched = false;
+            if (cbObj) {
+              try {
+                Object.defineProperty(cbObj, 'read', { value: () => Promise.resolve([]), configurable: true, writable: true });
+                Object.defineProperty(cbObj, 'readText', { value: () => Promise.resolve(pasteText), configurable: true, writable: true });
+                patched = true;
+              } catch (_) {
+                patched = false;
+              }
+            }
+            try {
+              const ev = new CE('paste', { bubbles: true, cancelable: true, composed: true });
+              Object.defineProperty(ev, 'clipboardData', { value: clip, configurable: true });
+              el.dispatchEvent(ev);
+              if (ev.defaultPrevented === true) {
+                for (let i = 0; i < 10; i++) await Promise.resolve();
+                return true;
+              }
+              return false;
+            } finally {
+              if (patched && cbObj) {
+                try {
+                  if (hadRead && origRead) Object.defineProperty(cbObj, 'read', origRead);
+                  else delete cbObj.read;
+                  if (hadReadText && origReadText) Object.defineProperty(cbObj, 'readText', origReadText);
+                  else delete cbObj.readText;
+                } catch (_) {
+                  patched = false;
+                }
+              }
+            }
+          } catch (_) {
+            return false;
+          }
+        }
+      });
+      return Boolean(results && results[0] && results[0].result === true);
+    } catch (_) {
+      return false;
+    }
+  }
+
   private sendToTab<T = any>(tabId: number, message: unknown): Promise<T> {
     return new Promise((resolve, reject) => {
       if (typeof chrome === 'undefined' || !chrome.tabs || !chrome.tabs.sendMessage) {
         return reject(new Error('chrome.tabs.sendMessage is not available.'));
       }
       const timer = setTimeout(() => reject(new Error(answerDeadlineText(this.tabAnswerMs))), this.tabAnswerMs);
-      chrome.tabs.sendMessage(tabId, message, TOP_FRAME, (response) => {
+      try {
+        chrome.tabs.sendMessage(tabId, message, TOP_FRAME, (response) => {
+          clearTimeout(timer);
+          if (chrome.runtime.lastError) {
+            return reject(new Error(chrome.runtime.lastError.message));
+          }
+          resolve(response);
+        });
+      } catch (err) {
         clearTimeout(timer);
-        if (chrome.runtime.lastError) {
-          return reject(new Error(chrome.runtime.lastError.message));
-        }
-        resolve(response);
-      });
+        reject(err);
+      }
     });
   }
 }

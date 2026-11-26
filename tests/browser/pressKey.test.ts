@@ -194,8 +194,17 @@ test('type mode append moves the caret to the end instead of selecting all', asy
   await new InputDispatcher(new CDPManager(), { mac: true }).dispatchAction(101, { action: 'type', element_id: 4, text: ' more', mode: 'append' }, noSleep);
   const prepare = keys()[0];
   assert.equal(prepare.type, 'rawKeyDown');
-  assert.equal(prepare.key, 'End');
+  assert.equal(prepare.key, 'ArrowDown');
+  assert.equal(prepare.code, 'ArrowDown');
+  assert.equal(prepare.windowsVirtualKeyCode, 40);
   assert.deepEqual(prepare.commands, ['moveToEndOfDocument']);
   assert.equal(prepare.modifiers, 4);
   assert.equal(keys().some((k) => k.commands?.includes('selectAll')), false);
+
+  const nonMac = setup();
+  await new InputDispatcher(new CDPManager(), { mac: false }).dispatchAction(101, { action: 'type', element_id: 4, text: ' more', mode: 'append' }, noSleep);
+  const winPrepare = nonMac.keys()[0];
+  assert.equal(winPrepare.key, 'End');
+  assert.equal(winPrepare.modifiers, 2);
+  assert.deepEqual(winPrepare.commands, ['moveToEndOfDocument']);
 });

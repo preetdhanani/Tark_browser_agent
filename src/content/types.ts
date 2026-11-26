@@ -7,6 +7,7 @@ export interface ResolvePointSuccess {
   success: true;
   point: { x: number; y: number };
   tag: string;
+  type?: string;
   role?: string;
   text?: string;
 

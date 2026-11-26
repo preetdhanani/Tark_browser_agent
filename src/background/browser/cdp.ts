@@ -24,6 +24,13 @@ export interface AttachedTabInfo {
   userDetached?: boolean;
 }
 
+export interface HandledDialog {
+  type: string;
+  message: string;
+  accepted: boolean;
+  at: number;
+}
+
 export interface CDPManagerOptions {
   attachTimeoutMs?: number;
   commandTimeoutMs?: number;
@@ -48,7 +55,9 @@ class CdpTimeoutError extends Error {
 
 export class CDPManager {
   private attachedTabs = new Map<number, AttachedTabInfo>();
-  private initialized = false;
+  private boundDetach = new WeakSet<object>();
+  private boundEvent = new WeakSet<object>();
+  private recentDialogs = new Map<number, HandledDialog[]>();
   private attachTimeoutMs: number;
   private commandTimeoutMs: number;
   private recentUseGraceMs: number;
@@ -70,10 +79,12 @@ export class CDPManager {
   }
 
   private setupListeners(): void {
-    if (this.initialized) return;
-    if (this.hasDebugger() && chrome.debugger.onDetach) {
+    if (!this.hasDebugger()) return;
+    if (chrome.debugger.onDetach && !this.boundDetach.has(chrome.debugger.onDetach)) {
+      this.boundDetach.add(chrome.debugger.onDetach);
       chrome.debugger.onDetach.addListener((source, reason) => {
         if (source.tabId !== undefined) {
+          this.recentDialogs.delete(source.tabId);
           if (this.attaching.has(source.tabId)) {
             this.detachedMidAttach.set(source.tabId, String(reason));
           }
@@ -87,8 +98,33 @@ export class CDPManager {
           }
         }
       });
-      this.initialized = true;
     }
+    if (chrome.debugger.onEvent && !this.boundEvent.has(chrome.debugger.onEvent)) {
+      this.boundEvent.add(chrome.debugger.onEvent);
+      chrome.debugger.onEvent.addListener((source, method, params) => {
+        if (source.tabId === undefined || method !== 'Page.javascriptDialogOpening') return;
+        const p = params && typeof params === 'object' ? params : null;
+        const dialogType = p && 'type' in p && typeof p.type === 'string' ? p.type : 'alert';
+        const dialogMessage = p && 'message' in p && typeof p.message === 'string' ? p.message.slice(0, 200) : '';
+        const accept = dialogType === 'alert' || dialogType === 'beforeunload';
+        const list = this.recentDialogs.get(source.tabId) ?? [];
+        list.push({ type: dialogType, message: dialogMessage, accepted: accept, at: Date.now() });
+        if (list.length > 5) list.splice(0, list.length - 5);
+        this.recentDialogs.set(source.tabId, list);
+        try {
+          Promise.resolve(chrome.debugger.sendCommand({ tabId: source.tabId }, 'Page.handleJavaScriptDialog', { accept })).catch(() => { return; });
+        } catch (_) {
+          return;
+        }
+      });
+    }
+  }
+
+  consumeDialogs(tabId: number): HandledDialog[] {
+    const list = this.recentDialogs.get(tabId);
+    if (!list || list.length === 0) return [];
+    this.recentDialogs.delete(tabId);
+    return list;
   }
 
   isAttached(tabId: number): boolean {
@@ -220,6 +256,7 @@ export class CDPManager {
 
   async detach(tabId: number): Promise<void> {
     this.attachedTabs.delete(tabId);
+    this.recentDialogs.delete(tabId);
 
     if (!this.hasDebugger()) {
       return;
@@ -275,11 +312,13 @@ export class CDPManager {
       if (
         retried ||
         !detached ||
+        this.isUserDetached(tabId) ||
         this.inAttach.has(tabId) ||
         (control?.signal?.aborted || control?.stopRequested || control?.pauseRequested)
       ) {
         throw err;
       }
+      this.attachedTabs.delete(tabId);
       await this.attach(tabId);
       return await this.sendCommand(tabId, method, params, control, true);
     }

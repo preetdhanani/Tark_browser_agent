@@ -42,14 +42,31 @@ export function windowScrolls(doc: Document, win: Window): boolean {
   return true;
 }
 
-export function scrollBoxAround(el: Element | null, doc: Document, win: Window): ScrollBox {
+export function bodyIsDistinctScrollBox(doc: Document, win: Window): boolean {
+  return Boolean(doc.body && doc.scrollingElement !== doc.body && !windowScrolls(doc, win) && scrollsVertically(doc.body, win));
+}
+
+export function scrollBoxAround(el: Element | null, doc: Document, win: Window, direction?: 'up' | 'down'): ScrollBox {
+  const allowBody = bodyIsDistinctScrollBox(doc, win);
+  let firstBox: ScrollBox = null;
+  const canMove = (box: ScrollBox): boolean => {
+    if (!direction) return true;
+    const pos = positionOf(box, doc, win);
+    return direction === 'down' ? !pos.atBottom : !pos.atTop;
+  };
   for (let node: Element | null = el, depth = 0; node && depth < 64; depth++) {
-    if (node === doc.body || node === doc.documentElement) return null;
-    if (scrollsVertically(node, win)) return node;
-    const root = typeof node.getRootNode === 'function' ? (node.getRootNode() as any) : null;
+    if (node === doc.documentElement) break;
+    if (node === doc.body && !allowBody) break;
+    if (scrollsVertically(node, win)) {
+      if (!direction) return node;
+      if (!firstBox) firstBox = node;
+      if (canMove(node)) return node;
+    }
+    const root = typeof node.getRootNode === 'function' ? Object(node.getRootNode()) : null;
     node = node.parentElement || (root && root.host) || null;
   }
-  return null;
+  if (firstBox && direction && windowScrolls(doc, win) && canMove(null)) return null;
+  return firstBox;
 }
 
 export function visibleRect(el: Element, win: Window): { left: number; top: number; right: number; bottom: number } | null {
@@ -78,6 +95,12 @@ export function largestScrollBox(doc: Document, win: Window): Element | null {
     if (area > bestArea) {
       best = el;
       bestArea = area;
+    }
+  }
+  if (bodyIsDistinctScrollBox(doc, win) && doc.body) {
+    const bodyArea = areaOf(visibleRect(doc.body, win));
+    if (bodyArea > bestArea) {
+      best = doc.body;
     }
   }
   return best;
@@ -130,7 +153,7 @@ export interface ScrollTarget {
   label: string;
 }
 
-export function pickScrollTarget(doc: Document, win: Window, at: { element?: Element | null; point?: { x: number; y: number } | null; hit?: Element | null } = {}): ScrollTarget {
+export function pickScrollTarget(doc: Document, win: Window, at: { element?: Element | null; point?: { x: number; y: number } | null; hit?: Element | null; direction?: 'up' | 'down' } = {}): ScrollTarget {
   const vw = win.innerWidth || 0;
   const vh = win.innerHeight || 0;
   const centre = { x: Math.round(vw / 2), y: Math.round(vh / 2) };
@@ -139,11 +162,11 @@ export function pickScrollTarget(doc: Document, win: Window, at: { element?: Ele
     return r ? { x: Math.round((r.left + r.right) / 2), y: Math.round((r.top + r.bottom) / 2) } : centre;
   };
   if (at.element) {
-    const box = scrollBoxAround(at.element, doc, win);
+    const box = scrollBoxAround(at.element, doc, win, at.direction);
     return { box, point: middleOf(at.element), label: labelOfBox(box) };
   }
   if (at.point) {
-    const box = scrollBoxAround(at.hit ?? null, doc, win);
+    const box = scrollBoxAround(at.hit ?? null, doc, win, at.direction);
     return { box, point: { x: Math.round(at.point.x), y: Math.round(at.point.y) }, label: labelOfBox(box) };
   }
   const largest = largestScrollBox(doc, win);

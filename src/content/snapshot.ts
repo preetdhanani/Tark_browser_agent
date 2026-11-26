@@ -8,14 +8,19 @@ export const INTERACTIVE_SELECTOR = [
   'summary',
   'details > summary',
   '[contenteditable="true"]',
+  '[contenteditable=""]',
+  '[contenteditable="plaintext-only"]',
   '[role="button"]',
   '[role="link"]',
   '[role="checkbox"]',
   '[role="textbox"]',
+  '[role="searchbox"]',
+  '[role="spinbutton"]',
   '[role="combobox"]',
   '[role="tab"]',
   '[role="radio"]',
   '[role="menuitem"]',
+  '[role="menuitemcheckbox"]',
   '[role="menuitemradio"]',
   '[role="option"]',
   '[role="switch"]',
@@ -25,15 +30,78 @@ export const INTERACTIVE_SELECTOR = [
   '[onclick]'
 ].join(',');
 
-export function isVisible(el: Element): boolean {
-  if (!el) return false;
-  const anyEl = el as Element & { checkVisibility?: (options?: { checkOpacity?: boolean; checkVisibilityCSS?: boolean }) => boolean };
-  if (typeof anyEl.checkVisibility === 'function') {
-    if (!anyEl.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
+const OPACITY_CONTROL_INPUT_TYPES = new Set(['checkbox', 'radio', 'range', 'file']);
+const CLIPPED_CONTROL_INPUT_TYPES = new Set(['checkbox', 'radio', 'file']);
+const ATOMIC_WIDGET_TAGS = new Set(['a', 'button']);
+const ATOMIC_WIDGET_ROLES = new Set([
+  'button',
+  'link',
+  'checkbox',
+  'radio',
+  'switch',
+  'tab',
+  'menuitem',
+  'menuitemradio',
+  'menuitemcheckbox',
+  'option'
+]);
+
+function hasCheckVisibility(
+  node: Element
+): node is Element & { checkVisibility: (options?: { checkOpacity?: boolean; checkVisibilityCSS?: boolean }) => boolean } {
+  return 'checkVisibility' in node && typeof node.checkVisibility === 'function';
+}
+
+function isInert(el: Element): boolean {
+  let cur: Element | null = el;
+  while (cur) {
+    if (typeof cur.getAttribute === 'function' && cur.getAttribute('inert') !== null) return true;
+    cur = composedParent(cur);
   }
+  return false;
+}
+
+function isOpacityStyledControl(el: Element, rect: DOMRect): boolean {
+  if (rect.width < 8 || rect.height < 8) return false;
+  const tag = (el.tagName || '').toLowerCase();
+  const type = typeof el.getAttribute === 'function' ? (el.getAttribute('type') || '').toLowerCase() : '';
+  const eligible = tag === 'select' || (tag === 'input' && OPACITY_CONTROL_INPUT_TYPES.has(type));
+  if (!eligible) return false;
+  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+    try {
+      if (window.getComputedStyle(el).pointerEvents === 'none') return false;
+    } catch {
+      return true;
+    }
+  }
+  return true;
+}
+
+function isVisuallyClippedControl(el: Element, rect: DOMRect): boolean {
+  if (rect.width > 2 || rect.height > 2) return false;
+  const tag = (el.tagName || '').toLowerCase();
+  if (tag !== 'input') return false;
+  const type = typeof el.getAttribute === 'function' ? (el.getAttribute('type') || '').toLowerCase() : '';
+  return CLIPPED_CONTROL_INPUT_TYPES.has(type);
+}
+
+export function isVisible(el: Element): boolean {
+  if (!el || isInert(el)) return false;
 
   const rect = el.getBoundingClientRect();
   if (rect.width === 0 || rect.height === 0) return false;
+  if (isVisuallyClippedControl(el, rect)) return false;
+
+  if (hasCheckVisibility(el)) {
+    if (!el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) {
+      if (!isOpacityStyledControl(el, rect)) return false;
+      if (!el.checkVisibility({ checkOpacity: false, checkVisibilityCSS: true })) return false;
+      const parent = composedParent(el);
+      if (parent && hasCheckVisibility(parent) && !parent.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) {
+        return false;
+      }
+    }
+  }
 
   return true;
 }
@@ -177,10 +245,26 @@ export function findInteractiveElements(
   return [...listed].sort((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0));
 }
 
+function isAtomicListedWidget(el: Element): boolean {
+  const tag = (el.tagName || '').toLowerCase();
+  if (ATOMIC_WIDGET_TAGS.has(tag)) return true;
+  const role = typeof el.getAttribute === 'function' ? (el.getAttribute('role') || '').toLowerCase() : '';
+  return ATOMIC_WIDGET_ROLES.has(role);
+}
+
+function hasAtomicListedAncestor(el: Element, kept: Set<Element>): boolean {
+  let parent = composedParent(el);
+  while (parent) {
+    if (kept.has(parent) && isAtomicListedWidget(parent)) return true;
+    parent = composedParent(parent);
+  }
+  return false;
+}
+
 function collectFrom(scope: Scope, doc: Document, add: (el: Element) => void, kept: Set<Element>, inShadow = false): void {
   const idScope = typeof scope.getElementById === 'function' ? (scope as Pick<Document, 'getElementById'>) : doc;
   for (const el of Array.from(scope.querySelectorAll(INTERACTIVE_SELECTOR))) {
-    if (isVisible(el) && !(inShadow && hasListedAncestor(el, kept))) add(el);
+    if (isVisible(el) && !(inShadow && hasAtomicListedAncestor(el, kept))) add(el);
   }
 
   for (const label of Array.from(scope.querySelectorAll('label'))) {

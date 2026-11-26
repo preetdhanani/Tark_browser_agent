@@ -1,6 +1,6 @@
 
 import { formatFindMessage } from './domCompressor.ts';
-import { normalizePageText, pageTextPart, readRootOf } from './pageText.ts';
+import { normalizePageText, pageTextPart, readRootOf, visibleText } from './pageText.ts';
 import { runScrollAction } from './scrollActions.ts';
 import { collectLinks, linksBlock, type PageLink } from './pageLinks.ts';
 import { computeFieldKind, MASKED_FIELD_KINDS } from './perception.ts';
@@ -16,7 +16,7 @@ export interface ActionExecutionContext {
   describeElement: (el: Element | null) => string;
   setFieldValue: (el: Element, text: unknown) => { success: boolean; error?: string };
   doClick: (elementId: number | string) => any;
-  doType: (elementId: number | string, text: unknown, submit?: unknown) => any;
+  doType: (elementId: number | string, text: unknown, submit?: unknown, mode?: 'replace' | 'append' | 'insert') => any;
   framePathOf?: (frame: HTMLIFrameElement) => string | null;
 }
 
@@ -63,13 +63,19 @@ export function describeElement(el: Element | null): string {
   return label.length > 48 ? label.slice(0, 47) + '\u2026' : label;
 }
 
+const PICKER_INPUT_TYPES = new Set(['date', 'time', 'datetime-local', 'month', 'week', 'color']);
+
+function isDisabledOptGroup(el: Element | null): el is HTMLOptGroupElement {
+  return Boolean(el && el.tagName === 'OPTGROUP' && 'disabled' in el && el.disabled === true);
+}
+
 export function setFieldValue(el: Element, text: unknown): { success: boolean; error?: string } {
   const tag = (el.tagName || '').toUpperCase();
   const str = text == null ? '' : String(text);
 
   if (tag === 'SELECT') {
     const selectEl = el as HTMLSelectElement;
-    const options = Array.from(selectEl.options || []);
+    const options = Array.from(selectEl.options || []).filter((o) => !o.disabled && !isDisabledOptGroup(o.parentElement));
     const match =
       options.find((o) => o.value === str) ||
       options.find((o) => (o.textContent || '').trim() === str.trim()) ||
@@ -108,6 +114,16 @@ export function setFieldValue(el: Element, text: unknown): { success: boolean; e
     }
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
+    const inputType = tag === 'INPUT' ? String(el.getAttribute('type') || '').toLowerCase() : '';
+    if (PICKER_INPUT_TYPES.has(inputType) && str !== '') {
+      const actual = 'value' in el && typeof el.value === 'string' ? el.value : '';
+      if (!actual || (inputType === 'color' && actual.toLowerCase() !== str.toLowerCase())) {
+        return {
+          success: false,
+          error: `Could not set ${inputType} input to "${str}". Use the native format (e.g. YYYY-MM-DD for date, HH:MM for time, #rrggbb for color).`
+        };
+      }
+    }
     return { success: true };
   }
 
@@ -125,6 +141,17 @@ export function setFieldValue(el: Element, text: unknown): { success: boolean; e
   };
 }
 
+function maskedRefusalFor(el: Element): string | null {
+  const tag = String(el.tagName || '').toLowerCase();
+  const attrType = typeof el.getAttribute === 'function' ? el.getAttribute('type') : null;
+  const propType = 'type' in el && typeof el.type === 'string' ? el.type : '';
+  const type = String(attrType || propType || '').toLowerCase();
+  const kind = computeFieldKind(el, tag, type);
+  return kind && MASKED_FIELD_KINDS.has(kind)
+    ? 'Refused by security policy: Tarka never clicks or types into password, card or one-time-code fields.'
+    : null;
+}
+
 export function doClick(
   elementId: number | string,
   context: ActionExecutionContext,
@@ -134,11 +161,15 @@ export function doClick(
   if (!el) {
     return { success: false, error: `Element [${elementId}] no longer resolvable in DOM.` };
   }
+  const masked = maskedRefusalFor(el);
+  if (masked) {
+    return { success: false, error: masked };
+  }
 
   const anyEl = el as HTMLElement;
   if (typeof anyEl.scrollIntoView === 'function') {
     try {
-      anyEl.scrollIntoView({ behavior: 'smooth', block: 'center' } as any);
+      anyEl.scrollIntoView({ behavior: 'instant', block: 'center' } as any);
     } catch (_) {
       anyEl.scrollIntoView();
     }
@@ -212,17 +243,22 @@ export function doType(
   elementId: number | string,
   text: unknown,
   submit: unknown = false,
-  context: ActionExecutionContext
+  context: ActionExecutionContext,
+  mode: 'replace' | 'append' | 'insert' = 'replace'
 ): { success: boolean; label?: string; submitted?: boolean; message?: string; error?: string } {
   const el = context.resolveElement(elementId);
   if (!el) {
     return { success: false, error: `Element [${elementId}] no longer resolvable in DOM.` };
   }
+  const masked = maskedRefusalFor(el);
+  if (masked) {
+    return { success: false, error: masked };
+  }
 
   const anyEl = el as HTMLElement;
   if (typeof anyEl.scrollIntoView === 'function') {
     try {
-      anyEl.scrollIntoView({ behavior: 'smooth', block: 'center' } as any);
+      anyEl.scrollIntoView({ behavior: 'instant', block: 'center' } as any);
     } catch (_) {
       anyEl.scrollIntoView();
     }
@@ -240,7 +276,33 @@ export function doType(
     anyEl.focus();
   }
 
-  const applied = context.setFieldValue(el, text);
+  const effectiveMode = mode === 'append' ? 'append' : mode === 'insert' ? 'insert' : 'replace';
+  const rawStr = text == null ? '' : String(text);
+  const tag = (el.tagName || '').toUpperCase();
+  let valueToSet = text;
+  if (effectiveMode !== 'replace' && (tag === 'INPUT' || tag === 'TEXTAREA')) {
+    const inputType = tag === 'INPUT' ? String(el.getAttribute('type') || '').toLowerCase() : '';
+    if (!PICKER_INPUT_TYPES.has(inputType) && 'value' in el && typeof el.value === 'string') {
+      const existing = el.value;
+      if (effectiveMode === 'append') {
+        valueToSet = existing + rawStr;
+      } else {
+        let start: number | null = null;
+        let end: number | null = null;
+        try {
+          if ('selectionStart' in el && typeof el.selectionStart === 'number') start = el.selectionStart;
+          if ('selectionEnd' in el && typeof el.selectionEnd === 'number') end = el.selectionEnd;
+        } catch (_) {
+          start = null;
+        }
+        valueToSet = start !== null ? existing.slice(0, start) + rawStr + existing.slice(end ?? start) : existing + rawStr;
+      }
+    }
+  } else if (effectiveMode !== 'replace' && 'isContentEditable' in el && el.isContentEditable) {
+    valueToSet = `${el.textContent || ''}${rawStr}`;
+  }
+
+  const applied = context.setFieldValue(el, valueToSet);
   if (!applied.success) {
     return { success: false, error: applied.error };
   }
@@ -283,8 +345,7 @@ export function readableText(el: Element): { text: string; hidesLines: boolean }
   else if (typeof el.querySelectorAll === 'function') editors.push(...Array.from(el.querySelectorAll('.cm-content')));
   const hidesLines = editors.some((cm) => typeof cm.querySelector === 'function' && !!cm.querySelector('.cm-gap'));
   const source = own || el;
-  const raw = (source as HTMLElement).innerText ?? source.textContent ?? '';
-  return { text: normalizePageText(String(raw)), hidesLines };
+  return { text: visibleText(source), hidesLines };
 }
 
 export async function execute(
@@ -299,7 +360,7 @@ export async function execute(
     case 'click':
       return context.doClick(element_id);
     case 'type':
-      return context.doType(element_id, text, submit);
+      return context.doType(element_id, text, submit, actionPayload.mode);
     case 'scroll':
     case 'scroll_target':
     case 'scroll_measure':
@@ -370,7 +431,8 @@ export async function execute(
         return { success: false, error: 'find_element is not available on this page (no element snapshot engine running).' };
       }
       const found = compressor.findElements(query);
-      return { success: true, message: formatFindMessage(found), result: found };
+      const result = compressor.docId ? { ...found, docId: compressor.docId } : found;
+      return { success: true, message: formatFindMessage(found), result };
     }
     case 'wait': {
       const waitSec = Math.min(5, Math.max(1, amount ?? seconds ?? 1));

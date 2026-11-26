@@ -164,13 +164,18 @@ export async function takeSnapshot(
         data,
         docId,
       };
-    } catch (injectErr: any) {
+    } catch (injectErr) {
       if (injectErr instanceof SnapshotError) {
         throw injectErr;
       }
+      const msg = injectErr instanceof Error ? injectErr.message : String(injectErr);
+      if (/showing error page|No tab with id|Cannot access contents of url|Cannot access a chrome|The extensions gallery cannot be scripted|The tab was closed|was removed/i.test(msg)) {
+        Logger.warn('Browser', `[INJECT_SKIPPED] Could not inject page scripts into tab [${tabId}] (${tab.url}): ${msg}`);
+        throw new SnapshotError(`Could not read ${tab.url}: the tab is showing a browser error page or is no longer accessible (${msg}).`);
+      }
       Logger.error('Browser', `[INJECT_FAILED] Could not inject page scripts into tab [${tabId}] (${tab.url})`, injectErr);
       throw new SnapshotError(
-        `Could not read the page at ${tab.url} - ${injectErr.message}. Reload that tab (Cmd+R) and start the task again.`
+        `Could not read the page at ${tab.url} - ${msg}. Reload that tab (Cmd+R) and start the task again.`
       );
     }
   }

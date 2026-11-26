@@ -33,6 +33,7 @@ export async function answerFrameMessage(request: any, doc: Document, win: Windo
       try {
         base = win.location.href;
       } catch (_) {}
+      if (!origin || origin === 'null') origin = base || host;
       return { success: true, origin, text: String(text || '').slice(0, FRAME_TEXT_CAP), links: collectLinks(readRootOf(doc), base) };
     }
     case 'FRAME_MASK': {

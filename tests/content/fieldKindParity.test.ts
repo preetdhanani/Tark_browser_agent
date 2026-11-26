@@ -100,7 +100,14 @@ const CASES: Array<{ name: string; spec: { tag: string; attrs?: Record<string, s
   { name: 'plain text', spec: { tag: 'input', attrs: { name: 'username' } } },
   { name: 'bare input', spec: { tag: 'input' } },
   { name: 'textarea plain', spec: { tag: 'textarea', attrs: { name: 'message' } } },
-  { name: 'textarea sensitive', spec: { tag: 'textarea', attrs: { name: 'card-notes' } } },
+  { name: 'textarea password', spec: { tag: 'textarea', attrs: { name: 'password' } } },
+  { name: 'textarea api token', spec: { tag: 'textarea', attrs: { name: 'api_token' } } },
+  { name: 'textarea code editor', spec: { tag: 'textarea', attrs: { id: 'code' } } },
+  { name: 'textarea card notes', spec: { tag: 'textarea', attrs: { name: 'card-notes' } } },
+  { name: 'input card title', spec: { tag: 'input', attrs: { name: 'card-title' } } },
+  { name: 'input source code', spec: { tag: 'input', attrs: { name: 'source_code' } } },
+  { name: 'input card number', spec: { tag: 'input', attrs: { name: 'card_number' } } },
+  { name: 'input standalone card', spec: { tag: 'input', attrs: { name: 'card' } } },
   { name: 'button has no kind', spec: { tag: 'button' } },
   { name: 'select has no kind', spec: { tag: 'select' } },
 ];
@@ -199,5 +206,29 @@ test('a passcode and a TAN field stay masked', async () => {
     const el = domEl(spec);
     const got = computeFieldKind(el, spec.tag, spec.attrs?.type ?? '');
     assert.equal(got, kind, `${spec.attrs?.name}: ${why} (got ${JSON.stringify(got)})`);
+  }
+});
+
+const CODE_AND_CARD_CASES: Array<{ spec: { tag: string; attrs?: Record<string, string> }; kind: string | undefined; why: string }> = [
+  { spec: { tag: 'textarea', attrs: { id: 'code' } }, kind: 'text', why: 'a code editor textarea is fillable' },
+  { spec: { tag: 'textarea', attrs: { name: 'source_code' } }, kind: 'text', why: 'a source code textarea is fillable' },
+  { spec: { tag: 'textarea', attrs: { name: 'card-notes' } }, kind: 'text', why: 'a card notes textarea is not a credit card number' },
+  { spec: { tag: 'textarea', attrs: { name: 'api_token' } }, kind: 'otp', why: 'an explicit API token textarea stays masked' },
+  { spec: { tag: 'input', attrs: { name: 'card-title' } }, kind: 'text', why: 'a Kanban/Trello card title is fillable' },
+  { spec: { tag: 'input', attrs: { name: 'flashcard' } }, kind: 'text', why: 'a flashcard input is fillable' },
+  { spec: { tag: 'input', attrs: { name: 'source_code' } }, kind: 'text', why: 'a source code input is fillable' },
+  { spec: { tag: 'input', attrs: { name: 'airport_code' } }, kind: 'text', why: 'an airport code input is fillable' },
+  { spec: { tag: 'input', attrs: { id: 'code-editor' } }, kind: 'text', why: 'a code-editor input is fillable' },
+  { spec: { tag: 'input', attrs: { name: 'card' } }, kind: 'cc', why: 'a standalone card input stays masked' },
+  { spec: { tag: 'input', attrs: { name: 'card_number' } }, kind: 'cc', why: 'a card_number input stays masked' },
+  { spec: { tag: 'input', attrs: { name: 'cc-name' } }, kind: 'cc', why: 'a WHATWG cc-name input stays masked' },
+  { spec: { tag: 'input', attrs: { name: 'invite_code', autocomplete: 'one-time-code' } }, kind: 'otp', why: 'one-time-code autocomplete is never bypassed by a benign name' },
+];
+
+test('non-secret code/card fields stay fillable while real card and secret fields stay masked', () => {
+  for (const { spec, kind, why } of CODE_AND_CARD_CASES) {
+    const el = domEl(spec);
+    const got = computeFieldKind(el, spec.tag, spec.attrs?.type ?? '');
+    assert.equal(got, kind, `${spec.tag} ${JSON.stringify(spec.attrs)}: ${why} (got ${JSON.stringify(got)})`);
   }
 });

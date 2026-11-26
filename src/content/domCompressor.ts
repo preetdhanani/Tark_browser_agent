@@ -16,12 +16,16 @@ import {
   type ResolveElementResult
 } from './refMap.ts';
 import {
+  associatedLabelText,
+  childImgAltTexts,
   computeRole,
   computeFieldKind,
   computeFormKind,
   computeHrefDomain,
   getElementSummary as formatElementSummary,
   getFocusedElementInfo,
+  siblingLabelText,
+  visibleElementText,
   type FormattedElement,
   type ElementInfoRecord
 } from './perception.ts';
@@ -68,7 +72,7 @@ export function omittedElementsNote(omitted: number): string {
 
 export const FIND_MAX_MATCHES = 8;
 
-const FIND_TOKEN_RE = /[a-z0-9äöüß]+/g;
+const FIND_TOKEN_RE = /[\p{L}\p{N}]+/gu;
 
 export interface FindFields {
   text: string;
@@ -104,7 +108,7 @@ export function findQueryTokens(query: string): string[] {
 
 function fieldWords(value: string): string[] {
   const raw = String(value ?? '').toLowerCase().match(FIND_TOKEN_RE) ?? [];
-  return [...raw, ...raw.flatMap((t) => t.split(/(?<=[a-zäöüß])(?=[0-9])|(?<=[0-9])(?=[a-zäöüß])/))];
+  return [...raw, ...raw.flatMap((t) => t.split(/(?<=\p{L})(?=\p{N})|(?<=\p{N})(?=\p{L})/u))];
 }
 
 function wordMatches(token: string, words: Set<string>): boolean {
@@ -116,7 +120,7 @@ function wordMatches(token: string, words: Set<string>): boolean {
 }
 
 function findNorm(text: string): string {
-  return String(text ?? '').toLowerCase().replace(/[^a-z0-9äöüß]+/g, ' ').trim();
+  return String(text ?? '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 }
 
 export function scoreFindCandidate(fields: FindFields, tokens: string[]): number {
@@ -249,14 +253,44 @@ export class DOMCompressor {
   }
 
   getSnapshot(options: SnapshotOptions = {}): DomSnapshot {
-    const maxElements = options.maxElements || 120;
+    const maxElements = typeof options.maxElements === 'number' && options.maxElements >= 0 ? options.maxElements : 120;
+    const doc = typeof document !== 'undefined' ? document : undefined;
+    const win = typeof window !== 'undefined' ? window : undefined;
+    this.docId = this.docId || this.generateDocId();
+
+    const title = (doc && doc.title) || 'Untitled Page';
+    const url = (win && win.location && win.location.href) || '';
+    const scrollY = Math.round((win && win.scrollY) || 0);
+    const pageHeight = Math.round((doc && doc.documentElement && doc.documentElement.scrollHeight) || 0);
+    const viewportHeight = (win && win.innerHeight) || 0;
+
+    let domain = '';
+    try {
+      domain = (win && win.location && win.location.hostname) || '';
+    } catch {
+    }
+
+    if (maxElements === 0) {
+      return {
+        title,
+        url,
+        domain,
+        scrollState: { scrollY, pageHeight, viewportHeight },
+        elementCount: 0,
+        omittedCount: 0,
+        elementsText: '',
+        elements: [],
+        refs: [],
+        shownRefs: [],
+        elementInfo: {},
+        focused: getFocusedElementInfo(doc, win),
+        pageText: this.extractPageText()
+      };
+    }
+
     this.elementMap.clear();
     this.elementInfo = {};
     this.counter = 0;
-    this.docId = this.docId || this.generateDocId();
-
-    const doc = typeof document !== 'undefined' ? document : undefined;
-    const win = typeof window !== 'undefined' ? window : undefined;
 
     const interactiveElements = this.findInteractiveElements();
     const ordered = orderByViewport(interactiveElements, win);
@@ -278,19 +312,7 @@ export class DOMCompressor {
       formattedElements.push(info);
     }
 
-    const title = (doc && doc.title) || 'Untitled Page';
-    const url = (win && win.location && win.location.href) || '';
-    const scrollY = Math.round((win && win.scrollY) || 0);
-    const pageHeight = Math.round((doc && doc.documentElement && doc.documentElement.scrollHeight) || 0);
-    const viewportHeight = (win && win.innerHeight) || 0;
-
     this.elements = formattedElements;
-
-    let domain = '';
-    try {
-      domain = (win && win.location && win.location.hostname) || '';
-    } catch {
-    }
 
     const elementLines = formattedElements.map((e) => e.formatted);
     const elementsText = omittedCount > 0
@@ -394,13 +416,17 @@ export class DOMCompressor {
         }
       }
       const attr = (name: string): string => (el.getAttribute && el.getAttribute(name)) || '';
+      const buttonValue = tag === 'input' && (type === 'submit' || type === 'button' || type === 'reset') && 'value' in el && typeof el.value === 'string'
+        ? el.value
+        : '';
+      const sibLabel = siblingLabelText(el, tag, type);
       const fields: FindFields = {
-        text: ((el as HTMLElement).innerText || el.textContent || ''),
-        ariaLabel: attr('aria-label'),
+        text: [visibleElementText(el), buttonValue, sibLabel].filter(Boolean).join(' '),
+        ariaLabel: [attr('aria-label'), associatedLabelText(el), sibLabel].filter(Boolean).join(' '),
         placeholder: attr('placeholder'),
         name: attr('name'),
         title: attr('title'),
-        alt: attr('alt'),
+        alt: [attr('alt'), ...childImgAltTexts(el)].filter(Boolean).join(' '),
         hrefPath,
         role: this.computeRole(el, tag, type)
       };

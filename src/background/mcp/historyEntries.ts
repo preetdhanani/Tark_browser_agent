@@ -19,16 +19,28 @@ export function mapToolToAction(name: string, args: Record<string, any> | null):
       return { action: 'get_page_elements' };
     case 'find':
       return { action: 'find_elements', query: a.query };
-    case 'click':
-      return a.x !== undefined && a.y !== undefined
+    case 'click': {
+      const base = a.x !== undefined && a.y !== undefined
         ? { action: 'click', x: a.x, y: a.y }
         : { action: 'click', element_id: a.element_id };
+      return {
+        ...base,
+        ...(a.button === 'right' ? { button: 'right' } : {}),
+        ...(a.click_count === 2 || a.click_count === 3 ? { click_count: a.click_count } : {})
+      };
+    }
+    case 'hover':
+      return a.x !== undefined && a.y !== undefined
+        ? { action: 'hover', x: a.x, y: a.y }
+        : { action: 'hover', element_id: a.element_id };
     case 'take_screenshot':
       return { action: 'take_screenshot' };
-    case 'type':
+    case 'type': {
+      const modePart = a.mode === 'append' || a.mode === 'insert' ? { mode: a.mode } : {};
       return a.element_id !== undefined && a.element_id !== null
-        ? { action: 'type', element_id: a.element_id, text: a.text, ...(a.mode === 'append' ? { mode: 'append' } : {}) }
-        : { action: 'type', text: a.text, ...(a.mode === 'append' ? { mode: 'append' } : {}) };
+        ? { action: 'type', element_id: a.element_id, text: a.text, ...modePart }
+        : { action: 'type', text: a.text, ...modePart };
+    }
     case 'press_key':
       return Array.isArray(a.modifiers) && a.modifiers.length
         ? { action: 'press_key', key: a.key, modifiers: a.modifiers }

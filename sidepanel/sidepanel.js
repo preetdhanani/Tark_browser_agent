@@ -2499,18 +2499,27 @@ function describeAction(action, outcome) {
     }
 
     case 'read_page_text':return { icon: ICONS.eye, text: 'Read page text' };
-    case 'click':         return {
+    case 'click': {
+      const verb = action.button === 'right' ? 'Right-clicked' : action.click_count === 2 ? 'Double-clicked' : action.click_count === 3 ? 'Triple-clicked' : 'Clicked';
+      return {
+        icon: ICONS.pointer,
+        text: label
+          ? `${verb} ${quote(label)}`
+          : (action.x !== undefined && action.x !== null
+            ? `${verb} at (${escapeHtml(String(action.x))}, ${escapeHtml(String(action.y))}) in the picture`
+            : `${verb} element ${escapeHtml(String(action.element_id))}`)
+      };
+    }
+    case 'hover': return {
       icon: ICONS.pointer,
-
-
       text: label
-        ? `Clicked ${quote(label)}`
+        ? `Hovered over ${quote(label)}`
         : (action.x !== undefined && action.x !== null
-          ? `Clicked at (${escapeHtml(String(action.x))}, ${escapeHtml(String(action.y))}) in the picture`
-          : `Clicked element ${escapeHtml(String(action.element_id))}`)
+          ? `Hovered at (${escapeHtml(String(action.x))}, ${escapeHtml(String(action.y))}) in the picture`
+          : `Hovered over element ${escapeHtml(String(action.element_id))}`)
     };
     case 'take_screenshot': return { icon: ICONS.camera, text: 'Looked at the page' };
-    case 'type':          return { icon: ICONS.keyboard, text: `${action.mode === 'append' ? 'Appended' : 'Typed'} ${quote(action.text || '')}${label ? ` into ${quote(label)}` : ''}` };
+    case 'type':          return { icon: ICONS.keyboard, text: `${action.mode === 'append' ? 'Appended' : action.mode === 'insert' ? 'Inserted' : 'Typed'} ${quote(action.text || '')}${label ? ` into ${quote(label)}` : ''}` };
     case 'scroll': {
 
       const measured = /^(Scrolled .+? (?:down|up) \d+px|Did not move: [^.]*)/.exec(String((outcome && outcome.message) || ''));

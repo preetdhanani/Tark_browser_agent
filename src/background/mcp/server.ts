@@ -216,6 +216,30 @@ export function fieldReadBack(fieldText: string | null | undefined, typed: strin
   }
   if (typeof fieldText !== 'string') return '\nThe field could not be read back, so it is not known what it holds now.';
   const norm = (t: string) => t.replace(/\s+/g, ' ').trim();
+  if (typed.includes('\n')) {
+    const fLines = fieldText.split('\n').map((l) => l.replace(/\u00a0/g, ' '));
+    const nonEmptyField = fLines.filter((l) => l.trim() !== '');
+    const nonEmptyTyped = typed.split('\n').filter((l) => l.trim() !== '');
+    const previewLines = nonEmptyField.length <= 3
+      ? nonEmptyField.map((l) => l.trim())
+      : [nonEmptyField[0].trim(), nonEmptyField[1].trim(), '...', nonEmptyField[nonEmptyField.length - 1].trim()];
+    const head = previewLines.join(' | ').slice(0, 160);
+    const normField = norm(fieldText);
+    const normTyped = norm(typed);
+    const headTyped = nonEmptyTyped.slice(0, Math.min(nonEmptyTyped.length, 4)).map(norm).join(' ');
+    const tailTyped = nonEmptyTyped.slice(-2).map(norm).join(' ');
+    const holds = !normTyped
+      || normField.includes(normTyped.slice(0, 1000))
+      || (Boolean(headTyped) && normField.includes(headTyped))
+      || (Boolean(tailTyped) && normField.includes(tailTyped));
+    const maxIndent = (lines: string[]) => lines.reduce((m, l) => Math.max(m, (/^[ \t]*/.exec(l)?.[0] || '').length), 0);
+    const maxFieldIndent = maxIndent(nonEmptyField);
+    const maxTypedIndent = maxIndent(nonEmptyTyped);
+    const indentWarn = maxFieldIndent > maxTypedIndent + 16 && maxFieldIndent >= 24
+      ? `\nNote: editor indentation grew unexpectedly (up to ${maxFieldIndent} spaces). Check the code formatting.`
+      : '';
+    return `\nField now starts with: "${head}"${holds ? '' : '\nNote: the field does not contain the text you typed: the page may have refused or changed it.'}${indentWarn}`;
+  }
   const head = fieldText.replace(/\s+/g, ' ').trim().slice(0, 120);
   const want = norm(typed);
   const holds = !want || norm(fieldText).includes(want.slice(0, 1000));
@@ -340,7 +364,8 @@ export class TarkaMCPServer {
       const response: any = await new Promise((resolve) => {
         const timer = setTimeout(() => resolve(null), 3000);
         try {
-          chrome.tabs.sendMessage(tabId, { action: 'ELEMENT_SECURITY', payload: { element_id: elementId } }, TOP_FRAME, (resp: any) => {
+          const docId = this.docIds.get(tabId);
+          chrome.tabs.sendMessage(tabId, { action: 'ELEMENT_SECURITY', payload: { element_id: elementId, ...(docId ? { docId } : {}) } }, TOP_FRAME, (resp: any) => {
             clearTimeout(timer);
             resolve(chrome.runtime?.lastError ? null : resp ?? null);
           });
@@ -471,6 +496,7 @@ export class TarkaMCPServer {
 
   private clearPageCache(tabId: number): void {
     this.elementLines.delete(tabId);
+    this.docIds.delete(tabId);
     this.frames.delete(tabId);
   }
 
@@ -501,11 +527,12 @@ export class TarkaMCPServer {
         if (childInfo && await this.tabInScope(childTabId, rt)) {
           rt.tabs.activeTabId = childTabId;
           const arrived = await this.arrivedPageText(childTabId, rt);
-          return await this.observed(
-            childTabId,
-            `${message}\nOpened new tab [${childTabId}] (${childInfo.title || 'Untitled'}, ${childInfo.url || ''}) and switched active tab to [${childTabId}] (previous tab [${tabId}] is still open).${arrived}`,
-            exec
-          );
+          const title = cleanTabText(childInfo.title) || 'Untitled';
+          const url = cleanTabText(childInfo.url || '');
+          const dialogs = this.dialogNote(tabId);
+          return {
+            text: `${message}\nOpened new tab [${childTabId}] (${title}, ${url}) and switched active tab to [${childTabId}] (previous tab [${tabId}] is still open).${arrived}${dialogs}\n${OBSERVATION_PREFIX} switched to new tab [${childTabId}] (${url})`
+          };
         }
       }
     }
@@ -546,11 +573,20 @@ export class TarkaMCPServer {
       case 'get_page_elements': {
         const blocked = await this.assertTabAccessible(tabId, rt);
         if (blocked) return blocked;
+        const prevDocId = this.docIds.get(tabId);
+        const prevLines = this.elementLines.get(tabId);
         const snapshot = await takeSnapshot(tabId, { showBadges: false, maxElements: 100 }, {
           isTabInScope: (id) => this.tabInScope(id, rt),
           sleep: (ms) => rt.clock.sleep(ms)
         });
-        this.elementLines.set(tabId, elementLinesById(snapshot.elementsText || ''));
+        const nextLines = elementLinesById(snapshot.elementsText || '');
+        if (prevLines && prevDocId && snapshot.docId && prevDocId === snapshot.docId && Array.isArray(snapshot.refs)) {
+          for (const [id, line] of prevLines) {
+            if (!nextLines.has(id) && snapshot.refs.includes(id)) nextLines.set(id, line);
+          }
+        }
+        this.elementLines.set(tabId, nextLines);
+        if (snapshot.docId) this.docIds.set(tabId, snapshot.docId);
         return { text: snapshot.elementsText || '(no interactive elements found)' };
       }
 
@@ -562,6 +598,7 @@ export class TarkaMCPServer {
         const outcome = await this.run(tabId, { action: 'find_element', query }, rt);
         if (!outcome.ok) return outcome.result;
         const found: any = outcome.exec?.result || {};
+        if (typeof found.docId === 'string' && found.docId) this.docIds.set(tabId, found.docId);
         const known = this.elementLines.get(tabId) ?? new Map<number, string>();
         for (const m of Array.isArray(found.matches) ? found.matches : []) {
           if (Number.isFinite(Number(m?.id)) && typeof m?.line === 'string') known.set(Number(m.id), m.line);
@@ -579,6 +616,8 @@ export class TarkaMCPServer {
         if (refusal) return { text: refusal, isError: true };
         const blocked = await this.assertTabAccessible(tabId, rt);
         if (blocked) return blocked;
+        const button = args?.button === 'right' ? 'right' : 'left';
+        const clickCount = Number.isInteger(args?.click_count) && args.click_count >= 1 && args.click_count <= 3 ? args.click_count : 1;
         if (args?.element_id === undefined || args?.element_id === null) {
           return await this.clickAtCoordinates(tabId, args, rt);
         }
@@ -586,15 +625,41 @@ export class TarkaMCPServer {
         if (BOT_CHECK_PATTERN.test(target)) return { text: botCheckRefusal(args.element_id, target), isError: true };
         const gateRefusal = await this.gateElementAction(tabId, 'click', args, target);
         if (gateRefusal) return { text: `Error: ${gateRefusal}`, isError: true };
-        const outcome = await this.run(tabId, { action: 'click', element_id: args.element_id }, rt);
+        const outcome = await this.run(tabId, {
+          action: 'click',
+          element_id: args.element_id,
+          ...(button !== 'left' ? { button } : {}),
+          ...(clickCount !== 1 ? { click_count: clickCount } : {})
+        }, rt);
         if (!outcome.ok) return outcome.result;
         this.lastTyped.delete(tabId);
+        const verb = button === 'right' ? 'Right-clicked' : clickCount === 2 ? 'Double-clicked' : clickCount === 3 ? 'Triple-clicked' : 'Clicked';
         return await this.afterInteractiveAction(
           tabId,
           rt,
-          `Clicked element [${args.element_id}]${args.reason ? `: ${args.reason}` : ''}`,
+          `${verb} element [${args.element_id}]${args.reason ? `: ${args.reason}` : ''}`,
           outcome.exec,
-          linkNotOpenedNote(target)
+          button === 'left' ? linkNotOpenedNote(target) : ''
+        );
+      }
+
+      case 'hover': {
+        const refusal = coordinateClickRefusal(args);
+        if (refusal) return { text: refusal, isError: true };
+        const blocked = await this.assertTabAccessible(tabId, rt);
+        if (blocked) return blocked;
+        if (args?.element_id === undefined || args?.element_id === null) {
+          return await this.hoverAtCoordinates(tabId, args, rt);
+        }
+        const target = this.elementLines.get(tabId)?.get(Number(args.element_id)) || '';
+        if (BOT_CHECK_PATTERN.test(target)) return { text: botCheckRefusal(args.element_id, target), isError: true };
+        const outcome = await this.run(tabId, { action: 'hover', element_id: args.element_id }, rt);
+        if (!outcome.ok) return outcome.result;
+        return await this.afterInteractiveAction(
+          tabId,
+          rt,
+          `Hovered over element [${args.element_id}]${args.reason ? `: ${args.reason}` : ''}`,
+          outcome.exec
         );
       }
 
@@ -608,7 +673,7 @@ export class TarkaMCPServer {
           const gateRefusal = await this.gateElementAction(tabId, 'type', args, field);
           if (gateRefusal) return { text: `Error: ${gateRefusal}`, isError: true };
         }
-        const mode = args.mode === 'append' ? 'append' : 'replace';
+        const mode = args.mode === 'append' ? 'append' : args.mode === 'insert' ? 'insert' : 'replace';
         const outcome = await this.run(tabId, {
           action: 'type',
           ...(hasId ? { element_id: args.element_id } : {}),
@@ -620,11 +685,12 @@ export class TarkaMCPServer {
         this.lastTyped.add(tabId);
         const where = hasId ? `element [${args.element_id}]` : `the focused element${outcome.exec?.label ? ` (${outcome.exec.label})` : ''}`;
         const how = mode === 'append' ? 'Appended to' : 'Typed into';
+        const modeNote = mode === 'replace' ? ' (replaced its content)' : mode === 'insert' ? ' (at cursor)' : '';
         const readBack = outcome.exec?.via === 'cdp' ? fieldReadBack(outcome.exec?.fieldText, String(args.text ?? '')) : '';
         return await this.afterInteractiveAction(
           tabId,
           rt,
-          `${how} ${where}${mode === 'replace' ? ' (replaced its content)' : ''}${args.submit ? ' and pressed Enter' : ''}${args.reason ? `: ${args.reason}` : ''}${readBack}`,
+          `${how} ${where}${modeNote}${args.submit ? ' and pressed Enter' : ''}${args.reason ? `: ${args.reason}` : ''}${readBack}`,
           outcome.exec
         );
       }
@@ -671,7 +737,7 @@ export class TarkaMCPServer {
         const outcome = await this.run(tabId, { action: 'navigate', url: args.url }, rt);
         if (!outcome.ok) return outcome.result;
         this.clearPageCache(tabId);
-        return { text: `Navigated to ${args.url}${args.reason ? `: ${args.reason}` : ''}${await this.arrivedPageText(tabId, rt)}` };
+        return { text: `Navigated to ${args.url}${args.reason ? `: ${args.reason}` : ''}${this.dialogNote(tabId)}${await this.arrivedPageText(tabId, rt)}` };
       }
 
       case 'open_tab': {
@@ -771,7 +837,7 @@ export class TarkaMCPServer {
         }
         this.clearPageCache(tabId);
         const how = back ? 'Went back in history' : 'Went forward in history';
-        return { text: `${how}${args?.reason ? `: ${args.reason}` : ''}${await this.arrivedPageText(tabId, rt)}` };
+        return { text: `${how}${args?.reason ? `: ${args.reason}` : ''}${this.dialogNote(tabId)}${await this.arrivedPageText(tabId, rt)}` };
       }
 
       case 'finish': {
@@ -847,7 +913,7 @@ export class TarkaMCPServer {
       );
       this.frames.set(tabId, tempFrame);
       const shotKey = shot.sig
-        ? JSON.stringify([tempFrame.url, shot.sig.interactiveHash, shot.sig.textHash, shot.scrollX, shot.scrollY, shot.viewportWidth, shot.viewportHeight])
+        ? JSON.stringify([tempFrame.url, shot.sig.interactiveHash, shot.sig.textHash, shot.sig.layoutHash ?? '', shot.scrollX, shot.scrollY, shot.viewportWidth, shot.viewportHeight])
         : null;
       const samePicture = shotKey !== null && this.lastShotKey.get(tabId) === shotKey;
       if (shotKey) this.lastShotKey.set(tabId, shotKey);
@@ -960,24 +1026,72 @@ export class TarkaMCPServer {
       }
     }
 
-    const outcome = await this.run(tabId, { action: 'click_at', x: point.x, y: point.y }, rt);
+    const button = args?.button === 'right' ? 'right' : 'left';
+    const clickCount = Number.isInteger(args?.click_count) && args.click_count >= 1 && args.click_count <= 3 ? args.click_count : 1;
+    const outcome = await this.run(tabId, {
+      action: 'click_at',
+      x: point.x,
+      y: point.y,
+      ...(button !== 'left' ? { button } : {}),
+      ...(clickCount !== 1 ? { click_count: clickCount } : {})
+    }, rt);
     if (!outcome.ok) return outcome.result;
     this.lastTyped.delete(tabId);
     const where = `(${Number(args.x)}, ${Number(args.y)})${mapped.reading === 'pixels' ? ' in the picture' : mapped.reading === 'fraction' ? ' (a fraction of the picture)' : ' on the 0-1000 scale'}`;
     const snapped = described.snapped ? `, moved ${described.snapped.distance} px onto the control next to it` : '';
     const hit = described.what ? ` - ${described.what}${described.interactive ? '' : ', which is not a control'}` : '';
+    const verb = button === 'right' ? 'Right-clicked' : clickCount === 2 ? 'Double-clicked' : clickCount === 3 ? 'Triple-clicked' : 'Clicked';
     return await this.afterInteractiveAction(
       tabId,
       rt,
-      `Clicked at ${where}${snapped}${hit}${args.reason ? `: ${args.reason}` : ''}`,
+      `${verb} at ${where}${snapped}${hit}${args.reason ? `: ${args.reason}` : ''}`,
       outcome.exec
     );
+  }
+
+  private async hoverAtCoordinates(tabId: number, args: { x?: number; y?: number; reason?: string }, rt: RunRuntime): Promise<ToolOutcome> {
+    const mapped = this.pictureToViewport(tabId, args);
+    if ('error' in mapped) return { text: mapped.error, isError: true };
+    const { frame } = mapped;
+
+    const live = await this.readLiveState(tabId, rt, this.screenshotDepsFor(tabId));
+    const check = checkFrame(frame, live);
+    if (!check.ok) {
+      return { text: check.reason || 'Error: the screenshot is out of date. Take a new one.', isError: true };
+    }
+
+    let point = mapped.point;
+    const described = await this.describePointOnPage(tabId, point);
+    if (described.refused) return { text: described.refused, isError: true };
+    if (described.what && BOT_CHECK_PATTERN.test(described.what)) {
+      return { text: botCheckPointRefusal(described.what), isError: true };
+    }
+    if (described.snapped) point = { x: described.snapped.x, y: described.snapped.y };
+
+    const outcome = await this.run(tabId, { action: 'hover_at', x: point.x, y: point.y }, rt);
+    if (!outcome.ok) return outcome.result;
+    const where = `(${Number(args.x)}, ${Number(args.y)})${mapped.reading === 'pixels' ? ' in the picture' : mapped.reading === 'fraction' ? ' (a fraction of the picture)' : ' on the 0-1000 scale'}`;
+    const hit = described.what ? ` - ${described.what}` : '';
+    return await this.afterInteractiveAction(
+      tabId,
+      rt,
+      `Hovered at ${where}${hit}${args.reason ? `: ${args.reason}` : ''}`,
+      outcome.exec
+    );
+  }
+
+  private dialogNote(tabId: number): string {
+    const dialogs = cdp.consumeDialogs(tabId);
+    if (dialogs.length === 0) return '';
+    return dialogs
+      .map((d) => `\nBrowser dialog handled: ${d.accepted ? 'accepted' : 'dismissed'} ${d.type}${d.message ? ` ("${cleanTabText(d.message)}")` : ''}`)
+      .join('');
   }
 
   private async observed(tabId: number, text: string, exec: ExecResult | undefined): Promise<ToolOutcome> {
     const urlAfter = exec?.effect === 'url_changed' && exec.urlAfter ? exec.urlAfter : undefined;
     const line = observationLine(exec?.effectDetail, urlAfter);
-    const result: ToolOutcome = { text: `${text}\n${line}` };
+    const result: ToolOutcome = { text: `${text}${this.dialogNote(tabId)}\n${line}` };
     if (!this.visionUnavailable && isLargeChange(exec?.effectDetail)) {
       const info = await this.runtime?.browser.tabInfo(tabId).catch(() => null);
       if (info?.active !== false) {
@@ -1058,6 +1172,7 @@ export class TarkaMCPServer {
   private lastTyped = new Set<number>();
   private lastTextHash = new Map<number, string>();
   private lastShotKey = new Map<number, string>();
+  private docIds = new Map<number, string>();
 
 
   async pagePreview(): Promise<string> {
@@ -1094,8 +1209,10 @@ export class TarkaMCPServer {
     rt: RunRuntime
   ): Promise<{ ok: boolean; result: ToolOutcome; exec?: ExecResult }> {
     const settings = await Promise.resolve(rt.settings?.()).catch(() => null);
+    const docId = this.docIds.get(tabId);
     const outcome: ExecResult = await executeAction(tabId, action, {
       runRuntime: rt,
+      docId,
       signal: rt.control.stepSignal(),
       actionDelayMs: Number(settings?.actionDelayMs) > 0 ? Number(settings?.actionDelayMs) : undefined
     });
@@ -1105,6 +1222,6 @@ export class TarkaMCPServer {
     const hint = /is covered by/i.test(why) && this.lastTyped.has(tabId)
       ? ' You just typed into a field: to submit it, call type again with submit=true (it presses Enter) instead of clicking.'
       : '';
-    return { ok: false, result: { text: `Error: ${why}${hint}`, isError: true }, exec: outcome };
+    return { ok: false, result: { text: `Error: ${why}${hint}${this.dialogNote(tabId)}`, isError: true }, exec: outcome };
   }
 }

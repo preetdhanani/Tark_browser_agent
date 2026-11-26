@@ -788,6 +788,10 @@ export function fakeDom(options: FakeDomOptions): FakeDom {
       case 'click': {
         const el = element(doc, id);
         if (!el) return gone(id);
+        const kind = computeFieldKind(el);
+        if (kind && ['password', 'cc', 'otp'].includes(kind)) {
+          return { success: false, error: 'Refused by security policy: Tarka never clicks or types into password, card or one-time-code fields.' };
+        }
         const tag = el.tag.toLowerCase();
         if (!el.disabled) {
           if (isCheckable(tag, el.type ?? '')) el.checked = el.type === 'radio' ? true : !el.checked;
@@ -799,6 +803,10 @@ export function fakeDom(options: FakeDomOptions): FakeDom {
       case 'type': {
         const el = element(doc, id);
         if (!el) return gone(id);
+        const kind = computeFieldKind(el);
+        if (kind && ['password', 'cc', 'otp'].includes(kind)) {
+          return { success: false, error: 'Refused by security policy: Tarka never clicks or types into password, card or one-time-code fields.' };
+        }
         const tag = el.tag.toLowerCase();
         if (tag === 'select') throw violation(`fakeDom: typing into element [${String(id)}], a <select>, is not simulated - script the EXECUTE_ACTION answer with fc.dom.on(tabId, 'EXECUTE_ACTION', ...) for this test`);
         // content/actionExecutor.js setFieldValue: any <input> and <textarea> takes the text as its value
@@ -947,6 +955,21 @@ export function fakeDom(options: FakeDomOptions): FakeDom {
           const payload = isObject(message) && isObject(message.payload) ? message.payload : {};
           const doc = docOf(host, tabId);
           const maxElements = typeof payload.maxElements === 'number' ? payload.maxElements : MAX_ELEMENTS;
+          if (maxElements === 0 && doc.listed.length > 0) {
+            const { snapshot } = build(doc.page, doc.elements, doc.scrollY, MAX_ELEMENTS);
+            const textOnly: DomSnapshot = {
+              ...snapshot,
+              elementCount: 0,
+              omittedCount: 0,
+              elementsText: '',
+              elements: [],
+              refs: [],
+              shownRefs: [],
+              elementInfo: {},
+            };
+            reads.push({ tabId, snapshot: structuredClone(textOnly) });
+            return { success: true, data: textOnly, docId: 'fake-doc-id' };
+          }
           const { snapshot, listed } = build(doc.page, doc.elements, doc.scrollY, maxElements || MAX_ELEMENTS);
           // The found ids of earlier find_element calls survive the snapshot like the real
           // compressor's: a window id wins over a found id, and the survivors join the validation

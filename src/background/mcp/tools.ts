@@ -83,11 +83,28 @@ export const TARKA_TOOLS: ToolDef[] = [
 
   {
     name: 'click',
-    description: 'Click an element by its ID from get_page_elements or find, or at pixel coordinates read off a take_screenshot picture. Use IDs for links, buttons, checkboxes, tabs. Use coordinates only for a target you read off a screenshot.',
+    description: 'Click an element by its ID from get_page_elements or find, or at pixel coordinates read off a take_screenshot picture. Use IDs for links, buttons, checkboxes, tabs. Use coordinates only for a target you read off a screenshot. Set click_count=2 to double-click (inline edit), click_count=3 to triple-click, or button="right" for a context menu.',
     inputSchema: {
       type: 'object',
       properties: {
         element_id: { type: 'number', minimum: 1, description: 'The element ID, when clicking by element' },
+        x: { type: 'number', description: 'The x pixel in the picture from take_screenshot' },
+        y: { type: 'number', description: 'The y pixel in the picture from take_screenshot' },
+        button: { type: 'string', enum: ['left', 'right'], default: 'left', description: 'Mouse button: left (default) or right (context menu)' },
+        click_count: { type: 'integer', minimum: 1, maximum: 3, default: 1, description: 'Number of clicks: 1 (default), 2 to double-click, 3 to triple-click' },
+        reason: { type: 'string', description: REASON_TEXT }
+      },
+      required: ['reason'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'hover',
+    description: 'Move the mouse pointer over an element by its ID from get_page_elements or find, or at pixel coordinates read off a take_screenshot picture, without clicking. Use to open hover menus, reveal hover-only buttons, or trigger tooltips.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        element_id: { type: 'number', minimum: 1, description: 'The element ID to hover over' },
         x: { type: 'number', description: 'The x pixel in the picture from take_screenshot' },
         y: { type: 'number', description: 'The y pixel in the picture from take_screenshot' },
         reason: { type: 'string', description: REASON_TEXT }
@@ -98,13 +115,13 @@ export const TARKA_TOOLS: ToolDef[] = [
   },
   {
     name: 'type',
-    description: 'Type text into a field. By default it REPLACES the whole content of the field (it selects everything first); mode "append" adds the text at the end instead. With element_id it clicks that field first. Without element_id it types into the element that has focus now: click into an editor (by id or x,y), then call type without element_id. Set submit=true to press Enter after typing. The result reads the field back.',
+    description: 'Type text into a field, select an option in a <select> dropdown, or set a date/time/color picker. By default mode="replace" selects everything first and replaces it (pass text="" to clear); mode="append" moves to the end and adds text; mode="insert" types at the current cursor/selection without selecting all. With element_id it clicks that field first. Without element_id it types into the focused element. Set submit=true to press Enter after typing. The result reads the field back.',
     inputSchema: { 
       type: 'object', 
       properties: { 
         element_id: { type: 'number', minimum: 1, description: 'The field to type into. Leave it out to type into the focused element' },
         text: { type: 'string' },
-        mode: { type: 'string', enum: ['replace', 'append'], default: 'replace', description: 'replace (default) the whole content, or append at the end' },
+        mode: { type: 'string', enum: ['replace', 'append', 'insert'], default: 'replace', description: 'replace (default) the whole content, append at the end, or insert at the current cursor' },
         submit: { type: 'boolean', default: false },
         reason: { type: 'string', description: REASON_TEXT }
       }, 
@@ -114,7 +131,7 @@ export const TARKA_TOOLS: ToolDef[] = [
   },
   {
     name: 'press_key',
-    description: 'Press one real key on the focused element, optionally with modifiers. Use it for editors and shortcuts: key "select_all" selects everything (Cmd+A on a Mac, Ctrl+A elsewhere), "Enter" with modifiers ["shift"] runs a notebook cell, "Escape" closes a dialog, "Tab" moves focus. key is a key name (Enter, Tab, Escape, Backspace, Delete, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Home, End, PageUp, PageDown, Space), a single character such as "a", or "select_all".',
+    description: 'Press one real key on the focused element, optionally with modifiers. Use it for editors and shortcuts: key "select_all" selects everything (Cmd+A on a Mac, Ctrl+A elsewhere), "Enter" with modifiers ["shift"] runs a notebook cell, "Escape" closes a dialog, "Tab" moves focus. key is a key name (Enter, Tab, Escape, Backspace, Delete, Insert, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Home, End, PageUp, PageDown, Space, F1-F12), a single character such as "a", or "select_all".',
     inputSchema: {
       type: 'object',
       properties: {

@@ -528,8 +528,8 @@ test('the first request carries a picture of the page, right after the task', as
   const messages = first!.body.messages as any[];
   const taskAt = messages.findIndex((m) => m.role === 'user' && /TASK:/.test(String(m.content)));
   assert.ok(taskAt >= 0, 'the task is there');
-  assert.equal(messages[taskAt + 1]?.role, 'user', 'a user message follows the task');
-  assert.ok(Array.isArray(messages[taskAt + 1]?.images) && messages[taskAt + 1].images.length === 1, 'and it carries the picture');
+  assert.ok(Array.isArray(messages[taskAt]?.images) && messages[taskAt].images.length === 1, 'and the merged opening user message carries the picture');
+  assert.equal(messages.some((m, i) => i > 0 && m.role === 'user' && messages[i - 1].role === 'user'), false, 'never sends two consecutive user messages');
 });
 
 // ---------------------------------------------------------------------------------------------

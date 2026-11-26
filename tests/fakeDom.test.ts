@@ -644,7 +644,7 @@ async function fakeTypeReply(spec: ElementSpec, text: unknown, submit?: unknown)
 const TYPE_CASES: Array<[string, ElementSpec, boolean]> = [
   ['a text input', input('text', { placeholder: 'Name' }), true],
   ['a search input', input('search', { label: 'Suche' }), true],
-  ['a password input', input('password', { label: 'Password' }), true],
+  ['a password input', input('password', { label: 'Password' }), false],
   ['a checkbox', input('checkbox', { label: 'Newsletter' }), true],
   ['a radio button', input('radio', { label: 'Yes', value: 'yes' }), true],
   ['a range input', input('range', { label: 'Volume' }), true],

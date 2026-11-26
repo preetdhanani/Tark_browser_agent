@@ -31,8 +31,92 @@ const WINDOW_ABOVE = 200;
 const WINDOW_BELOW = 1500;
 const WINDOW_MAX_DEPTH = 12;
 
-function visibleText(el: Element): string {
-  return normalizePageText((el as HTMLElement).innerText ?? el.textContent ?? '');
+const SHADOW_SKIP_TAGS = new Set(['STYLE', 'SCRIPT', 'NOSCRIPT', 'TEMPLATE']);
+const SHADOW_BLOCK_TAGS = new Set([
+  'ADDRESS', 'ARTICLE', 'ASIDE', 'BLOCKQUOTE', 'DD', 'DIV', 'DL', 'DT', 'FIELDSET',
+  'FIGCAPTION', 'FIGURE', 'FOOTER', 'FORM', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6',
+  'HEADER', 'HR', 'LI', 'MAIN', 'NAV', 'OL', 'P', 'PRE', 'SECTION', 'TABLE', 'TR', 'UL'
+]);
+
+function isElementNode(node: Node): node is Element {
+  return node.nodeType === 1;
+}
+
+function isSlotNode(node: Element): node is HTMLSlotElement {
+  return (node.tagName || '').toUpperCase() === 'SLOT' && 'assignedNodes' in node && typeof node.assignedNodes === 'function';
+}
+
+function hasOpenShadowRoot(root: Element): boolean {
+  if ('shadowRoot' in root && root.shadowRoot) return true;
+  if (!('children' in root) || !root.children) return false;
+  for (const child of Array.from(root.children)) {
+    if (hasOpenShadowRoot(child)) return true;
+  }
+  return false;
+}
+
+function readComputedStyle(el: Element): CSSStyleDeclaration | null {
+  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+    try {
+      return window.getComputedStyle(el);
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function collectShadowText(node: Node, chunks: string[], hiddenByVisibility: boolean): void {
+  if (node.nodeType === 3) {
+    if (!hiddenByVisibility && node.textContent) chunks.push(node.textContent);
+    return;
+  }
+  if (!isElementNode(node)) {
+    if ('childNodes' in node && node.childNodes) {
+      for (const child of Array.from(node.childNodes)) collectShadowText(child, chunks, hiddenByVisibility);
+    }
+    return;
+  }
+  const tag = (node.tagName || '').toUpperCase();
+  if (SHADOW_SKIP_TAGS.has(tag)) return;
+  if (typeof node.getAttribute === 'function' && node.getAttribute('hidden') !== null) return;
+  const style = readComputedStyle(node);
+  if (style && style.display === 'none') return;
+  const nextHidden = style ? style.visibility === 'hidden' : hiddenByVisibility;
+
+  if (tag === 'BR') {
+    chunks.push('\n');
+    return;
+  }
+  const isBlock = SHADOW_BLOCK_TAGS.has(tag);
+  if (isBlock) chunks.push('\n');
+
+  if ('shadowRoot' in node && node.shadowRoot && 'childNodes' in node.shadowRoot) {
+    for (const child of Array.from(node.shadowRoot.childNodes)) {
+      collectShadowText(child, chunks, nextHidden);
+    }
+  } else if (isSlotNode(node)) {
+    const assigned = node.assignedNodes({ flatten: true });
+    const list = assigned.length > 0 ? assigned : ('childNodes' in node && node.childNodes ? Array.from(node.childNodes) : []);
+    for (const child of list) collectShadowText(child, chunks, nextHidden);
+  } else if ('childNodes' in node && node.childNodes) {
+    for (const child of Array.from(node.childNodes)) {
+      collectShadowText(child, chunks, nextHidden);
+    }
+  }
+
+  if (tag === 'TD' || tag === 'TH') chunks.push('\t');
+  else if (isBlock) chunks.push('\n');
+}
+
+export function visibleText(el: Element): string {
+  if (hasOpenShadowRoot(el)) {
+    const chunks: string[] = [];
+    collectShadowText(el, chunks, false);
+    return normalizePageText(chunks.join(''));
+  }
+  const raw = ('innerText' in el && typeof el.innerText === 'string' ? el.innerText : undefined) ?? el.textContent ?? '';
+  return normalizePageText(raw);
 }
 
 function chooseContainer(doc: Document): { container: Element; text: string } | null {

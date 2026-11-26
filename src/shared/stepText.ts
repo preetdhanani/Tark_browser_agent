@@ -19,16 +19,27 @@ export function describeStep(tool: string, args: Record<string, any> = {}, label
     case 'list_tabs': what = 'Listing open tabs in the Tarka group'; break;
     case 'switch_tab': what = `Switching to tab [${args.tab_id}]`; break;
     case 'close_tab': what = args.tab_id !== undefined && args.tab_id !== null ? `Closing tab [${args.tab_id}]` : 'Closing the current temporary tab'; break;
-    case 'click':
+    case 'click': {
+      const verb = args.button === 'right' ? 'Right-clicking' : args.click_count === 2 ? 'Double-clicking' : args.click_count === 3 ? 'Triple-clicking' : 'Clicking';
       what = args.element_id !== undefined && args.element_id !== null
-        ? `Clicking ${element(args.element_id)}`
+        ? `${verb} ${element(args.element_id)}`
         : isPoint(args.x, args.y)
-          ? `Clicking at (${args.x}, ${args.y}) on the screenshot`
-          : 'Clicking at a point on the screenshot';
+          ? `${verb} at (${args.x}, ${args.y}) on the screenshot`
+          : `${verb} at a point on the screenshot`;
+      break;
+    }
+    case 'hover':
+      what = args.element_id !== undefined && args.element_id !== null
+        ? `Hovering over ${element(args.element_id)}`
+        : isPoint(args.x, args.y)
+          ? `Hovering at (${args.x}, ${args.y}) on the screenshot`
+          : 'Hovering at a point on the screenshot';
       break;
     case 'type': {
       const into = args.element_id !== undefined && args.element_id !== null ? element(args.element_id) : 'the focused element';
-      what = `${args.mode === 'append' ? 'Appending' : 'Typing'} "${short(args.text, 60)}" ${args.mode === 'append' ? 'to' : 'into'} ${into}${args.submit ? ' and submitting' : ''}`;
+      const verb = args.mode === 'append' ? 'Appending' : args.mode === 'insert' ? 'Inserting' : 'Typing';
+      const prep = args.mode === 'append' ? 'to' : 'into';
+      what = `${verb} "${short(args.text, 60)}" ${prep} ${into}${args.submit ? ' and submitting' : ''}`;
       break;
     }
     case 'press_key': {

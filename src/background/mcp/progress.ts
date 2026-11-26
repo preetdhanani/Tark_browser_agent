@@ -65,6 +65,10 @@ export function stepKey(tool: string, args: Record<string, any> | null | undefin
 
 type Verdict = 'progress' | 'none' | 'pending';
 
+function stripSameNote(text: string): string {
+  return String(text || '').replace(SAME_NOTE, '').trim();
+}
+
 export function actionChangedNothing(tool: string, result: string): boolean {
   const text = String(result || '');
   if ((tool === 'scroll' || tool === 'go_back' || tool === 'go_forward' || tool === 'switch_tab') && DID_NOT_MOVE.test(text)) return true;
@@ -90,6 +94,8 @@ export function repeatHint(tool: string, times: number): string {
       return `${head} The picture did not change. Act on the page or read it instead of taking another screenshot.`;
     case 'type':
       return `${head} Click into the field first and type without element_id, or press_key select_all before you type.`;
+    case 'hover':
+      return `${head} Hovering there revealed nothing new. Click the element, use find, or take a different approach.`;
     case 'wait':
       return `${head} Waiting did not change the page. Act on it, or finish with what you know.`;
     default:
@@ -171,6 +177,17 @@ export class ProgressTracker {
     return this.steps.length;
   }
 
+  private isOscillating(key: string, text: string): { a: string; b: string } | null {
+    if (this.steps.length < 3) return null;
+    const s0 = this.steps[this.steps.length - 3];
+    const s1 = this.steps[this.steps.length - 2];
+    const s2 = this.steps[this.steps.length - 1];
+    if (s0.key !== s2.key || s1.key !== key || s0.key === s1.key) return null;
+    if (stripSameNote(s0.result) !== stripSameNote(s2.result)) return null;
+    if (stripSameNote(s1.result) !== stripSameNote(text)) return null;
+    return { a: s0.tool, b: s1.tool };
+  }
+
   record(tool: string, args: Record<string, any> | null | undefined, result: string, ctx: StepContext = {}): ProgressNote {
     const nothing: ProgressNote = { hint: null, reflect: false, stall: 0, noProgressInWindow: this.noProgressInWindow(), repeats: 0 };
     if (ctx.planFirst) return nothing;
@@ -182,7 +199,8 @@ export class ProgressTracker {
     const key = ctx.tabId !== undefined ? `tab:${ctx.tabId}:${rawKey}` : rawKey;
     const text = String(result || '');
     const verdict = this.verdictOf(tool, key, text);
-    const stall = this.stallOf(tool, args || {}, text, verdict, ctx);
+    const osc = ctx.taskProgress ? null : this.isOscillating(key, text);
+    const stall = this.stallOf(tool, args || {}, text, osc ? 'none' : verdict, ctx);
 
     const previous = this.steps[this.steps.length - 1];
     if (previous && previous.verdict === 'pending') {
@@ -195,10 +213,24 @@ export class ProgressTracker {
     let repeats = 0;
     if (verdict === 'none') repeats = this.bump(key);
 
+    let consecutiveWaits = 0;
+    if (tool === 'wait') {
+      for (let i = this.steps.length - 1; i >= 0 && this.steps[i].tool === 'wait'; i--) {
+        consecutiveWaits++;
+      }
+    }
+
     const inWindow = this.noProgressInWindow();
     const byIdentity = READ_TOOLS.has(tool) || /^Error:/.test(text);
     const times = byIdentity ? repeats + 1 : repeats;
-    const hint = verdict === 'none' && times >= REPEAT_AT ? repeatHint(tool, times) : null;
+    let hint: string | null = verdict === 'none' && times >= REPEAT_AT ? repeatHint(tool, times) : null;
+    if (!hint && osc) {
+      hint = `Hint (oscillating): you alternated between ${osc.a} and ${osc.b} twice with the same outcomes. Stop repeating this pair and choose a different approach.`;
+      repeats = Math.max(repeats, 2);
+    } else if (!hint && tool === 'wait' && consecutiveWaits >= 4) {
+      hint = repeatHint('wait', consecutiveWaits);
+      repeats = consecutiveWaits;
+    }
     const reflect = inWindow >= REFLECTION_THRESHOLD && this.steps.length - this.lastReflectionAt >= REFLECTION_WINDOW;
     if (reflect) this.lastReflectionAt = this.steps.length;
     return { hint, reflect, stall, noProgressInWindow: inWindow, repeats };

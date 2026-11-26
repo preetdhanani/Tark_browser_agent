@@ -4,7 +4,8 @@ import {
   ensureCursorOverlay,
   animateCursor,
   showClickEffect,
-  highlightElement
+  highlightElement,
+  clearActiveHighlights
 } from './cursor.ts';
 import { maskSensitiveFields, masksStillHold, removeSensitiveMasks, describePoint, snapPoint, maskedFieldRefusal, type PointDescription, type PointSnap } from './screenshotPrivacy.ts';
 import { resolveElement, resolveElementDetailed } from './resolve.ts';
@@ -83,6 +84,7 @@ export class ActionExecutor implements ActionExecutionContext {
   }
 
   hideAgentUi(shownFramePaths: unknown = []): void {
+    clearActiveHighlights();
     const doc = this.getDoc();
     if (!doc || !doc.getElementById) return;
     const containers = ['tarka-badge-container', 'tarka-cursor-container'];
@@ -143,8 +145,8 @@ export class ActionExecutor implements ActionExecutionContext {
     return doClick(elementId, this, this.getWin());
   }
 
-  doType(elementId: number | string, text: unknown, submit: unknown = false): any {
-    return doType(elementId, text, submit, this);
+  doType(elementId: number | string, text: unknown, submit: unknown = false, mode: 'replace' | 'append' | 'insert' = 'replace'): any {
+    return doType(elementId, text, submit, this, mode);
   }
 
   execute(actionPayload: any): Promise<any> {

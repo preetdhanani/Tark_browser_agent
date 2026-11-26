@@ -39,11 +39,68 @@
   });
 
 
+  function isTarkaUiNode(node) {
+    for (let cur = node, depth = 0; cur && depth < 16; depth++) {
+      if (cur.nodeType === 1) {
+        if (typeof cur.id === 'string' && cur.id.startsWith('tarka-')) return true;
+        const cls = typeof cur.className === 'string'
+          ? cur.className
+          : (typeof cur.getAttribute === 'function' ? String(cur.getAttribute('class') || '') : '');
+        if (cls.includes('tarka-')) return true;
+        if (typeof cur.getAttribute === 'function' && cur.getAttribute('data-tarka-ui') === '1') return true;
+      }
+      cur = cur.parentNode || cur.host || null;
+    }
+    return false;
+  }
+
+
+  function isRecordFromTarkaUi(rec, highlightTargets) {
+    if (!rec) return true;
+    if (isTarkaUiNode(rec.target)) return true;
+    if (rec.type === 'attributes') {
+      if (rec.attributeName === 'data-tarka-highlight') return true;
+      if (rec.attributeName === 'style' && highlightTargets.has(rec.target)) return true;
+      return false;
+    }
+    if (rec.type === 'childList') {
+      const added = rec.addedNodes ? rec.addedNodes.length : 0;
+      const removed = rec.removedNodes ? rec.removedNodes.length : 0;
+      if (added + removed === 0) return false;
+      for (let i = 0; i < added; i++) {
+        if (!isTarkaUiNode(rec.addedNodes[i])) return false;
+      }
+      for (let i = 0; i < removed; i++) {
+        if (!isTarkaUiNode(rec.removedNodes[i])) return false;
+      }
+      return true;
+    }
+    return false;
+  }
+
+
   window.__tarka_mutations = 0;
   window.__tarka_last_mutation = Date.now();
   try {
     if (typeof MutationObserver !== 'undefined' && document.documentElement) {
-      const observer = new MutationObserver(() => {
+      const observer = new MutationObserver((records) => {
+        let realMutation = !Array.isArray(records) || records.length === 0;
+        if (Array.isArray(records) && records.length > 0) {
+          const highlightTargets = new Set();
+          for (let i = 0; i < records.length; i++) {
+            const r = records[i];
+            if (r && r.type === 'attributes' && r.attributeName === 'data-tarka-highlight' && r.target) {
+              highlightTargets.add(r.target);
+            }
+          }
+          for (let i = 0; i < records.length; i++) {
+            if (!isRecordFromTarkaUi(records[i], highlightTargets)) {
+              realMutation = true;
+              break;
+            }
+          }
+        }
+        if (!realMutation) return;
         window.__tarka_mutations = (window.__tarka_mutations || 0) + 1;
         window.__tarka_last_mutation = Date.now();
       });
@@ -72,15 +129,31 @@
   }
 
 
+  function descendShadowPoint(hit, x, y) {
+    let cur = hit;
+    for (let depth = 0; cur && cur.shadowRoot && typeof cur.shadowRoot.elementFromPoint === 'function' && depth < 32; depth++) {
+      const inner = cur.shadowRoot.elementFromPoint(x, y);
+      if (!inner || inner === cur) break;
+      cur = inner;
+    }
+    return cur;
+  }
+
+
   function deepElementFromPoint(x, y) {
     if (typeof document.elementFromPoint !== 'function') return null;
-    let hit = document.elementFromPoint(x, y);
-    for (let depth = 0; hit && hit.shadowRoot && typeof hit.shadowRoot.elementFromPoint === 'function' && depth < 32; depth++) {
-      const inner = hit.shadowRoot.elementFromPoint(x, y);
-      if (!inner || inner === hit) break;
-      hit = inner;
+    return descendShadowPoint(document.elementFromPoint(x, y), x, y);
+  }
+
+
+  function isNonBlockingTooltip(el) {
+    if (!el || typeof el.closest !== 'function') return false;
+    const tip = el.closest('[role="tooltip"]');
+    if (!tip) return false;
+    if (typeof tip.querySelector === 'function' && tip.querySelector('a[href], button, input, select, textarea, [role="button"], [role="link"]')) {
+      return false;
     }
-    return hit;
+    return true;
   }
 
   function isAcceptedHit(target, hit) {
@@ -91,30 +164,49 @@
     if (hit.shadowRoot && typeof hit.shadowRoot.contains === 'function' && hit.shadowRoot.contains(target)) return true;
     if (composedContains(hit, target) || composedContains(target, hit)) return true;
     if (hit.tagName === 'IFRAME') return true;
-
-
-    const interactiveSel = 'a, button, [role="button"], [role="link"], label, select, input, textarea, summary';
-    if (typeof target.closest === 'function' && typeof hit.closest === 'function') {
-      const targetParent = target.closest(interactiveSel);
-      const hitParent = hit.closest(interactiveSel);
-      if (targetParent && hitParent && (targetParent === hitParent || targetParent.contains(hitParent) || hitParent.contains(targetParent))) {
-        return true;
-      }
-    }
-
-
-    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
-      try {
-        const style = window.getComputedStyle(hit);
-        if (style && style.pointerEvents === 'none') {
-          return true;
-        }
-      } catch (_) {}
-    }
+    if (isLabelForTarget(target, hit)) return true;
+    if (isSameCodeEditor(target, hit)) return true;
+    if (isSameInteractiveParent(target, hit)) return true;
+    if (isPointerEventsNone(hit)) return true;
 
     return false;
   }
 
+
+  function isLabelForTarget(target, hit) {
+    if (!hit || typeof hit.closest !== 'function') return false;
+    const lbl = hit.closest('label');
+    return Boolean(lbl && lbl.control === target);
+  }
+
+  function isSameCodeEditor(target, hit) {
+    if (!target || !hit || typeof target.closest !== 'function' || typeof hit.closest !== 'function') return false;
+    const sel = '.monaco-editor, .CodeMirror, .cm-editor, .ace_editor';
+    const tEd = target.closest(sel);
+    if (!tEd) return false;
+    return hit.closest(sel) === tEd;
+  }
+
+
+  function isSameInteractiveParent(target, hit) {
+    if (!target || !hit || typeof target.closest !== 'function' || typeof hit.closest !== 'function') return false;
+    const interactiveSel = 'a, button, [role="button"], [role="link"], label, select, input, textarea, summary';
+    const targetParent = target.closest(interactiveSel);
+    const hitParent = hit.closest(interactiveSel);
+    return Boolean(targetParent && hitParent && (
+      targetParent === hitParent
+      || (typeof targetParent.contains === 'function' && targetParent.contains(hitParent))
+      || (typeof hitParent.contains === 'function' && hitParent.contains(targetParent))
+    ));
+  }
+
+
+  function isPointerEventsNone(el) {
+    if (!el || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return false;
+    let style = null;
+    try { style = window.getComputedStyle(el); } catch (_) { style = null; }
+    return Boolean(style && style.pointerEvents === 'none');
+  }
 
   function composedContains(outer, inner) {
     for (let node = inner, depth = 0; node && depth < 4096; depth++) {
@@ -134,7 +226,7 @@
   }
 
 
-  const LAYOUT_GRID_PX = 4;
+  const LAYOUT_GRID_PX = 16;
 
 
   function layoutParts(nodes) {
@@ -144,6 +236,13 @@
     const out = [];
     for (let i = 0; i < nodes.length && out.length < 300; i++) {
       const el = nodes[i];
+      if (isTarkaUiNode(el)) continue;
+      if (typeof el.closest === 'function' && el.closest('[role="tooltip"], [role="status"], [role="alert"], [aria-hidden="true"]')) continue;
+      if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+        let style = null;
+        try { style = window.getComputedStyle(el); } catch (_) { style = null; }
+        if (style && (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity) === 0 || style.pointerEvents === 'none')) continue;
+      }
       if (typeof el.getBoundingClientRect !== 'function') continue;
       let r;
       try { r = el.getBoundingClientRect(); } catch (_) { continue; }
@@ -218,6 +317,13 @@
   const NOT_TEXT_INPUTS = ['button', 'submit', 'reset', 'checkbox', 'radio', 'file', 'image', 'range', 'color', 'hidden'];
 
 
+  const CC_TOKEN_RE = /(?:^|[^a-z0-9])cc[-_ ]?(?:number|num|no|csc|cvv|cvc|exp|expiry|expiration|name|given|family|type)/i;
+  const CC_FIELD_RE = /(?:^|[^a-z0-9])(?:cvv|cvc|csc|kreditkarte|kreditkarten|cardnumber|cardnum|cardholder)(?:[^a-z0-9]|$)/i;
+  const CC_WORD_RE = /(?:credit|debit|payment|bank)[-_ ]?card|card[-_ ]?(?:no|num|number|exp|expiry|expiration|month|year|cvv|cvc|csc|security|verification|code|pin|pan|holder|owner|digits|last4|brand|type)|(?:^|\s)card(?:\s|$)/i;
+  const OTP_EXPLICIT_RE = /otp|2fa|twofa|mfa|(?:^|[^a-z0-9])tan(?:[^a-z0-9]|$)|one[-_ ]?time|verification|authenticator|passcode|(?:verification|verify|confirm(?:ation)?|security|auth|login|signin|sms|mobile|phone|pass)[-_ ]?code|(?:csrf|auth|access|session|bearer|refresh|api)[-_ ]?tokens?|(?:^|[^a-z0-9])tokens?(?:[^a-z0-9]|$)/i;
+  const BENIGN_CODE_RE = /(?:postal|zip|post|area|country|currency|sort|qr|bar|promo|coupon|voucher|discount|source|src|editor|lang|language|programming|course|class|product|item|sku|order|tracking|airport|station|branch|bank|swift|bic|iban|color|colour|hex|error|status|http|invite|referral)[-_ ]?code|code[-_ ]?(?:editor|input|box|area|block|snippet|lang|language)/i;
+  const SECRET_TOKEN_RE = /(?:csrf|auth|access|session|bearer|refresh|api)[-_ ]?tokens?/i;
+
   function computeFieldKindOf(el) {
     if (!el) return undefined;
     const tag = String(el.tagName || '').toLowerCase();
@@ -226,24 +332,16 @@
     const attr = (name) => String((el.getAttribute && el.getAttribute(name)) || '').toLowerCase();
     const combined = `${attr('name')} ${String(el.id || '').toLowerCase()} ${attr('autocomplete')}`;
     if (lowerType === 'password' || combined.includes('password') || combined.includes('passwort')) return 'password';
-
-
+    if (tag === 'textarea') {
+      if (SECRET_TOKEN_RE.test(combined)) return 'otp';
+      if (/address|street|city|zip|postal|postcode|plz|strasse|(?:^|[^a-z0-9])(?:wohn|geburts|arbeits)?orts?(?:[^a-z0-9]|$)/i.test(combined)) return 'address';
+      return 'text';
+    }
     if (/(?:e-?mail|mail)[-_ ]?(?:code|otp|token)/i.test(combined)) return 'otp';
     if (lowerType === 'email' || combined.includes('email') || combined.includes('e-mail')) return 'email';
-    if (/card|cc-number|cvv|cvc|cardnumber|kreditkarte/i.test(combined) || (lowerType === 'tel' && combined.includes('cc'))) return 'cc';
-
-
-    if (/(?:postal|zip|post|area|country|currency|sort|qr|bar|promo|coupon|voucher|discount)[-_ ]?code/i.test(combined)) {
-
-    } else if (
-      /otp|2fa|mfa/i.test(combined) ||
-      /(?:^|[^a-z0-9])tan(?:[^a-z0-9]|$)/i.test(combined) ||
-      /one[-_ ]?time|verification|authenticator/i.test(combined) ||
-      /(?:verification|verify|confirm(?:ation)?|security|auth|login|signin|sms|mobile|phone|pass)[-_ ]?code/i.test(combined) ||
-      /(?:csrf|auth|access|session|bearer|refresh)[-_ ]?tokens?/i.test(combined) ||
-      /(?:^|[^a-z0-9])tokens?(?:[^a-z0-9]|$)/i.test(combined) ||
-      /(?:^|[^a-z0-9])code(?:[^a-z0-9]|$)/i.test(combined)
-    ) return 'otp';
+    if (CC_TOKEN_RE.test(combined) || CC_FIELD_RE.test(combined) || CC_WORD_RE.test(combined) || (lowerType === 'tel' && combined.includes('cc'))) return 'cc';
+    if (OTP_EXPLICIT_RE.test(combined)) return 'otp';
+    if (!BENIGN_CODE_RE.test(combined) && /(?:^|[^a-z0-9])code(?:[^a-z0-9]|$)/i.test(combined)) return 'otp';
     if (lowerType === 'search' || /search|suche|query/i.test(combined)) return 'search';
     if (/address|street|city|zip|postal|postcode|plz|strasse|(?:^|[^a-z0-9])(?:wohn|geburts|arbeits)?orts?(?:[^a-z0-9]|$)/i.test(combined)) return 'address';
     return 'text';
@@ -371,6 +469,22 @@
   }
 
 
+  function readEditorLines(editor, selector) {
+    if (!editor || typeof editor.querySelectorAll !== 'function') return null;
+    const rawLines = Array.from(editor.querySelectorAll(selector));
+    if (rawLines.length === 0) return null;
+    const withTop = rawLines.map((line, index) => {
+      const styleTop = line.style && line.style.top ? parseFloat(line.style.top) : NaN;
+      let top = Number.isFinite(styleTop) ? styleTop : NaN;
+      if (!Number.isFinite(top) && typeof line.getBoundingClientRect === 'function') {
+        try { top = line.getBoundingClientRect().top; } catch (_) { top = index; }
+      }
+      return { line, top: Number.isFinite(top) ? top : index, index };
+    });
+    withTop.sort((a, b) => a.top - b.top || a.index - b.index);
+    return withTop.map((entry) => String(entry.line.textContent || '').replace(/\u00a0/g, ' ')).join('\n');
+  }
+
   function fieldTextOf(el) {
     if (!el) return null;
     if (isMaskedField(el)) {
@@ -378,6 +492,18 @@
         ? String(el.value == null ? '' : el.value).length > 0
         : String(typeof el.innerText === 'string' ? el.innerText : (el.textContent || '')).trim().length > 0;
       return filled ? REDACTED_MARKER : null;
+    }
+    if (el.tagName === 'TEXTAREA' && typeof el.closest === 'function') {
+      const monaco = el.closest('.monaco-editor');
+      if (monaco) {
+        const text = readEditorLines(monaco, '.view-lines .view-line');
+        if (text !== null) return text;
+      }
+      const ace = el.closest('.ace_editor');
+      if (ace) {
+        const text = readEditorLines(ace, '.ace_text-layer .ace_line');
+        if (text !== null) return text;
+      }
     }
     if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') return String(el.value == null ? '' : el.value);
     const cm = typeof el.closest === 'function' ? el.closest('.cm-content') : null;
@@ -456,6 +582,43 @@
   }
 
 
+  function controlSummary(el, vw, vh) {
+    if (!el || el.nodeType !== 1 || isTarkaUiNode(el)) return null;
+    const tag = String(el.tagName || '').toUpperCase();
+    if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') return null;
+    const type = String((typeof el.getAttribute === 'function' && el.getAttribute('type')) || el.type || 'text').toLowerCase();
+    if (tag === 'INPUT' && (type === 'hidden' || type === 'button' || type === 'submit' || type === 'reset' || type === 'image' || type === 'file')) {
+      return null;
+    }
+    const isToggle = tag === 'INPUT' && (type === 'checkbox' || type === 'radio');
+    let style = null;
+    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+      try { style = window.getComputedStyle(el); } catch (_) { style = null; }
+      if (style && (style.display === 'none' || style.visibility === 'hidden')) return null;
+      if (!isToggle && style && parseFloat(style.opacity) === 0) return null;
+    }
+    let rect = null;
+    try { rect = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null; } catch (_) { rect = null; }
+    if (!rect || rect.bottom <= 0 || rect.right <= 0 || rect.top >= vh || rect.left >= vw) return null;
+    if (!isToggle && (rect.width <= 0 || rect.height <= 0)) return null;
+    if (isMaskedField(el)) {
+      const filled = String(el.value == null ? '' : el.value).length > 0;
+      return filled ? '[field redacted: populated]' : '[field redacted: empty]';
+    }
+    if (isToggle) {
+      return `[${type} ${labelOfElement(el).slice(0, 60)}: ${el.checked ? 'checked' : 'unchecked'}]`;
+    }
+    if (tag === 'SELECT') {
+      const idx = typeof el.selectedIndex === 'number' ? el.selectedIndex : -1;
+      const opt = idx >= 0 && el.options ? el.options[idx] : null;
+      const selText = String(opt ? (opt.textContent || opt.label || opt.value || '') : (el.value || '')).replace(/\s+/g, ' ').trim().slice(0, 80);
+      return `[select ${labelOfElement(el).slice(0, 60)}: ${selText}]`;
+    }
+    const val = String(el.value == null ? '' : el.value).replace(/\s+/g, ' ').trim().slice(0, 120);
+    return val ? `[input ${labelOfElement(el).slice(0, 60)}: ${val}]` : null;
+  }
+
+
   function visibleTextLines() {
     const lines = [];
     if (!document.body || typeof document.createTreeWalker !== 'function') return lines;
@@ -463,37 +626,58 @@
     const vh = window.innerHeight || 0;
     const shown = new Map();
     const range = typeof document.createRange === 'function' ? document.createRange() : null;
-    const walker = document.createTreeWalker(document.body, 4 );
-    let count = 0;
-    let node;
-    while ((node = walker.nextNode()) && count < MAX_TEXT_NODES && lines.length < MAX_LINES) {
-      count++;
-      const text = node.nodeValue;
-      if (!text || !text.trim()) continue;
-      const parent = node.parentElement;
-      if (!parent) continue;
-      let visible = shown.get(parent);
-      if (visible === undefined) {
-        const tag = parent.tagName;
-        visible = tag !== 'SCRIPT' && tag !== 'STYLE' && tag !== 'NOSCRIPT' && tag !== 'TEMPLATE'
-          && !(typeof parent.closest === 'function' && parent.closest('[class*="tarka"], [id^="tarka"]'));
-        if (visible) {
-          try {
-            const style = window.getComputedStyle(parent);
-            visible = style.visibility !== 'hidden' && style.display !== 'none' && Number(style.opacity) !== 0;
-          } catch (_) {}
+    const roots = [document.body];
+    const seenRoots = new Set([document.body]);
+    const MAX_EL_NODES = 1500;
+    let textCount = 0;
+    let elCount = 0;
+    for (let rIdx = 0; rIdx < roots.length && lines.length < MAX_LINES && textCount < MAX_TEXT_NODES; rIdx++) {
+      const root = roots[rIdx];
+      let walker = null;
+      try { walker = document.createTreeWalker(root, 5); } catch (_) { walker = null; }
+      if (!walker) continue;
+      let node;
+      while ((node = walker.nextNode()) && lines.length < MAX_LINES && textCount < MAX_TEXT_NODES) {
+        if (node.nodeType === 1) {
+          elCount++;
+          if (elCount > MAX_EL_NODES) continue;
+          if (isTarkaUiNode(node)) continue;
+          if (node.shadowRoot && !seenRoots.has(node.shadowRoot)) {
+            seenRoots.add(node.shadowRoot);
+            roots.push(node.shadowRoot);
+          }
+          const summary = controlSummary(node, vw, vh);
+          if (summary) lines.push(summary.slice(0, LINE_MAX_CHARS));
+          continue;
         }
-        shown.set(parent, visible);
-      }
-      if (!visible) continue;
-      let rect = null;
-      try {
-        if (range) { range.selectNodeContents(node); rect = range.getBoundingClientRect(); } else rect = parent.getBoundingClientRect();
-      } catch (_) { rect = null; }
-      if (!rect || rect.width <= 0 || rect.height <= 0 || rect.bottom <= 0 || rect.right <= 0 || rect.top >= vh || rect.left >= vw) continue;
-      for (const part of text.split('\n')) {
-        const line = part.replace(/\s+/g, ' ').trim();
-        if (line) lines.push(line.slice(0, LINE_MAX_CHARS));
+        if (node.nodeType !== 3) continue;
+        textCount++;
+        const text = node.nodeValue;
+        if (!text || !text.trim()) continue;
+        const parent = node.parentElement || (node.parentNode && node.parentNode.host) || null;
+        if (!parent) continue;
+        let visible = shown.get(parent);
+        if (visible === undefined) {
+          const tag = parent.tagName;
+          visible = tag !== 'SCRIPT' && tag !== 'STYLE' && tag !== 'NOSCRIPT' && tag !== 'TEMPLATE' && !isTarkaUiNode(parent);
+          if (visible && typeof window.getComputedStyle === 'function') {
+            try {
+              const style = window.getComputedStyle(parent);
+              visible = !style || (style.visibility !== 'hidden' && style.display !== 'none' && parseFloat(style.opacity) !== 0);
+            } catch (_) { visible = true; }
+          }
+          shown.set(parent, visible);
+        }
+        if (!visible) continue;
+        let rect = null;
+        try {
+          if (range) { range.selectNodeContents(node); rect = range.getBoundingClientRect(); } else rect = parent.getBoundingClientRect();
+        } catch (_) { rect = null; }
+        if (!rect || rect.width <= 0 || rect.height <= 0 || rect.bottom <= 0 || rect.right <= 0 || rect.top >= vh || rect.left >= vw) continue;
+        for (const part of text.split('\n')) {
+          const line = part.replace(/\s+/g, ' ').trim();
+          if (line) lines.push(line.slice(0, LINE_MAX_CHARS));
+        }
       }
     }
     return lines;
@@ -610,7 +794,7 @@
         if (effectivePayload.showBadges === true && window.actionExecutor) {
           window.actionExecutor.renderBadges(snapshot.elements);
         }
-        const elementInfo = window.domCompressor.elementInfo || {};
+        const elementInfo = snapshot.elementInfo || window.domCompressor.elementInfo || {};
         sendResponse({ success: true, data: { ...snapshot, elementInfo }, docId: window.domCompressor.docId });
       } catch (err) {
         sendResponse({ success: false, error: err.message });
@@ -646,7 +830,15 @@
 
         const proceed = () => {
           try {
-            const rect = el.getBoundingClientRect();
+            let rect = el.getBoundingClientRect();
+            if (el.tagName === 'TEXTAREA' && typeof el.closest === 'function' && (rect.width <= 4 || rect.height <= 4)) {
+              const editor = el.closest('.monaco-editor, .CodeMirror, .ace_editor');
+              if (editor) {
+                const area = (typeof editor.querySelector === 'function' ? editor.querySelector('.view-lines, .CodeMirror-lines, .ace_content') : null) || editor;
+                const areaRect = area.getBoundingClientRect();
+                if (areaRect.width > 0 && areaRect.height > 0) rect = areaRect;
+              }
+            }
             if (rect.width === 0 || rect.height === 0) {
               return sendResponse({ success: false, error: `Element [${payload?.element_id}] has zero size.` });
             }
@@ -707,12 +899,14 @@
     if (action === 'EFFECT_PROBE_BEGIN') {
       let state = null;
       try { state = measurePageState(); } catch (_) { state = null; }
+      const active = deepActiveElement();
       window.__tarka_probe_baseline = {
         url: window.location.href,
         mutCount: window.__tarka_mutations || 0,
-        value: document.activeElement && 'value' in document.activeElement ? String(document.activeElement.value) : '',
-        activeTag: document.activeElement && document.activeElement.tagName ? document.activeElement.tagName.toLowerCase() : '',
-        activeId: document.activeElement ? (document.activeElement.id || '') : '',
+        value: active && 'value' in active ? String(active.value) : '',
+        checked: active && 'checked' in active ? Boolean(active.checked) : null,
+        activeTag: active && active.tagName ? active.tagName.toLowerCase() : '',
+        activeId: active ? (active.id || '') : '',
         state
       };
 
@@ -752,22 +946,25 @@
 
     if (action === 'EFFECT_PROBE_END') {
       const base = window.__tarka_probe_baseline;
+      const active = deepActiveElement();
+      let detail = null;
+      try { detail = effectDetail(base && base.state, base && base.url); } catch (_) { detail = null; }
       let effect = 'none';
+      const valChanged = Boolean(active && 'value' in active && base && String(active.value) !== base.value);
+      const checkedChanged = Boolean(active && 'checked' in active && base && base.checked !== null && Boolean(active.checked) !== base.checked);
       if (!base || window.location.href !== base.url) {
         effect = 'url_changed';
-      } else if (document.activeElement && 'value' in document.activeElement && String(document.activeElement.value) !== base.value) {
+      } else if (valChanged || checkedChanged) {
         effect = 'value_set';
-      } else if ((window.__tarka_mutations || 0) > base.mutCount) {
+      } else if ((window.__tarka_mutations || 0) > base.mutCount || (detail && detail.textChanged === true)) {
         effect = 'dom_changed';
       } else {
-        const curTag = document.activeElement && document.activeElement.tagName ? document.activeElement.tagName.toLowerCase() : '';
-        const curId = document.activeElement ? (document.activeElement.id || '') : '';
+        const curTag = active && active.tagName ? active.tagName.toLowerCase() : '';
+        const curId = active ? (active.id || '') : '';
         if (curTag !== base.activeTag || curId !== base.activeId) {
           effect = 'focus_changed';
         }
       }
-      let detail = null;
-      try { detail = effectDetail(base && base.state, base && base.url); } catch (_) { detail = null; }
       sendResponse({ success: true, effect, ...(detail ? { detail } : {}) });
       return true;
     }
@@ -929,12 +1126,47 @@
       try {
         const x = Number(payload && payload.x);
         const y = Number(payload && payload.y);
-        const hit = deepElementFromPoint(x, y);
+        const initialHit = deepElementFromPoint(x, y);
+        let hit = initialHit;
+        const initialFacts = securityFactsOf(initialHit);
+        const canPierce = Boolean(
+          initialHit
+          && !isMaskedField(initialHit)
+          && !initialFacts.isSubmitControl
+          && initialHit.tagName !== 'IFRAME'
+          && (isTarkaUiNode(initialHit) || isPointerEventsNone(initialHit) || isNonBlockingTooltip(initialHit))
+        );
+        if (canPierce && typeof document.elementsFromPoint === 'function') {
+          let stack = [];
+          try { stack = document.elementsFromPoint(x, y) || []; } catch (_) { stack = []; }
+          for (let i = 0; i < stack.length; i++) {
+            const cand = descendShadowPoint(stack[i], x, y);
+            if (!cand) continue;
+            if (isTarkaUiNode(cand) || isPointerEventsNone(cand) || isNonBlockingTooltip(cand)) continue;
+            hit = cand;
+            break;
+          }
+        }
+        const resolvedFacts = securityFactsOf(hit);
+        const facts = hit && initialHit && hit !== initialHit ? {
+          tag: resolvedFacts.tag,
+          fieldKind: initialFacts.fieldKind && MASKED_FIELD_KINDS.includes(initialFacts.fieldKind)
+            ? initialFacts.fieldKind
+            : (resolvedFacts.fieldKind || initialFacts.fieldKind),
+          isSubmitControl: Boolean(initialFacts.isSubmitControl || resolvedFacts.isSubmitControl),
+          formTarget: resolvedFacts.formTarget && resolvedFacts.formTarget.formActionHost
+            ? resolvedFacts.formTarget
+            : (initialFacts.formTarget && initialFacts.formTarget.formActionHost ? initialFacts.formTarget : resolvedFacts.formTarget),
+          formHasMaskedField: Boolean(initialFacts.formHasMaskedField || resolvedFacts.formHasMaskedField),
+          formSubmitLabel: resolvedFacts.formSubmitLabel || initialFacts.formSubmitLabel
+        } : resolvedFacts;
+        const what = hit && initialHit && hit !== initialHit && !isTarkaUiNode(initialHit)
+          ? `${describeElement(initialHit)} / ${describeElement(hit)}`
+          : describeElement(hit);
         const targetId = payload ? payload.element_id : undefined;
         const target = targetId !== undefined && targetId !== null && window.domCompressor && typeof window.domCompressor.getElement === 'function'
           ? window.domCompressor.getElement(targetId)
           : null;
-        const facts = securityFactsOf(hit);
         const askedForElement = targetId !== undefined && targetId !== null;
         let withinTarget = true;
         if (askedForElement && !target) {
@@ -945,11 +1177,14 @@
           withinTarget = !!hit && (hit === target
             || (typeof target.contains === 'function' && target.contains(hit))
             || composedContains(target, hit)
-            || composedContains(hit, target));
+            || composedContains(hit, target)
+            || isLabelForTarget(target, hit)
+            || isSameCodeEditor(target, hit)
+            || isSameInteractiveParent(target, hit));
         }
         sendResponse({
           success: true,
-          what: describeElement(hit),
+          what,
           hitTag: facts.tag,
           fieldKind: facts.fieldKind,
           isSubmitControl: facts.isSubmitControl,

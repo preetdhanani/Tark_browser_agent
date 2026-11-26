@@ -48,7 +48,7 @@ export function watchLoadStartWithChrome(tabId: number, ms: number, signal?: Abo
   });
 }
 
-const OBSERVED_VERBS = new Set(['click', 'click_at', 'type', 'press_key', 'scroll']);
+const OBSERVED_VERBS = new Set(['click', 'click_at', 'hover', 'hover_at', 'type', 'press_key', 'scroll']);
 
 export function tabGoneText(tabId: number): string {
   return `The target tab [${tabId}] no longer exists (it was probably closed). Open the page you want automated and start the task again.`;
@@ -250,7 +250,7 @@ export async function executeAction(
       }
     }
 
-    if (res.success && (isNav || isClick || isTypeSubmit || verb === 'scroll' || verb === 'press_key')) {
+    if (res.success && (isNav || isClick || isTypeSubmit || verb === 'scroll' || verb === 'press_key' || verb === 'hover' || verb === 'hover_at')) {
       await waitQuiet(tabId, 300, SETTLE_QUIET_MAX_MS);
     }
 

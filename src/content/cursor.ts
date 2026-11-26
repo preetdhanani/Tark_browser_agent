@@ -145,27 +145,67 @@ export function showClickEffect(
   }, 450);
 }
 
-const highlightOriginals = new WeakMap<HTMLElement, { outline: string; outlineOffset: string; transition: string }>();
+interface HighlightEntry {
+  outline: string;
+  outlineOffset: string;
+  transition: string;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
+const activeHighlights = new Map<HTMLElement, HighlightEntry>();
+let highlightSeq = 0;
+
+function restoreHighlight(el: HTMLElement, entry: HighlightEntry): void {
+  if (entry.timer !== null) clearTimeout(entry.timer);
+  if (el && el.style) {
+    if (typeof el.setAttribute === 'function') {
+      el.setAttribute('data-tarka-highlight', String(++highlightSeq));
+    }
+    el.style.outline = entry.outline;
+    el.style.outlineOffset = entry.outlineOffset;
+    el.style.transition = entry.transition;
+    if (typeof el.removeAttribute === 'function') {
+      el.removeAttribute('data-tarka-highlight');
+    }
+  }
+  activeHighlights.delete(el);
+}
+
+export function clearActiveHighlights(): void {
+  for (const [el, entry] of Array.from(activeHighlights.entries())) {
+    restoreHighlight(el, entry);
+  }
+}
 
 export function highlightElement(el: HTMLElement | null): void {
   if (!el || !el.style) return;
-  if (!highlightOriginals.has(el)) {
-    highlightOriginals.set(el, {
-      outline: el.style.outline,
-      outlineOffset: el.style.outlineOffset,
-      transition: el.style.transition,
-    });
+  const existing = activeHighlights.get(el);
+  if (existing && existing.timer !== null) {
+    clearTimeout(existing.timer);
   }
-  const orig = highlightOriginals.get(el)!;
+  const orig = existing
+    ? { outline: existing.outline, outlineOffset: existing.outlineOffset, transition: existing.transition }
+    : {
+        outline: el.style.outline,
+        outlineOffset: el.style.outlineOffset,
+        transition: el.style.transition,
+      };
 
+  if (typeof el.setAttribute === 'function') {
+    el.setAttribute('data-tarka-highlight', String(++highlightSeq));
+  }
   el.style.transition = 'outline 0.15s ease, outline-offset 0.15s ease';
   el.style.outline = '3px solid #ff7a00';
   el.style.outlineOffset = '2px';
 
-  setTimeout(() => {
-    el.style.outline = orig.outline;
-    el.style.outlineOffset = orig.outlineOffset;
-    el.style.transition = orig.transition;
-    highlightOriginals.delete(el);
+  const entry: HighlightEntry = {
+    ...orig,
+    timer: null,
+  };
+  activeHighlights.set(el, entry);
+
+  entry.timer = setTimeout(() => {
+    const current = activeHighlights.get(el);
+    if (current) restoreHighlight(el, current);
   }, 1200);
 }

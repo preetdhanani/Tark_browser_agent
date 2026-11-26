@@ -152,9 +152,10 @@ export function messageSummary(message: Message): Record<string, unknown> {
 export function clickToolFor(tool: ToolDef, space: CoordinateSpace): ToolDef {
   if (space === 'pixels') return tool;
   const words = coordinateWords(space);
+  const base = tool.description.replace(/pixel coordinates[^.]*\./i, 'a point of the last take_screenshot picture.');
   return {
     ...tool,
-    description: 'Click an element by its ID from get_page_elements or find, or at a point of the last take_screenshot picture. Use IDs for links, buttons, checkboxes, tabs. Use x and y only for a target you see on a screenshot: ' + words.rule + '.',
+    description: `${base} ${words.rule}.`,
     inputSchema: {
       ...tool.inputSchema,
       properties: {
@@ -223,6 +224,50 @@ export function looksLikeImageRejection(message: string): boolean {
 
   // Only image-related 400 or 422 errors permit a text-only retry.
   return /\b400\b|\b422\b|not support|unsupported|invalid|does not support|cannot.*(?:image|picture)/i.test(message);
+}
+
+export function parseToolArguments(
+  raw: string | object | null | undefined
+): { ok: true; args: Record<string, unknown> } | { ok: false; error: string } {
+  if (raw === undefined || raw === null) return { ok: true, args: {} };
+  if (typeof raw === 'object') {
+    if (Array.isArray(raw)) return { ok: false, error: 'expected a JSON object, got an array' };
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(raw)) out[k] = v;
+    return { ok: true, args: out };
+  }
+  if (typeof raw !== 'string') return { ok: false, error: 'expected a JSON object' };
+  if (!raw.trim()) return { ok: true, args: {} };
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, error: 'expected a JSON object' };
+    }
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(parsed)) out[k] = v;
+    return { ok: true, args: out };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export function mergeConsecutiveUserMessages(history: Message[]): Message[] {
+  const blocksOf = (content: string | ContentBlock[]): ContentBlock[] =>
+    (Array.isArray(content) ? [...content] : [{ type: 'text', text: String(content ?? '') }]);
+  const out: Message[] = [];
+  for (const message of history) {
+    const prev = out[out.length - 1];
+    if (prev && prev.role === 'user' && message.role === 'user') {
+      if (typeof prev.content === 'string' && typeof message.content === 'string') {
+        out[out.length - 1] = { role: 'user', content: `${prev.content}\n\n${message.content}` };
+      } else {
+        out[out.length - 1] = { role: 'user', content: [...blocksOf(prev.content), ...blocksOf(message.content)] };
+      }
+      continue;
+    }
+    out.push({ ...message });
+  }
+  return out;
 }
 
 export function toolArguments(raw: unknown): Record<string, any> {
@@ -610,6 +655,8 @@ export class TarkaMCPClient {
 
   private textNudged = false;
 
+  private hadEarlierTurn = false;
+
   constructor(runtime: RunRuntime, runner: RunRecorder) {
     this.runtime = runtime;
     this.runner = runner;
@@ -645,6 +692,7 @@ export class TarkaMCPClient {
     this.compactedKeys.clear();
     this.stalledOut = false;
     this.textNudged = false;
+    this.hadEarlierTurn = false;
 
     try {
       await this.beginTurn(userPrompt);
@@ -692,6 +740,7 @@ export class TarkaMCPClient {
 
     // Provider APIs require alternating message roles.
     const chain = chainBlock(this.runner.history);
+    this.hadEarlierTurn = Boolean(chain);
     this.messageHistory.push(
       { role: 'system', content: this.buildSystemPrompt() },
       {
@@ -766,6 +815,7 @@ export class TarkaMCPClient {
           const results: Message[] = [];
           const pictures: ImageContent[] = [];
           let interrupted = false;
+          let shortCircuit = false;
           let reflect = false;
           let stall: 0 | 1 | 2 = 0;
           for (const toolCall of calls) {
@@ -776,11 +826,20 @@ export class TarkaMCPClient {
               results.push({ role: 'tool', tool_call_id: toolCall.id, content: NOT_RUN_TEXT });
               continue;
             }
+            if (shortCircuit) {
+              results.push({
+                role: 'tool',
+                tool_call_id: toolCall.id,
+                content: 'Skipped: an earlier tool call in this turn failed or changed the page or tab. Inspect the updated state before calling this tool.'
+              });
+              continue;
+            }
             const outcome = await this.executeToolCall(toolCall);
             if (outcome.done) return;
             results.push({ role: 'tool', tool_call_id: toolCall.id, content: outcome.content });
             if (outcome.image) pictures.push(outcome.image);
             if (outcome.interrupted) interrupted = true;
+            if (outcome.failed || outcome.pageChanged) shortCircuit = true;
             if (outcome.reflect) reflect = true;
             if (outcome.stall && outcome.stall > stall) stall = outcome.stall;
           }
@@ -803,7 +862,7 @@ export class TarkaMCPClient {
 
           this.messageHistory.push({ role: 'assistant', content: response.text });
 
-          if (!atLimit && this.step > 0 && !this.textNudged) {
+          if (!atLimit && (this.step > 0 || this.hadEarlierTurn) && !this.textNudged) {
             this.textNudged = true;
             this.messageHistory.push({ role: 'user', content: TEXT_ANSWER_TEXT });
             Logger.event('agent', 'Agent', 'The model answered in text after its steps: asked it to finish with an outcome', { step: this.step, note: TEXT_ANSWER_TEXT });
@@ -934,7 +993,7 @@ export class TarkaMCPClient {
   private requestHistory(history: Message[]): Message[] {
     const compact = compactToolResults(history);
     this.compactedKeys = compact.compacted;
-    return withRunState(compact.history, this.runStateText());
+    return mergeConsecutiveUserMessages(withRunState(compact.history, this.runStateText()));
   }
 
   runStateText(): string {
@@ -958,7 +1017,11 @@ export class TarkaMCPClient {
 
   private offeredTools(): any[] {
     const tools = offeredToolDefs({ research: this.researchEnabled, vision: !this.server.isVisionUnavailable() });
-    return tools.map((tool) => (tool.name === 'click' ? clickToolFor(tool, this.coordinateSpace) : tool));
+    return tools.map((tool) => (
+      tool.name === 'click' || tool.name === 'hover' || tool.name === 'scroll'
+        ? clickToolFor(tool, this.coordinateSpace)
+        : tool
+    ));
   }
 
   private researchEnabled = true;
@@ -967,15 +1030,32 @@ export class TarkaMCPClient {
 
   private coordinateSpace: CoordinateSpace = 'pixels';
 
-  private async executeToolCall(toolCall: ToolCall): Promise<{ done: boolean; interrupted?: boolean; reflect?: boolean; stall?: 0 | 1 | 2; content: string; image?: ImageContent; table?: { columns: string[]; rows: string[][] } }> {
-    const args = toolArguments(toolCall.function.arguments);
+  private async executeToolCall(toolCall: ToolCall): Promise<{
+    done: boolean; interrupted?: boolean; failed?: boolean; pageChanged?: boolean;
+    reflect?: boolean; stall?: 0 | 1 | 2; content: string; image?: ImageContent; table?: { columns: string[]; rows: string[][] };
+  }> {
     const name = toolCall.function.name;
+    const started = Date.now();
+    const parsedArgs = parseToolArguments(toolCall.function.arguments);
+    if (!parsedArgs.ok) {
+      this.roundHadFailure = true;
+      const errText = `Error: invalid JSON arguments for ${name} (${parsedArgs.error}). Call ${name} again with valid JSON.`;
+      Logger.event('tool', 'Agent', `${name} - failed: ${errText.slice(0, 160)}`, {
+        step: this.step,
+        tool: name,
+        arguments: {},
+        result: { ok: false, text: errText },
+        durationMs: Date.now() - started
+      }, 'WARN');
+      return { done: false, failed: true, content: errText };
+    }
+    const args = toolArguments(toolCall.function.arguments);
     const tabId = this.runtime.tabs.activeTabId ?? this.runtime.tabs.ownerTabId;
+    const urlBefore = this.currentPageUrl;
     const preElementLabel = args.element_id !== undefined && args.element_id !== null
       ? this.server.elementLabel(tabId, args.element_id)
       : '';
     const sentence = describeStep(name, args, preElementLabel);
-    const started = Date.now();
 
     const logStep = (ok: boolean, text: string, extra: Record<string, unknown> = {}) => {
       if (!ok) this.roundHadFailure = true;
@@ -994,7 +1074,7 @@ export class TarkaMCPClient {
         args.outcome = 'partial';
       } else {
         logStep(false, FINISH_OUTCOME_TEXT);
-        return { done: false, content: FINISH_OUTCOME_TEXT };
+        return { done: false, failed: true, content: FINISH_OUTCOME_TEXT };
       }
     }
 
@@ -1003,7 +1083,7 @@ export class TarkaMCPClient {
         args.answer = 'The run ended without an answer.';
       } else {
         logStep(false, FINISH_ANSWER_TEXT);
-        return { done: false, content: FINISH_ANSWER_TEXT };
+        return { done: false, failed: true, content: FINISH_ANSWER_TEXT };
       }
     }
 
@@ -1013,7 +1093,7 @@ export class TarkaMCPClient {
       if (typeof built === 'string') {
         if (!this.atStepLimit) {
           logStep(false, built);
-          return { done: false, content: built };
+          return { done: false, failed: true, content: built };
         }
         args.answer = `${String(args.answer || '')}\n\n(The file could not be made: ${built.replace(/^Error:\s*/, '')})`;
       } else {
@@ -1027,7 +1107,7 @@ export class TarkaMCPClient {
       if (typeof checked === 'string') {
         if (!this.atStepLimit) {
           logStep(false, checked);
-          return { done: false, content: checked };
+          return { done: false, failed: true, content: checked };
         }
         args.answer = `${String(args.answer || '')}\n\n(The table was left out: it did not have the shape { columns, rows } of strings.)`;
         delete args.table;
@@ -1046,7 +1126,7 @@ export class TarkaMCPClient {
       const { content, moved } = await this.updatePlan(args);
       const ok = !content.startsWith('Error') && content !== PLAN_REJECTED_TEXT;
       logStep(ok, content);
-      if (!ok) return { done: false, content };
+      if (!ok) return { done: false, failed: true, content };
       const guard = this.progress.record(name, args, content, { taskProgress: moved });
       return { done: false, stall: guard.stall, content };
     }
@@ -1054,14 +1134,14 @@ export class TarkaMCPClient {
     if (!this.runner.autoApprovePlan && !this.planApproved) {
       this.runner.recordEntry(executionResultEntry(this.step, false, PLAN_FIRST_TEXT));
       logStep(false, PLAN_FIRST_TEXT);
-      return { done: false, content: PLAN_FIRST_TEXT };
+      return { done: false, failed: true, content: PLAN_FIRST_TEXT };
     }
 
     if (name === 'take_screenshot' && this.server.isVisionUnavailable()) {
       const text = 'Error: this model cannot see pictures, so the screenshot was not taken. Use read_page instead.';
       this.runner.recordEntry(executionResultEntry(this.step, false, text));
       logStep(false, text);
-      return { done: false, content: text };
+      return { done: false, failed: true, content: text };
     }
 
     const result = name === 'save_data' ? this.saveData(args) : await this.callTool(name, args);
@@ -1108,7 +1188,8 @@ export class TarkaMCPClient {
       Logger.event('agent', 'Agent', `Repeat hint after ${sentence}`, { step: this.step, tool: name, repeats: guard.repeats, hint: guard.hint });
     }
     const content = guard.hint ? `${resultText}\n${guard.hint}` : resultText;
-    return { done: false, reflect: guard.reflect, stall: guard.stall, content, image: result.image, table: result.table };
+    const pageChanged = name !== 'save_data' && (afterTabId !== tabId || (Boolean(pageUrl) && Boolean(urlBefore) && pageUrl !== urlBefore));
+    return { done: false, failed: !ok, pageChanged, reflect: guard.reflect, stall: guard.stall, content, image: result.image, table: result.table };
   }
 
   private saveData(args: Record<string, any>): ToolResult {

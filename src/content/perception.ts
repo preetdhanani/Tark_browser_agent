@@ -66,6 +66,13 @@ export function computeRole(el: Element, tagName: string, type: string): string 
   return tagRoleMap[tagName] || tagName;
 }
 
+const CC_TOKEN_RE = /(?:^|[^a-z0-9])cc[-_ ]?(?:number|num|no|csc|cvv|cvc|exp|expiry|expiration|name|given|family|type)/i;
+const CC_FIELD_RE = /(?:^|[^a-z0-9])(?:cvv|cvc|csc|kreditkarte|kreditkarten|cardnumber|cardnum|cardholder)(?:[^a-z0-9]|$)/i;
+const CC_WORD_RE = /(?:credit|debit|payment|bank)[-_ ]?card|card[-_ ]?(?:no|num|number|exp|expiry|expiration|month|year|cvv|cvc|csc|security|verification|code|pin|pan|holder|owner|digits|last4|brand|type)|(?:^|\s)card(?:\s|$)/i;
+const OTP_EXPLICIT_RE = /otp|2fa|twofa|mfa|(?:^|[^a-z0-9])tan(?:[^a-z0-9]|$)|one[-_ ]?time|verification|authenticator|passcode|(?:verification|verify|confirm(?:ation)?|security|auth|login|signin|sms|mobile|phone|pass)[-_ ]?code|(?:csrf|auth|access|session|bearer|refresh|api)[-_ ]?tokens?|(?:^|[^a-z0-9])tokens?(?:[^a-z0-9]|$)/i;
+const BENIGN_CODE_RE = /(?:postal|zip|post|area|country|currency|sort|qr|bar|promo|coupon|voucher|discount|source|src|editor|lang|language|programming|course|class|product|item|sku|order|tracking|airport|station|branch|bank|swift|bic|iban|color|colour|hex|error|status|http|invite|referral)[-_ ]?code|code[-_ ]?(?:editor|input|box|area|block|snippet|lang|language)/i;
+const SECRET_TOKEN_RE = /(?:csrf|auth|access|session|bearer|refresh|api)[-_ ]?tokens?/i;
+
 export function computeFieldKind(el: Element, tagName: string, type: string): string | undefined {
   if (tagName !== 'input' && tagName !== 'textarea') return undefined;
   const lowerType = (type || '').toLowerCase();
@@ -75,19 +82,16 @@ export function computeFieldKind(el: Element, tagName: string, type: string): st
   const combined = `${name} ${id} ${autocomplete}`;
 
   if (lowerType === 'password' || combined.includes('password') || combined.includes('passwort')) return 'password';
+  if (tagName === 'textarea') {
+    if (SECRET_TOKEN_RE.test(combined)) return 'otp';
+    if (/address|street|city|zip|postal|postcode|plz|strasse|(?:^|[^a-z0-9])(?:wohn|geburts|arbeits)?orts?(?:[^a-z0-9]|$)/i.test(combined)) return 'address';
+    return 'text';
+  }
   if (/(?:e-?mail|mail)[-_ ]?(?:code|otp|token)/i.test(combined)) return 'otp';
   if (lowerType === 'email' || combined.includes('email') || combined.includes('e-mail')) return 'email';
-  if (/card|cc-number|cvv|cvc|cardnumber|kreditkarte/i.test(combined) || (lowerType === 'tel' && combined.includes('cc'))) return 'cc';
-  if (/(?:postal|zip|post|area|country|currency|sort|qr|bar|promo|coupon|voucher|discount)[-_ ]?code/i.test(combined)) {
-  } else if (
-    /otp|2fa|mfa/i.test(combined) ||
-    /(?:^|[^a-z0-9])tan(?:[^a-z0-9]|$)/i.test(combined) ||
-    /one[-_ ]?time|verification|authenticator/i.test(combined) ||
-    /(?:verification|verify|confirm(?:ation)?|security|auth|login|signin|sms|mobile|phone|pass)[-_ ]?code/i.test(combined) ||
-    /(?:csrf|auth|access|session|bearer|refresh)[-_ ]?tokens?/i.test(combined) ||
-    /(?:^|[^a-z0-9])tokens?(?:[^a-z0-9]|$)/i.test(combined) ||
-    /(?:^|[^a-z0-9])code(?:[^a-z0-9]|$)/i.test(combined)
-  ) return 'otp';
+  if (CC_TOKEN_RE.test(combined) || CC_FIELD_RE.test(combined) || CC_WORD_RE.test(combined) || (lowerType === 'tel' && combined.includes('cc'))) return 'cc';
+  if (OTP_EXPLICIT_RE.test(combined)) return 'otp';
+  if (!BENIGN_CODE_RE.test(combined) && /(?:^|[^a-z0-9])code(?:[^a-z0-9]|$)/i.test(combined)) return 'otp';
   if (lowerType === 'search' || /search|suche|query/i.test(combined)) return 'search';
   if (/address|street|city|zip|postal|postcode|plz|strasse|(?:^|[^a-z0-9])(?:wohn|geburts|arbeits)?orts?(?:[^a-z0-9]|$)/i.test(combined)) return 'address';
   return 'text';
@@ -141,14 +145,144 @@ export function computeFormTarget(el: Element, pageUrl?: string): { formActionHo
   return out;
 }
 
-export function computeAccessibleName(el: Element, tagName: string, type: string, text: string): string {
-  const labelledBy = clean(el.getAttribute('aria-labelledby'));
-  if (labelledBy) {
-    const doc = (el as any).ownerDocument || (typeof document !== 'undefined' ? document : null);
-    const parts = labelledBy.split(' ').map((id) => clean(doc && typeof doc.getElementById === 'function' ? doc.getElementById(id)?.textContent : ''));
-    const joined = parts.filter(Boolean).join(' ');
+interface IdLookupScope {
+  getElementById(id: string): Element | null;
+}
+
+function isIdLookupScope(node: Node | null | undefined): node is Node & IdLookupScope {
+  return Boolean(node && 'getElementById' in node && typeof node.getElementById === 'function');
+}
+
+function lookupElementById(el: Element, id: string): Element | null {
+  if (!id) return null;
+  const root = typeof el.getRootNode === 'function' ? el.getRootNode() : null;
+  if (isIdLookupScope(root)) {
+    const inRoot = root.getElementById(id);
+    if (inRoot) return inRoot;
+  }
+  const doc = el.ownerDocument || (typeof document !== 'undefined' ? document : null);
+  return doc && typeof doc.getElementById === 'function' ? doc.getElementById(id) : null;
+}
+
+function isSlotEl(el: Element): el is HTMLSlotElement {
+  return (el.tagName || '').toUpperCase() === 'SLOT' && 'assignedNodes' in el && typeof el.assignedNodes === 'function';
+}
+
+function isShadowRootLike(node: Node | null | undefined): node is ShadowRoot {
+  return Boolean(node && 'host' in node && Boolean(node.host));
+}
+
+function isSelectEl(el: Element): el is HTMLSelectElement {
+  return (el.tagName || '').toUpperCase() === 'SELECT' && 'options' in el && 'selectedIndex' in el;
+}
+
+function rawElementText(el: Element): string {
+  return ('innerText' in el && typeof el.innerText === 'string' ? el.innerText : '') || el.textContent || '';
+}
+
+export function visibleElementText(el: Element): string {
+  const direct = clean(rawElementText(el));
+  if (direct) return direct;
+  if (typeof el.querySelectorAll === 'function') {
+    const slotted: string[] = [];
+    for (const node of Array.from(el.querySelectorAll('slot'))) {
+      if (!isSlotEl(node)) continue;
+      for (const assigned of node.assignedNodes({ flatten: true })) {
+        const piece = clean(assigned.textContent);
+        if (piece) slotted.push(piece);
+      }
+    }
+    const joined = clean(slotted.join(' '));
     if (joined) return joined;
   }
+  const root = typeof el.getRootNode === 'function' ? el.getRootNode() : null;
+  if (isShadowRootLike(root) && root.host && typeof root.querySelectorAll === 'function') {
+    const controls = root.querySelectorAll('button, a[href], [role="button"]');
+    if (controls.length <= 1) {
+      const hostText = clean(root.host.textContent);
+      if (hostText) return hostText;
+    }
+  }
+  return '';
+}
+
+export function childImgAltTexts(el: Element): string[] {
+  if (typeof el.querySelectorAll !== 'function') return [];
+  return Array.from(el.querySelectorAll('img[alt]'))
+    .map((img) => clean(img.getAttribute('alt')))
+    .filter(Boolean);
+}
+
+function hasLabelsProp(el: Element): el is HTMLInputElement {
+  return 'labels' in el;
+}
+
+export function associatedLabelText(el: Element): string {
+  if (hasLabelsProp(el) && el.labels && 'length' in el.labels) {
+    const texts = Array.from(el.labels).map((lbl) => clean(lbl.textContent)).filter(Boolean);
+    if (texts.length) return clean(texts.join(' '));
+  }
+  const labelledBy = clean(el.getAttribute('aria-labelledby'));
+  if (labelledBy) {
+    const joined = labelledBy
+      .split(/\s+/)
+      .map((id) => clean(lookupElementById(el, id)?.textContent))
+      .filter(Boolean)
+      .join(' ');
+    if (joined) return clean(joined);
+  }
+  return '';
+}
+
+function isUsableSiblingLabel(node: Element | null | undefined, targetId: string): boolean {
+  if (!node || (node.tagName || '').toUpperCase() !== 'LABEL') return false;
+  const htmlFor = typeof node.getAttribute === 'function' ? clean(node.getAttribute('for')) : '';
+  return !htmlFor || (Boolean(targetId) && htmlFor === targetId);
+}
+
+const NON_ROW_CONTAINERS = new Set(['BODY', 'HTML', 'FORM', 'MAIN', 'SECTION', 'DOCUMENT']);
+
+export function siblingLabelText(el: Element, tagName: string, type: string): string {
+  if (tagName !== 'input' || (type !== 'checkbox' && type !== 'radio')) return '';
+  if (associatedLabelText(el)) return '';
+  const id = el.id || '';
+  if ('nextElementSibling' in el && isUsableSiblingLabel(el.nextElementSibling, id)) {
+    const nextText = clean(el.nextElementSibling ? rawElementText(el.nextElementSibling) : '').slice(0, 60);
+    if (nextText) return nextText;
+  }
+  if ('previousElementSibling' in el && isUsableSiblingLabel(el.previousElementSibling, id)) {
+    const prevText = clean(el.previousElementSibling ? rawElementText(el.previousElementSibling) : '').slice(0, 60);
+    if (prevText) return prevText;
+  }
+  const parent = 'parentElement' in el ? el.parentElement : null;
+  if (
+    parent &&
+    !NON_ROW_CONTAINERS.has((parent.tagName || '').toUpperCase()) &&
+    typeof parent.querySelectorAll === 'function' &&
+    parent.querySelectorAll('input[type="checkbox"], input[type="radio"]').length === 1 &&
+    'children' in parent &&
+    parent.children
+  ) {
+    for (const child of Array.from(parent.children)) {
+      if (!isUsableSiblingLabel(child, id)) continue;
+      const labelText = clean(rawElementText(child)).slice(0, 60);
+      if (labelText) return labelText;
+    }
+  }
+  return '';
+}
+
+export function selectedOptionText(el: Element): string {
+  if (!isSelectEl(el)) return '';
+  const options = el.options;
+  const idx = el.selectedIndex;
+  if (!options || typeof idx !== 'number' || idx < 0 || idx >= options.length) return '';
+  return clean(options[idx]?.textContent).slice(0, 60);
+}
+
+export function computeAccessibleName(el: Element, tagName: string, type: string, text: string): string {
+  const assoc = associatedLabelText(el);
+  if (assoc) return assoc;
   const ariaLabel = clean(el.getAttribute('aria-label'));
   if (ariaLabel) return ariaLabel;
   const t = (type || '').toLowerCase();
@@ -160,8 +294,8 @@ export function computeAccessibleName(el: Element, tagName: string, type: string
     const alt = clean(el.getAttribute('alt'));
     if (alt) return alt;
   }
-  if (!text && typeof (el as any).querySelectorAll === 'function') {
-    const alts = Array.from((el as any).querySelectorAll('img[alt]') as ArrayLike<Element>).map((img) => clean(img.getAttribute('alt'))).filter(Boolean);
+  if (!text) {
+    const alts = childImgAltTexts(el);
     if (alts.length) return alts.join(' ');
   }
   if (text) return text;
@@ -260,8 +394,9 @@ export function getElementSummary(
   const type = el.getAttribute('type') || '';
   const placeholder = el.getAttribute('placeholder') || '';
   const ariaLabel = el.getAttribute('aria-label') || '';
-  const rawText = (el as HTMLElement).innerText || el.textContent || '';
-  const text = rawText.trim().replace(/\s+/g, ' ').slice(0, 60);
+  const selectedOpt = tagName === 'select' ? selectedOptionText(el) : '';
+  const rawVisible = tagName === 'select' ? selectedOpt : visibleElementText(el);
+  const text = rawVisible.trim().replace(/\s+/g, ' ').slice(0, 60);
 
   const role = computeRole(el, tagName, type);
   const disabled = Boolean((el as HTMLInputElement).disabled || el.getAttribute('aria-disabled') === 'true');
@@ -270,6 +405,9 @@ export function getElementSummary(
     : (el.getAttribute('aria-checked') === 'true');
   const expandedAttr = el.getAttribute('aria-expanded');
   const expanded = expandedAttr === null ? undefined : expandedAttr === 'true';
+  const selected = el.getAttribute('aria-selected') === 'true';
+  const pressed = el.getAttribute('aria-pressed') === 'true';
+  const invalid = el.getAttribute('aria-invalid') === 'true';
 
   const fieldKind = computeFieldKind(el, tagName, type);
   const val = (el as HTMLInputElement).value;
@@ -292,14 +430,39 @@ export function getElementSummary(
     inViewport = true;
   }
 
+  const labelText = text || ariaLabel || placeholder || 'element';
+  const assocLabel = !ariaLabel ? associatedLabelText(el).slice(0, 60) : '';
+  const fallbackLabel = !ariaLabel && !text && !placeholder
+    ? (clean(el.getAttribute('title')) || clean(childImgAltTexts(el).join(' '))).slice(0, 60)
+    : '';
+  const siblingLabel = siblingLabelText(el, tagName, type);
+  const resolvedLabelAttr = ariaLabel
+    || (assocLabel && assocLabel.toLowerCase() !== labelText.toLowerCase() ? assocLabel : '')
+    || fallbackLabel;
+
   let extraAttrs = '';
   if (placeholder) extraAttrs += ` placeholder="${placeholder}"`;
-  if (ariaLabel) extraAttrs += ` label="${ariaLabel}"`;
+  if (resolvedLabelAttr) extraAttrs += ` label="${resolvedLabelAttr}"`;
+  if (siblingLabel && siblingLabel.toLowerCase() !== labelText.toLowerCase() && siblingLabel.toLowerCase() !== resolvedLabelAttr.toLowerCase()) {
+    extraAttrs += resolvedLabelAttr ? ` item="${siblingLabel}"` : ` label="${siblingLabel}"`;
+  }
   if (disabled) extraAttrs += ' disabled';
   if (checked) extraAttrs += ' checked';
+  if (selected) extraAttrs += ' selected';
+  if (pressed) extraAttrs += ' pressed';
+  if (invalid) extraAttrs += ' invalid';
   if (expanded === true) extraAttrs += ' expanded';
   else if (expanded === false) extraAttrs += ' collapsed';
+  if (selectedOpt && selectedOpt !== labelText) extraAttrs += ` selected="${selectedOpt}"`;
   if (valuePreview) extraAttrs += ` value="${valuePreview}"`;
+  if (role === 'slider' || (tagName === 'input' && type === 'range')) {
+    const minVal = clean(el.getAttribute('aria-valuemin') || el.getAttribute('min'));
+    const maxVal = clean(el.getAttribute('aria-valuemax') || el.getAttribute('max'));
+    const nowVal = !valuePreview ? clean(el.getAttribute('aria-valuenow')) : '';
+    if (nowVal) extraAttrs += ` value="${nowVal}"`;
+    if (minVal) extraAttrs += ` min="${minVal}"`;
+    if (maxVal) extraAttrs += ` max="${maxVal}"`;
+  }
 
   const currentHost = (win && win.location && win.location.hostname) ? win.location.hostname.toLowerCase() : '';
   if (hrefDomain && currentHost && hrefDomain !== currentHost) {
@@ -311,8 +474,6 @@ export function getElementSummary(
   if (isForbidden) {
     extraAttrs += ' (user only)';
   }
-
-  const labelText = text || ariaLabel || placeholder || 'element';
 
   const rootNode = typeof (el as any).getRootNode === 'function' ? (el as any).getRootNode() : null;
   const locator: ElementLocator = {

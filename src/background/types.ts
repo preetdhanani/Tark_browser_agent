@@ -17,7 +17,7 @@ export interface EffectDetail {
   base: boolean;
   url: string;
   urlChanged: boolean | null;
-  focus: { label: string; editable: boolean; caretLine: string | null; text: string | null } | null;
+  focus: { label: string; editable: boolean | null; caretLine: string | null; text: string | null; fieldKind?: string } | null;
   focusChanged: boolean | null;
   scroll: { x: number; y: number };
   scrollChanged: boolean | null;

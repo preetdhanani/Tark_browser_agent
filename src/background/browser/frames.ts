@@ -82,6 +82,11 @@ export function chromeFramePort(): FramePort {
   };
 }
 
+export function isScriptableFrameUrl(href: string): boolean {
+  if (/^about:(srcdoc|blank)(?:[?#].*)?$/i.test(String(href || '').trim())) return true;
+  return !describeRestrictedUrl(href);
+}
+
 export async function embeddedFrames(tabId: number, port: FramePort = chromeFramePort()): Promise<EmbeddedFrame[]> {
   const list = async () => {
     const rows = await port.inAllFrames(tabId).catch(() => []);
@@ -90,7 +95,7 @@ export async function embeddedFrames(tabId: number, port: FramePort = chromeFram
       .map((r) => ({ frameId: r.frameId, documentId: r.documentId, depth: Number(r.result.depth), path: String(r.result.path || ''), agent: r.result.agent === true, href: String(r.result.href || '') }));
   };
   let frames = await list();
-  const missing = frames.filter((f) => !f.agent && !describeRestrictedUrl(f.href)).map((f) => f.frameId);
+  const missing = frames.filter((f) => !f.agent && isScriptableFrameUrl(f.href)).map((f) => f.frameId);
   if (missing.length) {
     await port.injectAgent(tabId, missing).catch(() => undefined);
     frames = await list();
@@ -99,7 +104,7 @@ export async function embeddedFrames(tabId: number, port: FramePort = chromeFram
 }
 
 export async function readFrameTexts(tabId: number, port: FramePort = chromeFramePort()): Promise<Array<{ origin: string; text: string; links?: unknown[] }>> {
-  const frames = (await embeddedFrames(tabId, port)).filter((f) => f.agent && !describeRestrictedUrl(f.href));
+  const frames = (await embeddedFrames(tabId, port)).filter((f) => f.agent && isScriptableFrameUrl(f.href));
   const answers = await Promise.all(frames.map((f) => port.send(tabId, f, { action: 'FRAME_TEXT' }, FRAME_ANSWER_MS)));
   const out: Array<{ origin: string; text: string; links?: unknown[] }> = [];
   answers.forEach((a) => {
