@@ -216,7 +216,7 @@ For module boundaries and deeper architecture notes, see [DEVELOPMENT.md](DEVELO
    npm ci
    ```
 
-2. **Build the extension (and run the full verification suite if you like):**
+2. **Build the extension:**
 
    ```bash
    npm run build
