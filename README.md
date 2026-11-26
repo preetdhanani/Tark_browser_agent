@@ -28,9 +28,9 @@
 <br>
 
 <p align="center">
-  <img src="assets/images/tarka-notebook-fix.png" alt="Tarka editing cell 14 of setup-ollama.ipynb inside Chrome to remove sudo, running the cell with Shift+Enter, and verifying ollama version 0.40.11 using nvidia/nemotron-3.5-super-vl-120b-a12b" width="100%">
+  <img src="assets/images/tarka-hero-workflow.png" alt="Tarka navigating microsoft/playwright v1.65.1 releases on GitHub inside Chrome and summarizing release highlights in a Markdown table using nvidia/nemotron-3.5-super-vl-120b-a12b" width="100%">
   <br>
-  <sub>Fixing a failing browser notebook cell, running it with <code>Shift+Enter</code>, and verifying the command output using <code>nvidia/nemotron-3.5-super-vl-120b-a12b</code>.</sub>
+  <sub>Navigating live GitHub releases (<code>microsoft/playwright</code>) and summarizing the top highlights into a clean table using <code>nvidia/nemotron-3.5-super-vl-120b-a12b</code>.</sub>
 </p>
 
 > [!NOTE]
@@ -83,17 +83,17 @@ Session history, keys, and redacted logs never leave your browser storage except
 
 ## Work inside real web apps
 
-Tarka navigates live pages, dismisses overlapping banners, fills and runs interactive editors, and extracts structured records into downloadable files (`certifications.json`, CSV, Markdown tables).
+Tarka navigates live pages, dismisses overlapping banners, fills and runs interactive editors, and extracts structured records into downloadable files (JSON, CSV, and Markdown tables).
 During execution, you can inspect the step plan, pause or stop a run at any time, and review exact model call and token counts when the task completes.
 
 <table>
 <tr>
-<td width="50%"><img src="assets/images/tarka-cookie-accept.png" alt="Tarka Side Panel after accepting cookies on an article page and extracting the underlying headline"></td>
-<td width="50%"><img src="assets/images/tarka-json-export.png" alt="Tarka Side Panel displaying a formatted JSON preview card with Copy button after extracting all ten certifications into certifications.json"></td>
+<td width="50%"><img src="assets/images/tarka-live-research.png" alt="Tarka Side Panel summarizing the Active LTS Node.js v26.13.1 Lithium release from nodejs.org using nvidia/nemotron-3.5-super-vl-120b-a12b"></td>
+<td width="50%"><img src="assets/images/tarka-json-export.png" alt="Tarka Side Panel after extracting active Python release series from python.org/downloads/ with a downloadable releases.json file card and table"></td>
 </tr>
 <tr>
-<td align="center"><sub>Dismiss overlays and cookie banners to reach underlying content.</sub></td>
-<td align="center"><sub>Extract structured page records into clean, downloadable JSON files.</sub></td>
+<td align="center"><sub>Open release pages on live sites and summarize key details cleanly.</sub></td>
+<td align="center"><sub>Extract structured tables into downloadable JSON files (<code>releases.json</code>).</sub></td>
 </tr>
 </table>
 
@@ -153,12 +153,12 @@ Read the full threat model and disclosure process in [SECURITY.md](SECURITY.md).
 
 ## Bring any model
 
-Switch providers at any time in **Settings** (`Ollama`, `NVIDIA NIM`, `Google Gemini`, `Anthropic Claude`, `OpenAI / Compatible`, `OpenRouter`, `AgentRouter`), fetch live model lists directly from your endpoint, or add any self-hosted vLLM, SGLang, LISA, or relay server through **Custom model API**.
+Switch providers at any time in **Settings** (`OpenRouter`, `Google Gemini`, `Ollama`, `OpenAI Official`, `Anthropic Claude`, `NVIDIA NIM`), fetch live model lists directly from your endpoint, or add any self-hosted `vLLM`, `SGLang`, `llama.cpp`, `LM Studio`, `LiteLLM`, or relay server through **Custom model API**.
 
 <table>
 <tr>
-<td width="50%"><img src="assets/images/tarka-settings.png" alt="Tarka Settings tab in light mode showing Developer mode toggle, LLM Provider dropdown, Base API URL, API key field, Fetch Models button, 1M-capable context window input, and step limits"></td>
-<td width="50%"><img src="assets/images/tarka-custom-api.png" alt="Custom model API modal showing Provider ID, Display name, Base URL, OpenAI Chat Completions and Anthropic Messages protocol selector, and model ID controls"></td>
+<td width="50%"><img src="assets/images/tarka-settings.png" alt="Tarka Settings tab in light mode showing Developer mode toggle, NVIDIA NIM provider, Base API URL, API key field, Fetch Models button, 1M context window input, step limits, and effort controls"></td>
+<td width="50%"><img src="assets/images/tarka-custom-api.png" alt="Custom model API modal populated for Local vLLM showing Provider ID, Display name, live endpoint preview URLs, OpenAI Chat Completions and Anthropic Messages protocol selector, model list, and Save/Cancel actions"></td>
 </tr>
 <tr>
 <td align="center"><sub>Settings tab: local or cloud providers, context window up to 1M+, and step limits.</sub></td>
@@ -192,7 +192,7 @@ Tarka executes an explicit Model Context Protocol (MCP) perception-action loop b
 - **Dual input engine:** Sends trusted `Input.dispatchMouseEvent` and `Input.dispatchKeyEvent` sequences via `chrome.debugger` with `Emulation.setFocusEmulationEnabled`, falling back to synthetic DOM dispatch only where needed (such as native `<select>` menus).
 - **Viewport perception & off-screen search:** `DOMCompressor` orders interactive controls by visual viewport position with `WeakRef` handles (`[12]`) valid while attached between snapshots, while `find_element` scores off-screen candidates by text, ARIA label, placeholder, name, title, alt, href, and role.
 - **Vision coordinate reconciliation:** `clickToolFor` adapts tool schema descriptions per model, converts `0-1` fractional and `0-1000` per-mille coordinates (Gemini, Nemotron VL, Qwen3-VL, GLM-4.xV) into viewport pixels, and snaps near-misses onto adjacent controls (`snapPoint`).
-- **Quadratic HTML protection (`parse5`):** Background `fetch_url` strips attributes and script/style tags and flattens tag nesting deeper than `512` levels (`MAX_DEPTH = 512`) in a linear tokenizer pre-pass ([src/background/research/htmlDocument.ts](src/background/research/htmlDocument.ts)).
+- **Quadratic HTML protection (`parse5`):** Before parsing with `parse5`, [src/background/research/htmlDocument.ts](src/background/research/htmlDocument.ts) drops start/end tags nested deeper than `512` levels (`MAX_DEPTH = 512`) in a linear tokenizer pass, and [src/background/research/htmlText.ts](src/background/research/htmlText.ts) omits non-content elements (`script`, `style`, `svg`, `iframe`) while extracting the title and plain text.
 - **Search backends:** Built-in `web_search` supports DuckDuckGo HTML and user-configured SearXNG instances, wrapping all returned snippets and page bodies inside untrusted-content demarcation blocks.
 
 For module boundaries and deeper architecture notes, see [DEVELOPMENT.md](DEVELOPMENT.md).
@@ -203,8 +203,8 @@ For module boundaries and deeper architecture notes, see [DEVELOPMENT.md](DEVELO
 
 ### Requirements
 
-- Google Chrome or Chromium
-- Node.js `22.18` or higher and `npm`
+- Google Chrome `116+` (or another Chromium-based browser with Chrome Side Panel support)
+- Node.js `22.18` or higher and `npm` (required when building from source)
 
 ### Build and load from source
 
@@ -225,9 +225,20 @@ For module boundaries and deeper architecture notes, see [DEVELOPMENT.md](DEVELO
 3. **Load into Google Chrome:**
    - Open `chrome://extensions` and enable **Developer mode**.
    - Click **Load unpacked** and choose the generated `dist/` folder.
-   - Click the Tarka toolbar icon to open the Side Panel, open **Settings**, pick a model provider, and enter a task.
+   - Open a normal `https://` web page, click the Tarka toolbar icon to open the Side Panel, pick a provider and model in **Settings**, and enter a task.
 
-You can also download the prebuilt `tarka-chrome-extension.zip` archive directly from the [GitHub Releases](https://github.com/preetdhanani/Tarka_browser_agent/releases) page, unpack it, and load that folder in `chrome://extensions`.
+### First-run notes
+
+- **Open a normal webpage first:** Tarka cannot automate `chrome://` settings tabs, the Chrome Web Store, or an empty New Tab page.
+- **Yellow debugging banner:** During an active run, Chrome displays `"Tarka AI Browser Agent started debugging this browser"` because Tarka sends real mouse and keyboard events via `chrome.debugger`; clicking **Cancel** stops and detaches the agent.
+- **Model capabilities:** Use a model with reliable tool calling, plus vision support if you want screenshot-based coordinate clicks (such as `nvidia/nemotron-3.5-super-vl-120b-a12b`, Gemini, Claude, GPT-4o, or Qwen-VL).
+- **Using Ollama?** Ollama blocks Chrome extensions with HTTP 403 unless allowed via `OLLAMA_ORIGINS`:
+
+  ```bash
+  OLLAMA_ORIGINS="chrome-extension://*" ollama serve
+  ```
+
+You can also download a prebuilt zip from [GitHub Releases](https://github.com/preetdhanani/Tarka_browser_agent/releases) when published, or build `dist/` from source above in under a minute.
 
 ---
 
