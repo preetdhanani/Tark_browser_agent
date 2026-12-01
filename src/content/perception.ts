@@ -213,6 +213,77 @@ export function childImgAltTexts(el: Element): string[] {
     .filter(Boolean);
 }
 
+const SVG_CLASS_ICON_RE = /\b(?:fa|lucide|icon|bi|ri|ti|mdi|heroicon)-([a-z0-9][a-z0-9_-]*)/gi;
+const SVG_MODIFIER_TOKEN = /^(?:solid|regular|light|thin|duotone|brands|sharp|fw|spin|pulse|xs|sm|md|lg|xl|2xl|small|medium|large|border|inverse|li|ul|sr-only|svg|icon|wrapper|container|btn|button|left|right|only|primary|secondary|muted|\d+x|\d+px|(?:rotate|flip|pull|stack)-.+)$/;
+
+function cleanSvgIconHint(raw: string): string {
+  return String(raw || '')
+    .replace(/["\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase()
+    .slice(0, 24)
+    .trim();
+}
+
+function svgClassIconHint(svg: Element): string {
+  const rawClass = (typeof svg.getAttribute === 'function' ? svg.getAttribute('class') : '')
+    || (typeof svg.className === 'string' ? svg.className : '');
+  if (!rawClass) return '';
+  SVG_CLASS_ICON_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = SVG_CLASS_ICON_RE.exec(rawClass)) !== null) {
+    const token = match[1].toLowerCase();
+    if (!SVG_MODIFIER_TOKEN.test(token)) return cleanSvgIconHint(token);
+  }
+  return '';
+}
+
+function readSvgStyle(svg: Element, win?: Window | null): CSSStyleDeclaration | null {
+  if (!win || typeof win.getComputedStyle !== 'function') return null;
+  try {
+    return win.getComputedStyle(svg);
+  } catch {
+    return null;
+  }
+}
+
+function svgIsVisibleIcon(svg: Element, win?: Window | null): boolean {
+  if (typeof svg.getAttribute === 'function' && svg.getAttribute('hidden') !== null) return false;
+  const style = readSvgStyle(svg, win);
+  if (style && (style.display === 'none' || style.visibility === 'hidden')) return false;
+  if (typeof svg.getBoundingClientRect === 'function') {
+    try {
+      const rect = svg.getBoundingClientRect();
+      if ((rect.width > 0 || rect.height > 0) && (rect.width > 48 || rect.height > 48)) return false;
+    } catch {
+      return true;
+    }
+  }
+  return true;
+}
+
+export function childSvgIconHints(el: Element, win?: Window | null): string[] {
+  if (typeof el.querySelectorAll !== 'function') return [];
+  const hints: string[] = [];
+  for (const svg of Array.from(el.querySelectorAll('svg'))) {
+    if (!svgIsVisibleIcon(svg, win)) continue;
+    const aria = typeof svg.getAttribute === 'function' ? svg.getAttribute('aria-label') : '';
+    const titleEl = !aria && typeof svg.querySelector === 'function' ? svg.querySelector('title') : null;
+    const title = titleEl ? titleEl.textContent : '';
+    const dataIcon = typeof svg.getAttribute === 'function'
+      ? (svg.getAttribute('data-icon') || svg.getAttribute('data-lucide') || '')
+      : '';
+    const raw = aria || title || dataIcon || svgClassIconHint(svg);
+    const cleaned = cleanSvgIconHint(raw || '');
+    if (cleaned && !hints.includes(cleaned)) {
+      hints.push(cleaned);
+      if (hints.length >= 3) break;
+    }
+  }
+  return hints;
+}
+
 function hasLabelsProp(el: Element): el is HTMLInputElement {
   return 'labels' in el;
 }
@@ -432,8 +503,12 @@ export function getElementSummary(
 
   const labelText = text || ariaLabel || placeholder || 'element';
   const assocLabel = !ariaLabel ? associatedLabelText(el).slice(0, 60) : '';
+  const titleAttr = clean(el.getAttribute('title'));
+  const imgAlts = childImgAltTexts(el);
+  const svgIcons = childSvgIconHints(el, win);
+  const svgAsFallback = !ariaLabel && !assocLabel && !text && !placeholder && !titleAttr && imgAlts.length === 0 && svgIcons.length > 0;
   const fallbackLabel = !ariaLabel && !text && !placeholder
-    ? (clean(el.getAttribute('title')) || clean(childImgAltTexts(el).join(' '))).slice(0, 60)
+    ? (titleAttr || clean(imgAlts.join(' ')) || (svgAsFallback ? svgIcons.join(' ') : '')).slice(0, 60)
     : '';
   const siblingLabel = siblingLabelText(el, tagName, type);
   const resolvedLabelAttr = ariaLabel
@@ -445,6 +520,12 @@ export function getElementSummary(
   if (resolvedLabelAttr) extraAttrs += ` label="${resolvedLabelAttr}"`;
   if (siblingLabel && siblingLabel.toLowerCase() !== labelText.toLowerCase() && siblingLabel.toLowerCase() !== resolvedLabelAttr.toLowerCase()) {
     extraAttrs += resolvedLabelAttr ? ` item="${siblingLabel}"` : ` label="${siblingLabel}"`;
+  }
+  if (svgIcons.length > 0 && !svgAsFallback) {
+    const labelWords = new Set(`${labelText} ${resolvedLabelAttr}`.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean));
+    const remaining = svgIcons.filter((hint) => !hint.split(/[^a-z0-9]+/).filter(Boolean).every((w) => labelWords.has(w)));
+    if (remaining.length === 1) extraAttrs += ` icon="${remaining[0]}"`;
+    else if (remaining.length > 1) extraAttrs += ` icons="${remaining.join(', ')}"`;
   }
   if (disabled) extraAttrs += ' disabled';
   if (checked) extraAttrs += ' checked';

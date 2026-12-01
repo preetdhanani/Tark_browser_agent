@@ -1,13 +1,13 @@
 
 
 (function init() {
-  console.log('[Tarka Agent] Content script active.');
+  console.log('[Tark Agent] Content script active.');
 
 
-  if (window.__tarka_listener_registered) {
+  if (window.__tark_listener_registered) {
     return;
   }
-  window.__tarka_listener_registered = true;
+  window.__tark_listener_registered = true;
 
 
   const reportContentError = (source, err) => {
@@ -39,15 +39,15 @@
   });
 
 
-  function isTarkaUiNode(node) {
+  function isTarkUiNode(node) {
     for (let cur = node, depth = 0; cur && depth < 16; depth++) {
       if (cur.nodeType === 1) {
-        if (typeof cur.id === 'string' && cur.id.startsWith('tarka-')) return true;
+        if (typeof cur.id === 'string' && cur.id.startsWith('tark-')) return true;
         const cls = typeof cur.className === 'string'
           ? cur.className
           : (typeof cur.getAttribute === 'function' ? String(cur.getAttribute('class') || '') : '');
-        if (cls.includes('tarka-')) return true;
-        if (typeof cur.getAttribute === 'function' && cur.getAttribute('data-tarka-ui') === '1') return true;
+        if (/(?:^|\s)tark-/.test(cls)) return true;
+        if (typeof cur.getAttribute === 'function' && cur.getAttribute('data-tark-ui') === '1') return true;
       }
       cur = cur.parentNode || cur.host || null;
     }
@@ -55,11 +55,11 @@
   }
 
 
-  function isRecordFromTarkaUi(rec, highlightTargets) {
+  function isRecordFromTarkUi(rec, highlightTargets) {
     if (!rec) return true;
-    if (isTarkaUiNode(rec.target)) return true;
+    if (isTarkUiNode(rec.target)) return true;
     if (rec.type === 'attributes') {
-      if (rec.attributeName === 'data-tarka-highlight') return true;
+      if (rec.attributeName === 'data-tark-highlight') return true;
       if (rec.attributeName === 'style' && highlightTargets.has(rec.target)) return true;
       return false;
     }
@@ -68,10 +68,10 @@
       const removed = rec.removedNodes ? rec.removedNodes.length : 0;
       if (added + removed === 0) return false;
       for (let i = 0; i < added; i++) {
-        if (!isTarkaUiNode(rec.addedNodes[i])) return false;
+        if (!isTarkUiNode(rec.addedNodes[i])) return false;
       }
       for (let i = 0; i < removed; i++) {
-        if (!isTarkaUiNode(rec.removedNodes[i])) return false;
+        if (!isTarkUiNode(rec.removedNodes[i])) return false;
       }
       return true;
     }
@@ -79,8 +79,8 @@
   }
 
 
-  window.__tarka_mutations = 0;
-  window.__tarka_last_mutation = Date.now();
+  window.__tark_mutations = 0;
+  window.__tark_last_mutation = Date.now();
   try {
     if (typeof MutationObserver !== 'undefined' && document.documentElement) {
       const observer = new MutationObserver((records) => {
@@ -89,20 +89,20 @@
           const highlightTargets = new Set();
           for (let i = 0; i < records.length; i++) {
             const r = records[i];
-            if (r && r.type === 'attributes' && r.attributeName === 'data-tarka-highlight' && r.target) {
+            if (r && r.type === 'attributes' && r.attributeName === 'data-tark-highlight' && r.target) {
               highlightTargets.add(r.target);
             }
           }
           for (let i = 0; i < records.length; i++) {
-            if (!isRecordFromTarkaUi(records[i], highlightTargets)) {
+            if (!isRecordFromTarkUi(records[i], highlightTargets)) {
               realMutation = true;
               break;
             }
           }
         }
         if (!realMutation) return;
-        window.__tarka_mutations = (window.__tarka_mutations || 0) + 1;
-        window.__tarka_last_mutation = Date.now();
+        window.__tark_mutations = (window.__tark_mutations || 0) + 1;
+        window.__tark_last_mutation = Date.now();
       });
       observer.observe(document.documentElement, {
         childList: true,
@@ -236,7 +236,7 @@
     const out = [];
     for (let i = 0; i < nodes.length && out.length < 300; i++) {
       const el = nodes[i];
-      if (isTarkaUiNode(el)) continue;
+      if (isTarkUiNode(el)) continue;
       if (typeof el.closest === 'function' && el.closest('[role="tooltip"], [role="status"], [role="alert"], [aria-hidden="true"]')) continue;
       if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
         let style = null;
@@ -583,7 +583,7 @@
 
 
   function controlSummary(el, vw, vh) {
-    if (!el || el.nodeType !== 1 || isTarkaUiNode(el)) return null;
+    if (!el || el.nodeType !== 1 || isTarkUiNode(el)) return null;
     const tag = String(el.tagName || '').toUpperCase();
     if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') return null;
     const type = String((typeof el.getAttribute === 'function' && el.getAttribute('type')) || el.type || 'text').toLowerCase();
@@ -641,7 +641,7 @@
         if (node.nodeType === 1) {
           elCount++;
           if (elCount > MAX_EL_NODES) continue;
-          if (isTarkaUiNode(node)) continue;
+          if (isTarkUiNode(node)) continue;
           if (node.shadowRoot && !seenRoots.has(node.shadowRoot)) {
             seenRoots.add(node.shadowRoot);
             roots.push(node.shadowRoot);
@@ -659,7 +659,7 @@
         let visible = shown.get(parent);
         if (visible === undefined) {
           const tag = parent.tagName;
-          visible = tag !== 'SCRIPT' && tag !== 'STYLE' && tag !== 'NOSCRIPT' && tag !== 'TEMPLATE' && !isTarkaUiNode(parent);
+          visible = tag !== 'SCRIPT' && tag !== 'STYLE' && tag !== 'NOSCRIPT' && tag !== 'TEMPLATE' && !isTarkUiNode(parent);
           if (visible && typeof window.getComputedStyle === 'function') {
             try {
               const style = window.getComputedStyle(parent);
@@ -900,9 +900,9 @@
       let state = null;
       try { state = measurePageState(); } catch (_) { state = null; }
       const active = deepActiveElement();
-      window.__tarka_probe_baseline = {
+      window.__tark_probe_baseline = {
         url: window.location.href,
-        mutCount: window.__tarka_mutations || 0,
+        mutCount: window.__tark_mutations || 0,
         value: active && 'value' in active ? String(active.value) : '',
         checked: active && 'checked' in active ? Boolean(active.checked) : null,
         activeTag: active && active.tagName ? active.tagName.toLowerCase() : '',
@@ -945,7 +945,7 @@
     }
 
     if (action === 'EFFECT_PROBE_END') {
-      const base = window.__tarka_probe_baseline;
+      const base = window.__tark_probe_baseline;
       const active = deepActiveElement();
       let detail = null;
       try { detail = effectDetail(base && base.state, base && base.url); } catch (_) { detail = null; }
@@ -956,7 +956,7 @@
         effect = 'url_changed';
       } else if (valChanged || checkedChanged) {
         effect = 'value_set';
-      } else if ((window.__tarka_mutations || 0) > base.mutCount || (detail && detail.textChanged === true)) {
+      } else if ((window.__tark_mutations || 0) > base.mutCount || (detail && detail.textChanged === true)) {
         effect = 'dom_changed';
       } else {
         const curTag = active && active.tagName ? active.tagName.toLowerCase() : '';
@@ -977,7 +977,7 @@
       const checkQuiet = () => {
         const now = Date.now();
         const elapsed = now - start;
-        const lastMut = window.__tarka_last_mutation || start;
+        const lastMut = window.__tark_last_mutation || start;
         if (now - lastMut >= quietMs || elapsed >= maxWaitMs) {
           return sendResponse({ success: true, quiet: true, elapsedMs: elapsed });
         }
@@ -1134,7 +1134,7 @@
           && !isMaskedField(initialHit)
           && !initialFacts.isSubmitControl
           && initialHit.tagName !== 'IFRAME'
-          && (isTarkaUiNode(initialHit) || isPointerEventsNone(initialHit) || isNonBlockingTooltip(initialHit))
+          && (isTarkUiNode(initialHit) || isPointerEventsNone(initialHit) || isNonBlockingTooltip(initialHit))
         );
         if (canPierce && typeof document.elementsFromPoint === 'function') {
           let stack = [];
@@ -1142,7 +1142,7 @@
           for (let i = 0; i < stack.length; i++) {
             const cand = descendShadowPoint(stack[i], x, y);
             if (!cand) continue;
-            if (isTarkaUiNode(cand) || isPointerEventsNone(cand) || isNonBlockingTooltip(cand)) continue;
+            if (isTarkUiNode(cand) || isPointerEventsNone(cand) || isNonBlockingTooltip(cand)) continue;
             hit = cand;
             break;
           }
@@ -1160,7 +1160,7 @@
           formHasMaskedField: Boolean(initialFacts.formHasMaskedField || resolvedFacts.formHasMaskedField),
           formSubmitLabel: resolvedFacts.formSubmitLabel || initialFacts.formSubmitLabel
         } : resolvedFacts;
-        const what = hit && initialHit && hit !== initialHit && !isTarkaUiNode(initialHit)
+        const what = hit && initialHit && hit !== initialHit && !isTarkUiNode(initialHit)
           ? `${describeElement(initialHit)} / ${describeElement(hit)}`
           : describeElement(hit);
         const targetId = payload ? payload.element_id : undefined;

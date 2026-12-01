@@ -17,6 +17,7 @@ import {
   COMPACT_AT,
   COMPACT_KEEP,
   FILES_MAX_CHARS,
+  fitHistoryToBudget,
   formatRunState,
   jsonProblem,
   loggableArguments,
@@ -24,6 +25,8 @@ import {
   recordsCsv,
   RUN_STATE_PREFIX,
   saveRecords,
+  TRIMMED_PICTURE_TEXT,
+  TRIMMED_STEPS_NOTE,
   withRunState,
   type Message
 } from '../../src/background/mcp/client.ts';
@@ -215,4 +218,63 @@ test('the compaction keeps every message and the tool-call pairing', () => {
     assert.equal(m.tool_call_id, before[i].tool_call_id);
   });
   assert.equal(before.filter((m) => String(m.content).startsWith(COMPACTED_PREFIX)).length, 0, 'the stored history is untouched');
+});
+
+test('compactToolResults handles at === keep without NaN and preserves the latest keep rounds', () => {
+  const { history, compacted } = compactToolResults(rounds(5), 2, 2);
+  const tools = history.filter((m) => m.role === 'tool');
+  assert.equal(shortened(history), 3, 'rounds 1-3 shortened, rounds 4-5 kept intact');
+  assert.ok(!String(tools[4].content).startsWith(COMPACTED_PREFIX), 'latest round stays intact');
+  assert.equal(compacted.size, 3);
+});
+
+test('fitHistoryToBudget leaves small chats untouched and progressively trims old pictures and rounds to fit the window', () => {
+  const small = rounds(4);
+  const under = fitHistoryToBudget(small, [], 200_000);
+  assert.equal(under.droppedRounds, 0);
+  assert.equal(under.keptPictures, 2);
+
+  // Build 10 rounds with screenshots and large tool outputs
+  const big: Message[] = [{ role: 'system', content: 'sys' }, { role: 'user', content: 'TASK: x' }];
+  for (let i = 1; i <= 10; i++) {
+    big.push({ role: 'assistant', content: `reasoning ${i} ${'step '.repeat(60)}`, tool_calls: [{ id: `c${i}`, function: { name: 'click', arguments: JSON.stringify({ element_id: i, note: 'x'.repeat(200) }) } }] });
+    big.push({ role: 'tool', tool_call_id: `c${i}`, content: `Result ${i}: ${'detail '.repeat(1100)}` });
+    big.push({
+      role: 'user',
+      content: [
+        { type: 'text', text: `Shot ${i}` },
+        { type: 'image_url', image_url: { url: `data:image/jpeg;base64,IMG${i}` } }
+      ]
+    });
+  }
+  big.push({ role: 'user', content: 'STEP LIMIT note' });
+
+  // Medium budget forces Stage 3 round trimming while keeping 1 picture, valid tool-call pairing, and trailing user note
+  const mid = fitHistoryToBudget(big, [], 8_000);
+  assert.ok(mid.droppedRounds >= 1, `expected progressive round trimming, got ${mid.droppedRounds}`);
+  assert.equal(mid.keptPictures, 1, 'Stage 3 trims old rounds while still keeping the latest picture');
+  assert.ok(JSON.stringify(mid.history).includes(TRIMMED_STEPS_NOTE));
+  assert.ok(JSON.stringify(mid.history).includes(TRIMMED_PICTURE_TEXT));
+  assert.equal(mid.history[0].role, 'system');
+  assert.equal(mid.history[1].role, 'user');
+  assert.equal(mid.history.at(-1)?.content, 'STEP LIMIT note', 'trailing messages preserved');
+  // Every remaining tool message must follow an assistant with matching tool_call_id
+  const ids = new Set(mid.history.flatMap((m) => (m.tool_calls || []).map((c) => c.id)));
+  for (const m of mid.history) {
+    if (m.role === 'tool') assert.ok(ids.has(m.tool_call_id || ''), 'no orphan tool message');
+  }
+
+  // Tiny window hits Stage 4 (0 pictures + progressive trimming; shrinks to 1 round if needed)
+  const tiny = fitHistoryToBudget(big, [], 4_000);
+  assert.equal(tiny.keptPictures, 0);
+  assert.ok(tiny.droppedRounds >= 1 && tiny.history.filter((m) => m.role === 'assistant').length < 10);
+
+  const hugeRounds: Message[] = [{ role: 'system', content: 'sys' }, { role: 'user', content: 'TASK: x' }];
+  for (let i = 1; i <= 3; i++) {
+    hugeRounds.push({ role: 'assistant', content: 'r'.repeat(8500), tool_calls: [{ id: `h${i}`, function: { name: 'click', arguments: '{}' } }] });
+    hugeRounds.push({ role: 'tool', tool_call_id: `h${i}`, content: 'ok' });
+  }
+  const tinyMin = fitHistoryToBudget(hugeRounds, [], 4_000);
+  assert.equal(tinyMin.droppedRounds, 2);
+  assert.equal(tinyMin.history.filter((m) => m.role === 'assistant').length, 1);
 });

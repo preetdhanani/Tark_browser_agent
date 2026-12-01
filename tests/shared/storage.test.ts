@@ -148,3 +148,24 @@ test('Storage - saveSettings does not leak per-provider llmTimeoutMs to non-nvid
   const restoredSettings = await Storage.getSettings();
   assert.equal(restoredSettings.llmTimeoutMs, 65000, 'global timeout is preserved when switching back');
 });
+
+test('Storage - systemInstructions defaults to Tark and migrates legacy Tarka default only', async () => {
+  assert.ok(DEFAULT_SETTINGS.systemInstructions.startsWith('You are Tark,'));
+
+  mockStorageData['agent_settings'] = {
+    provider: 'ollama',
+    systemInstructions: 'You are Tarka, an autonomous web browsing AI agent. Your goal is to help the user complete tasks on the web efficiently and accurately.'
+  };
+  assert.equal((await Storage.getSettings()).systemInstructions, DEFAULT_SETTINGS.systemInstructions);
+
+  mockStorageData['agent_settings'] = { provider: 'ollama' };
+  assert.equal((await Storage.getSettings()).systemInstructions, DEFAULT_SETTINGS.systemInstructions);
+
+  mockStorageData['agent_settings'] = { provider: 'ollama', systemInstructions: '' };
+  assert.equal((await Storage.getSettings()).systemInstructions, '');
+
+  mockStorageData['agent_settings'] = { provider: 'ollama', systemInstructions: 'Custom prompt for Tarka test' };
+  assert.equal((await Storage.getSettings()).systemInstructions, 'Custom prompt for Tarka test');
+
+  delete mockStorageData['agent_settings'];
+});

@@ -191,3 +191,63 @@ test('the measurement waits until the box stops moving (a wheel scroll can anima
   );
   assert.equal(settled.top, 640);
 });
+
+test('scroll supports pages multiplier and top/bottom jumps without false wheel-fallback text', async () => {
+  const page = setup({ top: 0, max: 5000 });
+  const multi: any = await new InputDispatcher(new CDPManager()).dispatchAction(101, { action: 'scroll', direction: 'down', pages: 3 });
+  assert.equal(multi.success, true);
+  assert.equal(multi.result.moved, 1920);
+  assert.deepEqual(page.wheels.filter((w) => w.type === 'mouseWheel').map((w) => w.deltaY), [1920]);
+
+  // Add scroll_jump handling to the fake DOM listener for this test
+  const fc = fakeChrome({
+    debugger: { commands: { 'Emulation.setFocusEmulationEnabled': {}, 'Page.enable': {}, 'Input.dispatchMouseEvent': {} } },
+    tabs: { list: [{ id: 102, url: 'https://lab.example.com/list' }] },
+    scripting: { executeScript: [{ result: 800 }] },
+    dom: {
+      102: {
+        EFFECT_PROBE_BEGIN: () => ({ success: true, baseline: { url: 'https://lab.example.com/list', focus: null } }),
+        EFFECT_PROBE_END: () => ({ success: true, effect: 'dom_changed' }),
+        EXECUTE_ACTION: (message: any) => {
+          const p = message.payload;
+          if (p.action === 'scroll_target') return { success: true, result: { point: { x: 400, y: 300 }, label: 'the page', step: 640, top: 640, max: 5000, height: 800, atTop: false, atBottom: false } };
+          if (p.action === 'scroll_jump') {
+            const top = p.to === 'top' ? 0 : 5000;
+            return { success: true, result: { top, max: 5000, height: 800, atTop: top === 0, atBottom: top === 5000 } };
+          }
+          return { success: false, error: `unexpected ${p.action}` };
+        }
+      }
+    }
+  });
+  (globalThis as any).chrome = fc.chrome;
+  const toBottom: any = await new InputDispatcher(new CDPManager()).dispatchAction(102, { action: 'scroll', direction: 'bottom' });
+  assert.equal(toBottom.success, true);
+  assert.equal(toBottom.result.moved, 4360);
+  assert.equal(toBottom.result.fallback, false);
+  const msg = scrollResultText('bottom', toBottom.result);
+  assert.equal(msg, 'Scrolled the page down 4360px, now at 5000 of 5000px, the bottom.');
+  assert.doesNotMatch(msg, /mouse wheel did not move it/);
+});
+
+test('settledPosition bottomQuietMs waits for infinite-scroll max growth and scrollResultText reports loaded content', async () => {
+  let clock = 0;
+  const readings = [
+    { top: 2000, max: 2000, height: 800, atTop: false, atBottom: true },
+    { top: 2000, max: 2000, height: 800, atTop: false, atBottom: true },
+    { top: 2000, max: 2000, height: 800, atTop: false, atBottom: true },
+    { top: 2000, max: 2000, height: 800, atTop: false, atBottom: true },
+    { top: 2000, max: 2000, height: 800, atTop: false, atBottom: true },
+    { top: 2000, max: 3200, height: 800, atTop: false, atBottom: false },
+  ];
+  let idx = 0;
+  const settled = await settledPosition(
+    () => readings[Math.min(idx++, readings.length - 1)],
+    { quietMs: 80, bottomQuietMs: 400, maxMs: 1200, everyMs: 40, sleep: async (ms) => { clock += ms; }, now: () => clock }
+  );
+  assert.equal(settled.max, 3200);
+  assert.equal(settled.atBottom, false);
+
+  const text = scrollResultText('down', { moved: 640, label: 'the page', top: 2000, max: 3200, atTop: false, atBottom: false, grew: true });
+  assert.equal(text, 'Scrolled the page down 640px, now at 2000 of 3200px, and more content loaded below.');
+});

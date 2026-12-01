@@ -45,12 +45,16 @@ export function mapToolToAction(name: string, args: Record<string, any> | null):
       return Array.isArray(a.modifiers) && a.modifiers.length
         ? { action: 'press_key', key: a.key, modifiers: a.modifiers }
         : { action: 'press_key', key: a.key };
-    case 'scroll':
+    case 'scroll': {
+      const pagesPart = (a.direction === 'up' || a.direction === 'down') && Number.isInteger(a.pages) && a.pages > 1
+        ? { pages: Math.min(5, a.pages) }
+        : {};
       return a.element_id !== undefined && a.element_id !== null
-        ? { action: 'scroll', direction: a.direction, element_id: a.element_id }
+        ? { action: 'scroll', direction: a.direction, element_id: a.element_id, ...pagesPart }
         : a.x !== undefined && a.y !== undefined
-          ? { action: 'scroll', direction: a.direction, x: a.x, y: a.y }
-          : { action: 'scroll', direction: a.direction };
+          ? { action: 'scroll', direction: a.direction, x: a.x, y: a.y, ...pagesPart }
+          : { action: 'scroll', direction: a.direction, ...pagesPart };
+    }
     case 'navigate':
       return { action: 'navigate', url: a.url };
     case 'open_tab':
@@ -104,9 +108,12 @@ export function agentResponseEntry(
   step: number,
   thought: string,
   action: Record<string, unknown> | null,
-  rawResponse: string
+  rawResponse: string,
+  reasoning = ''
 ): HistoryEntry {
-  return { type: 'agent_response', step, thought, action, rawResponse };
+  return reasoning
+    ? { type: 'agent_response', step, thought, action, rawResponse, reasoning }
+    : { type: 'agent_response', step, thought, action, rawResponse };
 }
 
 export function executionResultEntry(step: number, success: boolean, message: string, table?: any, label?: string): HistoryEntry {

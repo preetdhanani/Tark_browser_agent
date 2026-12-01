@@ -95,7 +95,7 @@ export async function openGroupTab(opts: {
   const groupId = await opts.ensureGroup(created.id, created.windowId).catch(() => null);
   if (groupId === null) {
     await removeTabById(created.id);
-    return { ok: false, error: 'Could not add the new tab to the Tarka tab group.' };
+    return { ok: false, error: 'Could not add the new tab to the Tark tab group.' };
   }
 
   return {
@@ -166,13 +166,13 @@ export async function closeGroupTab(
   if (!(await opts.isTabInScope(tabId).catch(() => false))) {
     return {
       ok: false,
-      error: `Refused: tab [${tabId}] is outside this run's Tarka tab group and cannot be closed.`
+      error: `Refused: tab [${tabId}] is outside this run's Tark tab group and cannot be closed.`
     };
   }
 
   const currentTabs = await listGroupTabs(opts);
   if (!currentTabs.some((tab) => tab.id === tabId)) {
-    return { ok: false, error: `Tab [${tabId}] is not open in this run's Tarka tab group.` };
+    return { ok: false, error: `Tab [${tabId}] is not open in this run's Tark tab group.` };
   }
   if (currentTabs.length <= 1) {
     return { ok: false, error: `Refused: tab [${tabId}] is the only remaining tab in this run and cannot be closed.` };

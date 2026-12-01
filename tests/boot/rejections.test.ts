@@ -64,7 +64,7 @@ function unhandledAfter(how: 'pause' | 'cut'): { reasons: string[]; callError: s
     while (!server.requests.length) await new Promise((resolve) => setTimeout(resolve, 5));
     await new Promise((resolve) => setTimeout(resolve, 150));
     if (${JSON.stringify(how)} === 'pause') {
-      task.abort({ name: 'AbortError', tarka: 'user' });
+      task.abort({ name: 'AbortError', tark: 'user' });
       Promise.reject(new Error('[GoogleGenerativeAI Error]: Request aborted when reading from the stream'));
     } else {
       cleanup.splice(0).forEach((fn) => fn()); // closes the socket: the connection drops halfway

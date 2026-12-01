@@ -11,6 +11,7 @@ export interface RunSnapshot {
   pauseReason: 'user' | null;
   stateVersion: number;
   lastCall?: { promptTokens: number; outputTokens: number; estimated: boolean } | null;
+  peakCallTokens?: number;
   runStats?: RunStats | null;
   chatId?: string;
   chatTitle?: string;
@@ -25,7 +26,7 @@ export const RUN_SNAPSHOT_MAX_CHARS = 800_000;
 
 export const RUN_SNAPSHOT_DEBOUNCE_MS = 250;
 
-export const INTERRUPTED_TEXT = 'Chrome restarted Tarka\'s background worker, so the run could not go on. The steps so far are kept; start the task again to continue.';
+export const INTERRUPTED_TEXT = 'Chrome restarted Tark\'s background worker, so the run could not go on. The steps so far are kept; start the task again to continue.';
 
 export const CLOSED_TEXT = 'The run was cut off when the browser or panel closed. The steps so far are kept; resume the task to continue.';
 

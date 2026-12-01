@@ -74,7 +74,7 @@ globalThis.chrome.runtime.sendMessage = (msg, cb) => {
       pendingConfirm: null,
       stateVersion: 1,
       bootId: 'boot-1',
-      tarkaGroupId: null,
+      tarkGroupId: null,
       effort: null,
       effortProfile: null,
       runStats: null,

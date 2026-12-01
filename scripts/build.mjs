@@ -318,7 +318,7 @@ async function main() {
   const verifyOnly = process.argv.includes('--verify-only');
 
   if (!verifyOnly) {
-    console.log(`Tarka build, vite ${viteVersion}`);
+    console.log(`Tark build, vite ${viteVersion}`);
     for (const pass of passes()) {
       await build({ ...pass.config, customLogger: recordingLogger(pass.warnings) });
       const { allowed, unexpected } = pass.warnings;

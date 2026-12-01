@@ -95,12 +95,12 @@ function setup(elementsById: Map<number, any>, opts: { elementFromPoint?: (x: nu
       getElement: (id: number) => elementsById.get(id) ?? null,
     },
   };
-  const chrome = { runtime: { onMessage: { addListener: (fn: any) => { (globalThis as any).__tarkaSecListener = fn; } } } };
+  const chrome = { runtime: { onMessage: { addListener: (fn: any) => { (globalThis as any).__tarkSecListener = fn; } } } };
   new Function('window', 'document', 'chrome', CONTENT_SRC)(window, document, chrome);
   return {
     dispatch: (action: string, payload?: any) => new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error(`the content script never answered "${action}" (is the action implemented?)`)), 2000);
-      (globalThis as any).__tarkaSecListener({ action, payload }, {}, (res: any) => {
+      (globalThis as any).__tarkSecListener({ action, payload }, {}, (res: any) => {
         clearTimeout(timer);
         resolve(res);
       });

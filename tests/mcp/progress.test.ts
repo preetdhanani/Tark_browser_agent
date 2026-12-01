@@ -167,3 +167,92 @@ test('reset clears the record for a new task', () => {
   t.reset();
   assert.equal(t.record('click', { element_id: 3 }, deadClick).hint, null);
 });
+
+test('wait observation counts productive waits as progress, unknown stays pending, and URL change clears tab repeat counts', () => {
+  const t = new ProgressTracker();
+  for (let i = 0; i < 4; i++) {
+    const note = t.record('wait', { amount: 2 }, `Waited 2s\n${CHANGED}`, { url: 'https://p.test/a', tabId: 1 });
+    assert.equal(note.hint, null, 'productive waits must not trigger repeat hint');
+  }
+  assert.equal(t.stepsSinceProgress, 0);
+
+  t.record('wait', { amount: 2 }, 'Waited 2s\nObservation: unknown (the page did not answer the effect probe)', { url: 'https://p.test/a', tabId: 1 });
+  assert.equal(t.stepsSinceProgress, 1, 'unknown probe must not reset stepsSinceProgress');
+
+  const quietWait = `Waited 2s\n${QUIET}`;
+  assert.equal(t.record('wait', { amount: 2 }, quietWait, { url: 'https://p.test/a', tabId: 1 }).hint, null);
+  assert.match(t.record('wait', { amount: 2 }, quietWait, { url: 'https://p.test/a', tabId: 1 }).hint || '', /Read the page or take a screenshot/);
+
+  t.record('click', { element_id: 6 }, deadClick, { url: 'https://p.test/a', tabId: 1 });
+  const crossPage = t.record('click', { element_id: 6 }, deadClick, { url: 'https://p.test/b', tabId: 1 });
+  assert.equal(crossPage.hint, null, 'navigating to a new URL clears repeat counts from the previous URL');
+});
+
+test('scroll thrashing over revisited positions triggers Hint (repeated scroll) and stall, while forward scrolls on small panels and acting reset cleanly', () => {
+  const t = new ProgressTracker();
+  const ctx = { url: 'https://list.test/', tabId: 1 };
+  // Small panel (step 160px) scrolling steadily forward must NOT trigger revisit warnings
+  for (const top of [160, 320, 480, 640]) {
+    const note = t.record('scroll', { direction: 'down' }, `Scrolled the panel down 160px, now at ${top} of 3000px.`, ctx);
+    assert.equal(note.hint, null);
+  }
+  assert.equal(t.stepsSinceProgress, 0);
+
+  // Scrolling back over already-visited positions counts as no progress and emits repeated-scroll hint (not "did not move")
+  const rev1 = t.record('scroll', { direction: 'up' }, 'Scrolled the panel up 160px, now at 480 of 3000px.', ctx);
+  assert.equal(t.stepsSinceProgress, 1);
+  assert.equal(rev1.hint, null);
+  const rev2 = t.record('scroll', { direction: 'up' }, 'Scrolled the panel up 160px, now at 320 of 3000px.', ctx);
+  assert.equal(t.stepsSinceProgress, 2);
+  assert.match(rev2.hint || '', /Hint \(repeated scroll\)/);
+  assert.doesNotMatch(rev2.hint || '', /did not move/);
+
+  // A dead click does NOT reset visited scroll history
+  t.record('click', { element_id: 9 }, deadClick, ctx);
+  const rev3 = t.record('scroll', { direction: 'up' }, 'Scrolled the panel up 160px, now at 160 of 3000px.', ctx);
+  assert.match(rev3.hint || '', /Hint \(repeated scroll\)/);
+
+  // Infinite scroll growth resets streak and counts as progress
+  const grew = t.record('scroll', { direction: 'down' }, 'Scrolled the panel down 160px, now at 320 of 4200px, and more content loaded below.', ctx);
+  assert.equal(grew.hint, null);
+  assert.equal(t.stepsSinceProgress, 0);
+
+  // Productive click or save_data clears visited scroll history
+  t.record('click', { element_id: 2 }, `Clicked element [2]\n${CHANGED}`, ctx);
+  const afterClick = t.record('scroll', { direction: 'down' }, 'Scrolled the panel down 160px, now at 160 of 4200px.', ctx);
+  assert.equal(afterClick.hint, null);
+  assert.equal(t.stepsSinceProgress, 0);
+
+  // Pre-sleep wait page refresh counts as progress even if Observation line says nothing in view changed during sleep
+  const waitRefresh = t.record('wait', { amount: 2 }, `Waited 2s\n${QUIET}\nThe page updated since your last view: a fresh screenshot is attached.`, ctx);
+  assert.equal(waitRefresh.hint, null);
+  assert.equal(t.stepsSinceProgress, 0);
+});
+
+test('repeated toggle clicks and tab switches do not clear visited scroll history, while major view replacement does', () => {
+  const t = new ProgressTracker();
+  const ctx = { url: 'https://list.test/', tabId: 1 };
+
+  t.record('scroll', { direction: 'down' }, 'Scrolled the panel down 200px, now at 200 of 3000px.', ctx);
+  t.record('scroll', { direction: 'down' }, 'Scrolled the panel down 200px, now at 400 of 3000px.', ctx);
+
+  // First toggle click is new, so it clears once; re-scroll and toggle again (e.g. close/reopen same filter)
+  t.record('click', { element_id: 42 }, 'Clicked element [42]\nObservation: focus moved to "button"; text in view changed (+"Filter"); scroll unchanged; url unchanged', ctx);
+  t.record('scroll', { direction: 'down' }, 'Scrolled the panel down 200px, now at 200 of 3000px.', ctx);
+  t.record('scroll', { direction: 'down' }, 'Scrolled the panel down 200px, now at 400 of 3000px.', ctx);
+
+  // Second click on the same toggle button without major view change must NOT clear visitedScrolls
+  t.record('click', { element_id: 42 }, 'Clicked element [42]\nObservation: focus moved to "button"; text in view changed (-"Filter"); scroll unchanged; url unchanged', ctx);
+  // switch_tab must NOT clear visitedScrolls either
+  t.record('switch_tab', { tab_id: 2 }, 'Switched active tab to [2]', ctx);
+
+  const rev1 = t.record('scroll', { direction: 'up' }, 'Scrolled the panel up 200px, now at 200 of 3000px.', ctx);
+  assert.equal(rev1.hint, null);
+  const rev2 = t.record('scroll', { direction: 'up' }, 'Scrolled the panel up 200px, now at 0 of 3000px.', ctx);
+  assert.match(rev2.hint || '', /Hint \(repeated scroll\)/);
+
+  // Repeated Next-page button click that replaces the list ("The view changed a lot:") clears visitedScrolls cleanly
+  t.record('click', { element_id: 42 }, 'Clicked element [42]\nObservation: text in view changed\nThe view changed a lot: a fresh screenshot of it is attached.', ctx);
+  const nextPageScroll = t.record('scroll', { direction: 'down' }, 'Scrolled the panel down 200px, now at 200 of 3000px.', ctx);
+  assert.equal(nextPageScroll.hint, null);
+});

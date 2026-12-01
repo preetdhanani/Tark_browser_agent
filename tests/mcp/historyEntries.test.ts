@@ -33,6 +33,8 @@ test('mapToolToAction: the acting tools keep the arguments the panel shows', () 
   assert.deepEqual(mapToolToAction('click', { element_id: 7 }), { action: 'click', element_id: 7 });
   assert.deepEqual(mapToolToAction('type', { element_id: 3, text: 'hello' }), { action: 'type', element_id: 3, text: 'hello' });
   assert.deepEqual(mapToolToAction('scroll', { direction: 'down' }), { action: 'scroll', direction: 'down' });
+  assert.deepEqual(mapToolToAction('scroll', { direction: 'down', pages: 3 }), { action: 'scroll', direction: 'down', pages: 3 });
+  assert.deepEqual(mapToolToAction('scroll', { direction: 'top' }), { action: 'scroll', direction: 'top' });
   assert.deepEqual(mapToolToAction('scroll', { direction: 'down', element_id: 4 }), { action: 'scroll', direction: 'down', element_id: 4 });
   assert.deepEqual(mapToolToAction('scroll', { direction: 'up', x: 10, y: 20 }), { action: 'scroll', direction: 'up', x: 10, y: 20 });
   assert.deepEqual(mapToolToAction('navigate', { url: 'https://example.com' }), { action: 'navigate', url: 'https://example.com' });

@@ -321,7 +321,7 @@ test('the built extension and the shipped zip hold no harness file', async () =>
   assert.deepEqual(collectHarnessLeak(built), [], 'dist/ holds a harness file, which would ship to every user');
 
   // And the zip itself: the entry names live in its central directory.
-  const zipPath = join(ROOT, 'tarka-chrome-extension.zip');
+  const zipPath = join(ROOT, 'tark-chrome-extension.zip');
   if (!existsSync(zipPath)) return;
   const zip = readFileSync(zipPath);
   // The entry names live in the central directory, reached through the end-of-central-directory

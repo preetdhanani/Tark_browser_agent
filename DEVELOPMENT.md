@@ -1,6 +1,6 @@
 # 🛠️ Development & Chrome Publishing Guide
 
-> Developer guidelines for building, testing, and submitting **Tarka AI Browser Agent** to the Chrome Web Store.
+> Developer guidelines for building, testing, and submitting **Tark AI Browser Agent** to the Chrome Web Store.
 
 ---
 
@@ -15,7 +15,7 @@ Chrome runs the built files in `dist/`, not the sources, so build again after ev
 When modifying background scripts, content scripts, or sidepanel UI:
 1. Run `npm run build`.
 2. Go to `chrome://extensions`.
-3. Locate **Tarka AI Browser Agent** (the `name` field in `public/manifest.json`).
+3. Locate **Tark AI Browser Agent** (the `name` field in `public/manifest.json`).
 4. Click the **Reload (🔄)** icon on the extension card.
 5. If testing content script DOM changes, refresh the target web page tab as well.
 
@@ -34,12 +34,12 @@ With nothing committed, `-dirty` is the same for every build, so the time is wha
 | `npm run typecheck` | Runs `tsc --noEmit` three times (TypeScript 7): over `src/` with `tsconfig.json`, over the content scripts with `src/content/tsconfig.json`, and over the tests, their helpers and `src/` again with `tests/tsconfig.json`. |
 | `npm test` | Runs the unit tests (`tests/**/*.test.js` and `tests/**/*.test.ts`) with `node --test`, no browser and no build step needed: Node runs the `.ts` files by stripping their types. |
 | `npm run evalscan` | Fails when `dist/` calls `eval`, `new Function` or `Function()` (hits are allowed only through the 4 library entries of `ALLOWLIST` in `scripts/evalscan.mjs`, see "Worker Bundle and CSP" in section 3), so run `npm run build` first. |
-| `npm run zip` | Zips the contents of `dist/` into `tarka-chrome-extension.zip` in the repository root, without sourcemaps, so run `npm run build` first. |
+| `npm run zip` | Zips the contents of `dist/` into `tark-chrome-extension.zip` in the repository root, without sourcemaps, so run `npm run build` first. |
 
 ### CI
 `.github/workflows/ci.yml` runs on every push to `main` or `dev` and on every pull request into them, on Node 22.x.
 It runs `npm ci`, `npm run check`, `npm run typecheck`, `npm test`, `npm run check:tests`, `npm run build`, `npm run evalscan` and `npm run zip`.
-On a push, the Node 22.x run uploads the zip as the `tarka-chrome-extension` artifact.
+On a push, the Node 22.x run uploads the zip as the `tark-chrome-extension` artifact.
 Flaky tests are fixed, never retried.
 
 ---
@@ -49,7 +49,7 @@ Flaky tests are fixed, never retried.
 ### Service Worker Logs
 To inspect background service worker output:
 1. Navigate to `chrome://extensions`.
-2. Find the Tarka AI Browser Agent extension.
+2. Find the Tark AI Browser Agent extension.
 3. Click **service worker** link under "Inspect views".
 4. Developer Tools console will open for the background worker.
 
@@ -110,9 +110,9 @@ Ollama always streams, and its own abort is broken, so its fetch is wrapped to c
 AgentRouter is `agentRouter.ts`: `/v1/messages` (the Anthropic format) first, and `/v1/chat/completions` when the first fails in a way another endpoint might not, or answers 200 with no text.
 A 401, an `unauthorized_client_error` body, an abort and a network error do not fall back, and the first error is logged.
 Every AgentRouter request carries the CLI wire image (`agentRouterHeaders` in `models.ts`), because the gateway only lets requests through that look like the Claude CLI.
-The requests identify themselves as Tarka: no other client's User-Agent is spoofed, and there is no declarativeNetRequest rule behind it any more.
+The requests identify themselves as Tark: no other client's User-Agent is spoofed, and there is no declarativeNetRequest rule behind it any more.
 `deadline.ts` gives every call a deadline (`llmTimeoutMs`) and joins it with the task's abort signal, so a timeout, Pause and Stop really cancel the request.
-Pause and Stop abort with a reason tagged `{ tarka: 'user' }`, and that tag, never the text of an error, tells them from a timeout.
+Pause and Stop abort with a reason tagged `{ tark: 'user' }`, and that tag, never the text of an error, tells them from a timeout.
 NVIDIA NIM defaults to a 300s timeout (`DEFAULT_NVIDIA_LLM_TIMEOUT_MS`) to handle cold-start and queue latency on hosted 70B+ models, while other providers default to 120s.
 `errors.ts` keeps the user-facing error texts, `models.ts` keeps the model lists and their cache, and API keys are taken out of every error text.
 Every provider call keeps the raw text of a failed reply for its error text and tells "nobody answered" from "the client could not read the answer".
@@ -247,9 +247,9 @@ Before packaging for the Chrome Web Store:
    ```bash
    npm run build && npm run zip
    ```
-   This writes `tarka-chrome-extension.zip` in the repository root.
+   This writes `tark-chrome-extension.zip` in the repository root.
    It holds the contents of `dist/`, with `manifest.json` at the root of the zip, and no sourcemaps.
-6. Upload `tarka-chrome-extension.zip` to [Chrome Developer Dashboard](https://chrome.google.com/webstore/devconsole).
+6. Upload `tark-chrome-extension.zip` to [Chrome Developer Dashboard](https://chrome.google.com/webstore/devconsole).
 
 ---
 
@@ -263,7 +263,7 @@ What is true today:
 - `public/manifest.json` requests the `debugger` permission for real CDP input events.
   During a task, Chrome shows a yellow "is debugging this browser" bar, which is expected.
 - The shared core, the provider calls, the input dispatcher and the runner in `src/` are TypeScript.
-- The agent is the MCP tool loop: `AgentRunner` (one per tab) drives `TarkaMCPClient`, which calls the model over native fetch (`src/background/llm/factory.ts` and its provider modules) and executes the chosen tools through `TarkaMCPServer` and the browser layer.
+- The agent is the MCP tool loop: `AgentRunner` (one per tab) drives `TarkMCPClient`, which calls the model over native fetch (`src/background/llm/factory.ts` and its provider modules) and executes the chosen tools through `TarkMCPServer` and the browser layer.
 - There is no graph engine, no legacy engine, and no answer-audit gate any more; a run ends with the `finish` tool and its `done` / `partial` / `blocked` outcome.
 - The content scripts and the side panel are plain JavaScript ES modules.
 - CI zips the built `dist/`, not the raw source folders.

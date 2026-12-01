@@ -187,22 +187,45 @@ export function scrollInstantly(box: ScrollBox, win: Window, delta: number): voi
   }
 }
 
+export function scrollToEdge(box: ScrollBox, doc: Document, win: Window, to: 'top' | 'bottom'): void {
+  const targetTop = to === 'top' ? 0 : positionOf(box, doc, win).max;
+  if (box) {
+    if (typeof box.scrollTo === 'function') {
+      try {
+        box.scrollTo({ top: targetTop, behavior: 'instant' });
+        return;
+      } catch {
+        box.scrollTop = targetTop;
+        return;
+      }
+    }
+    box.scrollTop = targetTop;
+    return;
+  }
+  try {
+    win.scrollTo({ top: targetTop, behavior: 'instant' });
+  } catch {
+    win.scrollTo(win.scrollX || 0, targetTop);
+  }
+}
+
 export async function settledPosition(
   read: () => ScrollPosition,
-  { quietMs = 200, maxMs = 1500, everyMs = 40, sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms)), now = () => Date.now() }: {
-    quietMs?: number; maxMs?: number; everyMs?: number; sleep?: (ms: number) => Promise<void>; now?: () => number;
+  { quietMs = 200, bottomQuietMs, maxMs = 1500, everyMs = 40, sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms)), now = () => Date.now() }: {
+    quietMs?: number; bottomQuietMs?: number; maxMs?: number; everyMs?: number; sleep?: (ms: number) => Promise<void>; now?: () => number;
   } = {}
 ): Promise<ScrollPosition> {
   const start = now();
   let last = read();
   let stableSince = now();
+  const neededQuiet = (p: ScrollPosition) => (p.atBottom && typeof bottomQuietMs === 'number' && bottomQuietMs > quietMs ? bottomQuietMs : quietMs);
   while (now() - start < maxMs) {
     await sleep(everyMs);
     const current = read();
     if (current.top !== last.top || current.max !== last.max) {
       last = current;
       stableSince = now();
-    } else if (now() - stableSince >= quietMs) {
+    } else if (now() - stableSince >= neededQuiet(last)) {
       break;
     }
   }

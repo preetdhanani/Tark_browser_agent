@@ -146,7 +146,20 @@ test('the token counts of a task are kept in runStats and in the snapshot', asyn
   assert.equal(runner.runStats.modelCalls, 2);
   const snapshot = (runner as any).runSnapshot();
   assert.deepEqual(snapshot.lastCall, { promptTokens: 1500, outputTokens: 30, estimated: true });
+  assert.equal(snapshot.peakCallTokens, 1500);
   assert.equal(snapshot.runStats.tokensIn, 2500);
+
+  // Peak remains accessible after run ends and resets on clearHistory
+  runner.noteUsage({ promptTokens: 1200, outputTokens: 10, estimated: false });
+  assert.equal(runner.getState().context.lastRunPeak, 1500);
+  runner.endRun('idle', finishEntry('done'));
+  assert.equal(runner.getState().context.live, false);
+  assert.equal(runner.getState().context.lastRunPeak, 1500);
+  assert.equal(runner.getState().context.runTokensIn, 3700);
+
+  // Pre-upgrade snapshots without peakCallTokens fall back to lastCall.promptTokens
+  await runner.clearHistory();
+  assert.equal(runner.getState().context.lastRunPeak, 0);
 });
 
 test('a chain over a quarter of the window is compacted before the task, and marked automatic', async (t) => {

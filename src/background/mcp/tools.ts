@@ -12,7 +12,7 @@ export interface ToolDef {
 
 export const REASON_TEXT = 'One or two sentences: what the last result told you, and why this step comes next.';
 
-export const TARKA_TOOLS: ToolDef[] = [
+export const TARK_TOOLS: ToolDef[] = [
   {
     name: 'update_plan',
     description: 'The plan of a multi-step task, and its progress. Call it with plan (the steps) before you start; simple tasks (one action, summarize the page) can skip it. Call it again with done (the numbers of the finished steps) whenever a step is finished: with the same plan, or without plan, the steps are only marked, nothing is asked again. A plan with other steps replaces the old one.',
@@ -43,7 +43,7 @@ export const TARKA_TOOLS: ToolDef[] = [
       type: 'object',
       properties: {
         part: { type: 'integer', minimum: 1, description: 'Which part to read, 1 for the start (the default). The result names the next part.' },
-        element_id: { type: 'number', minimum: 1, description: 'Read only this element (from get_page_elements or find)' },
+        element_id: { type: 'number', minimum: 1, description: 'Positive integer ID from get_page_elements or find to read only that element (never a text query)' },
         reason: { type: 'string', description: REASON_TEXT }
       },
       required: ['reason'],
@@ -87,7 +87,7 @@ export const TARKA_TOOLS: ToolDef[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        element_id: { type: 'number', minimum: 1, description: 'The element ID, when clicking by element' },
+        element_id: { type: 'number', minimum: 1, description: 'Positive integer element ID from get_page_elements or find (never a text query)' },
         x: { type: 'number', description: 'The x pixel in the picture from take_screenshot' },
         y: { type: 'number', description: 'The y pixel in the picture from take_screenshot' },
         button: { type: 'string', enum: ['left', 'right'], default: 'left', description: 'Mouse button: left (default) or right (context menu)' },
@@ -104,7 +104,7 @@ export const TARKA_TOOLS: ToolDef[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        element_id: { type: 'number', minimum: 1, description: 'The element ID to hover over' },
+        element_id: { type: 'number', minimum: 1, description: 'Positive integer element ID from get_page_elements or find to hover over (never a text query)' },
         x: { type: 'number', description: 'The x pixel in the picture from take_screenshot' },
         y: { type: 'number', description: 'The y pixel in the picture from take_screenshot' },
         reason: { type: 'string', description: REASON_TEXT }
@@ -119,7 +119,7 @@ export const TARKA_TOOLS: ToolDef[] = [
     inputSchema: { 
       type: 'object', 
       properties: { 
-        element_id: { type: 'number', minimum: 1, description: 'The field to type into. Leave it out to type into the focused element' },
+        element_id: { type: 'number', minimum: 1, description: 'Positive integer field ID from get_page_elements or find (never a text query). Leave it out to type into the focused element' },
         text: { type: 'string' },
         mode: { type: 'string', enum: ['replace', 'append', 'insert'], default: 'replace', description: 'replace (default) the whole content, append at the end, or insert at the current cursor' },
         submit: { type: 'boolean', default: false },
@@ -145,12 +145,13 @@ export const TARKA_TOOLS: ToolDef[] = [
   },
   {
     name: 'scroll',
-    description: 'Scroll with the mouse wheel, by most of one screen. Without element_id or x,y it scrolls the biggest scrolling area in view (the page, or the main panel of an app whose page does not scroll). Give element_id to scroll the area that holds that element, or x and y from a take_screenshot picture to scroll the area under that point. The result says what moved and how far, or "Did not move" with the reason (for example already at the bottom).',
+    description: 'Scroll with the mouse wheel, or jump to the top or bottom. Use direction "up" or "down" (optionally with pages 1-5) to move by screens, or "top"/"bottom" to jump straight to an edge. Without element_id or x,y it scrolls the biggest scrolling area in view (the page, or the main panel of an app whose page does not scroll). Give element_id to scroll the area that holds that element, or x and y from a take_screenshot picture to scroll the area under that point. The result says what moved and how far, or "Did not move" with the reason.',
     inputSchema: {
       type: 'object',
       properties: {
-        direction: { type: 'string', enum: ['up', 'down'] },
-        element_id: { type: 'number', minimum: 1, description: 'Scroll the area that holds this element' },
+        direction: { type: 'string', enum: ['up', 'down', 'top', 'bottom'], description: 'Scroll "up" or "down", or jump directly to the "top" or "bottom".' },
+        pages: { type: 'integer', minimum: 1, maximum: 5, description: 'Number of screens to scroll for "up" or "down" (default 1, max 5). Ignored for "top" and "bottom".' },
+        element_id: { type: 'number', minimum: 1, description: 'Positive integer element ID from get_page_elements or find inside the area to scroll (never a text query)' },
         x: { type: 'number', description: 'The x pixel in the picture from take_screenshot, inside the area to scroll' },
         y: { type: 'number', description: 'The y pixel in the picture from take_screenshot, inside the area to scroll' },
         reason: { type: 'string', description: REASON_TEXT }
@@ -174,7 +175,7 @@ export const TARKA_TOOLS: ToolDef[] = [
   },
   {
     name: 'open_tab',
-    description: 'Open a URL in a new background tab inside Tarka\'s tab group and make it your active tab, WITHOUT overwriting or reloading the current tab. Use this whenever you need to check another page while keeping your main working tab (editor, form, scroll position, open menus) intact. Must be full https:// or http:// URL. Returns the new tab ID and the start of its page text.',
+    description: 'Open a URL in a new background tab inside Tark\'s tab group and make it your active tab, WITHOUT overwriting or reloading the current tab. Use this whenever you need to check another page while keeping your main working tab (editor, form, scroll position, open menus) intact. Must be full https:// or http:// URL. Returns the new tab ID and the start of its page text.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -187,7 +188,7 @@ export const TARKA_TOOLS: ToolDef[] = [
   },
   {
     name: 'list_tabs',
-    description: 'List all open tabs in this task\'s Tarka tab group, showing each tab\'s ID, title, URL, and which tab is currently active and which is the main working tab.',
+    description: 'List all open tabs in this task\'s Tark tab group, showing each tab\'s ID, title, URL, and which tab is currently active and which is the main working tab.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -199,7 +200,7 @@ export const TARKA_TOOLS: ToolDef[] = [
   },
   {
     name: 'switch_tab',
-    description: 'Switch your active target to another open tab in this task\'s Tarka tab group by its tab_id (from open_tab or list_tabs), WITHOUT reloading it. Your next tools will act on that tab.',
+    description: 'Switch your active target to another open tab in this task\'s Tark tab group by its tab_id (from open_tab or list_tabs), WITHOUT reloading it. Your next tools will act on that tab.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -212,7 +213,7 @@ export const TARKA_TOOLS: ToolDef[] = [
   },
   {
     name: 'close_tab',
-    description: 'Close a temporary tab in this task\'s Tarka tab group when you are done checking it, and switch back to the main working tab (or another open tab in the group). You cannot close the main working tab.',
+    description: 'Close a temporary tab in this task\'s Tark tab group when you are done checking it, and switch back to the main working tab (or another open tab in the group). You cannot close the main working tab.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -332,8 +333,8 @@ export const TARKA_TOOLS: ToolDef[] = [
 export const RESEARCH_TOOL_NAMES: ReadonlySet<string> = new Set(['web_search', 'fetch_url']);
 
 export function offeredToolDefs({ research, vision }: { research: boolean; vision: boolean }): ToolDef[] {
-  return TARKA_TOOLS.filter((tool) => (research || !RESEARCH_TOOL_NAMES.has(tool.name)) && (vision || tool.name !== 'take_screenshot'));
+  return TARK_TOOLS.filter((tool) => (research || !RESEARCH_TOOL_NAMES.has(tool.name)) && (vision || tool.name !== 'take_screenshot'));
 }
 
-export const TOOL_NAMES = TARKA_TOOLS.map(t => t.name);
-export const TOOL_MAP = new Map(TARKA_TOOLS.map(t => [t.name, t]));
+export const TOOL_NAMES = TARK_TOOLS.map(t => t.name);
+export const TOOL_MAP = new Map(TARK_TOOLS.map(t => [t.name, t]));

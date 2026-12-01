@@ -1,6 +1,6 @@
-# Contributing to Tarka AI Browser Agent
+# Contributing to Tark AI Browser Agent
 
-Thank you for your interest in contributing to **Tarka AI Browser Agent**!
+Thank you for your interest in contributing to **Tark AI Browser Agent**!
 
 ## How to Contribute
 
@@ -13,7 +13,7 @@ Thank you for your interest in contributing to **Tarka AI Browser Agent**!
 * Clearly describe the proposed feature and why it would be beneficial to users.
 
 ### 3. Pull Requests
-1. Fork the repository: `https://github.com/preetdhanani/Tarka_browser_agent.git`
+1. Fork the repository: `https://github.com/preetdhanani/Tark_browser_agent.git`
 2. Create your feature branch: `git checkout -b feature/amazing-feature`
 3. Commit your changes: `git commit -m 'Add amazing feature'`
 4. Push to the branch: `git push origin feature/amazing-feature`
@@ -23,7 +23,7 @@ Thank you for your interest in contributing to **Tarka AI Browser Agent**!
 
 See **Get started** in [README.md](README.md) to load the unpacked extension.
 Run `npm run build` after each code change, and load the `dist/` folder in Chrome, not the repository folder.
-Once it's loaded, open any webpage, open the Tarka Side Panel, and test your changes there before opening a PR.
+Once it's loaded, open any webpage, open the Tark Side Panel, and test your changes there before opening a PR.
 
 ## Code Guidelines
 * Keep the page snapshot light: the element list is capped at 120 elements and the page text at 4,500 characters (`src/content/domCompressor.ts`, `src/content/pageText.ts`), so a change that grows what is sent to the model needs a reason.
@@ -36,7 +36,7 @@ Once it's loaded, open any webpage, open the Tarka Side Panel, and test your cha
 
 ## Architecture today
 
-The agent is the MCP tool loop: `AgentRunner` (one per tab) drives `TarkaMCPClient`, which calls the model and executes the chosen tools through `TarkaMCPServer` and the browser layer (`chrome.debugger` CDP for trusted input, content scripts for reading).
+The agent is the MCP tool loop: `AgentRunner` (one per tab) drives `TarkMCPClient`, which calls the model and executes the chosen tools through `TarkMCPServer` and the browser layer (`chrome.debugger` CDP for trusted input, content scripts for reading).
 The shared core, provider integration, input dispatcher, and runner in `src/` are TypeScript, with their tests.
 The content scripts and the side panel are plain JavaScript ES modules, and the extension is built with Vite (`npm run build`).
 Put new agent logic into the MCP client and server, not into a graph engine: there is no LangGraph or `AgentEngine` any more.

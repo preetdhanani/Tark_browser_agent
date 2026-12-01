@@ -585,6 +585,7 @@ a:hover { color: var(--text-main); }
 
 .processing-text-wrapper {
   flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 5px;
@@ -593,14 +594,21 @@ a:hover { color: var(--text-main); }
 .processing-phase-row {
   display: flex;
   align-items: center;
+  min-width: 0;
 }
 
 .processing-phase {
+  flex: 1 1 auto;
   font-size: 10.5px;
   font-weight: 500;
   color: var(--text-main);
   font-family: var(--font-body);
   line-height: 1.2;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .processing-effort-chip {
@@ -620,11 +628,11 @@ a:hover { color: var(--text-main); }
 
 
 .processing-model-chip {
-  max-width: 200px;
+  max-width: 145px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  flex: none;
+  flex: 0 1 auto;
 }
 
 .progress-bar-track {
@@ -1608,6 +1616,17 @@ ol > .md-li > .md-mark { min-width: 1.4em; }
   color: var(--text-muted);
 }
 
+.ctx-subrow {
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.ctx-subrow-label {
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
 .ctx-note {
   font-size: 11px;
   line-height: 1.4;
@@ -2475,14 +2494,36 @@ ol > .md-li > .md-mark { min-width: 1.4em; }
 
 
 .act-why {
-  margin: 0 0 6px 25px;
-  padding: 8px 10px;
-  font-size: 12px;
-  line-height: 1.55;
+  margin: 2px 4px 6px 25px;
+  padding: 4px 8px;
+  font-size: 11.5px;
+  line-height: 1.45;
   color: var(--text-muted);
   background: var(--surface);
-  border-radius: 6px;
+  border-left: 2px solid var(--border);
+  border-radius: 0 6px 6px 0;
   white-space: pre-wrap;
+}
+
+.act-why-full {
+  max-height: 240px;
+  overflow-y: auto;
+  border-left-color: var(--accent);
+}
+
+.act-why-expandable {
+  cursor: pointer;
+}
+
+.act-why-expandable:hover {
+  color: var(--text-main);
+}
+
+.act-why-more {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text-faint);
+  margin-left: 4px;
 }
 
 

@@ -6,7 +6,7 @@ import { takeSnapshot, SnapshotError } from '../../src/background/browser/snapsh
 import { InputDispatcher } from '../../src/background/browser/input.ts';
 import { isScriptableFrameUrl } from '../../src/background/browser/frames.ts';
 import {
-  TarkaMCPClient,
+  TarkMCPClient,
   NOT_RUN_TEXT,
   TEXT_ANSWER_TEXT,
   parseToolArguments,
@@ -188,7 +188,7 @@ test('InputDispatcher synthetic fallback & actions.ts refuse masked fields and s
 });
 
 test('scrollMeasure handles distinct SPA body, edge bubbling, inner win-ties, and per-mille scroll tool schema', () => {
-  const client = new TarkaMCPClient({} as any, {} as any);
+  const client = new TarkMCPClient({} as any, {} as any);
   (client as any).coordinateSpace = 'per-mille';
   const offered = (client as any).offeredTools() as any[];
   const scrollTool = offered.find((x) => x.name === 'scroll');
@@ -358,7 +358,7 @@ test('MCPClient hardens JSON tool args, short-circuits batches after errors or n
     restore();
   });
 
-  let clientRef: TarkaMCPClient;
+  let clientRef: TarkMCPClient;
   const recorder: any = {
     history: [],
     planSteps: [],
@@ -377,7 +377,7 @@ test('MCPClient hardens JSON tool args, short-circuits batches after errors or n
     control: { pauseRequested: false, stopRequested: false, stepSignal: () => new AbortController().signal, abortStep: () => {}, isUserAbort: () => false, snapshot: () => ({ pauseRequested: false, stopRequested: false }) },
     tabs: { activeTabId: 101, ownerTabId: 101 },
     windowId: 1,
-    tarkaGroupIds: new Map(),
+    tarkGroupIds: new Map(),
     resumedAfterRestart: false,
     settings: Storage.getSettings,
     llm: { complete: async () => ({ text: '', provider: 'p', model: 'm', meta: {} }) },
@@ -390,7 +390,7 @@ test('MCPClient hardens JSON tool args, short-circuits batches after errors or n
     emit: { enterNode: () => {}, setPhase: () => {} },
     clock: { now: () => 0, sleep: async () => {} },
   };
-  clientRef = new TarkaMCPClient(runtime, recorder);
+  clientRef = new TarkMCPClient(runtime, recorder);
   (clientRef as any).server.run = async (_tabId: number, action: any) => {
     if (action.action === 'navigate') {
       return { ok: true, result: { text: '' }, exec: { success: true, effect: 'url_changed', urlAfter: currentUrl } };
@@ -487,7 +487,7 @@ test('MCPClient nudges 0-step plain-text replies on follow-up turns once and fin
       control: { pauseRequested: false, stopRequested: false, stepSignal: () => new AbortController().signal, abortStep: () => {}, isUserAbort: () => false, snapshot: () => ({ pauseRequested: false, stopRequested: false }) },
       tabs: { activeTabId: 101, ownerTabId: 101 },
       windowId: 1,
-      tarkaGroupIds: new Map(),
+      tarkGroupIds: new Map(),
       resumedAfterRestart: false,
       settings: Storage.getSettings,
       llm: { complete: async () => ({ text: '', provider: 'p', model: 'm', meta: {} }) },
@@ -500,7 +500,7 @@ test('MCPClient nudges 0-step plain-text replies on follow-up turns once and fin
       emit: { enterNode: () => {}, setPhase: () => {} },
       clock: { now: () => 0, sleep: async () => {} }
     };
-    const client = new TarkaMCPClient(runtime, recorder);
+    const client = new TarkMCPClient(runtime, recorder);
     (client as any).server.run = async () => ({ ok: true, result: { text: '' } });
     await client.startTask('Multiply that by 7');
     return { sentBodies, recorded };

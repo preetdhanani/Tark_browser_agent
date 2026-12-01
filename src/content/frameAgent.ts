@@ -62,10 +62,10 @@ export async function answerFrameMessage(request: any, doc: Document, win: Windo
 
 export function installFrameAgent(win: Window & typeof globalThis): void {
   const g = win as any;
-  if (!g || g.top === g || g.__tarkaFrameAgent) return;
+  if (!g || g.top === g || g.__tarkFrameAgent) return;
   const runtime = g.chrome && g.chrome.runtime;
   if (!runtime || !runtime.onMessage) return;
-  g.__tarkaFrameAgent = true;
+  g.__tarkFrameAgent = true;
   runtime.onMessage.addListener((request: any, _sender: unknown, sendResponse: (r: unknown) => void) => {
     if (!request || typeof request.action !== 'string' || !request.action.startsWith('FRAME_')) return false;
     answerFrameMessage(request, win.document, win).then(

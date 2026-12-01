@@ -187,6 +187,8 @@ export const DEFAULT_PROVIDER_CONFIGS: ProviderConfigs = {
   nvidia: { baseUrl: 'https://integrate.api.nvidia.com/v1', apiKey: '', model: 'meta/llama-3.3-70b-instruct', llmTimeoutMs: DEFAULT_NVIDIA_LLM_TIMEOUT_MS }
 };
 
+const LEGACY_DEFAULT_SYSTEM_INSTRUCTIONS = 'You are Tarka, an autonomous web browsing AI agent. Your goal is to help the user complete tasks on the web efficiently and accurately.';
+
 export const DEFAULT_SETTINGS: Settings = {
   provider: 'ollama',
   baseUrl: 'http://localhost:11434',
@@ -203,7 +205,7 @@ export const DEFAULT_SETTINGS: Settings = {
   actionDelayMs: 1000,
   autoScroll: true,
   theme: 'system',
-  systemInstructions: 'You are Tarka, an autonomous web browsing AI agent. Your goal is to help the user complete tasks on the web efficiently and accurately.',
+  systemInstructions: 'You are Tark, an autonomous web browsing AI agent. Your goal is to help the user complete tasks on the web efficiently and accurately.',
   effortDefault: 'medium',
   effortAdaptive: true,
   autoApprove: true,
@@ -385,6 +387,10 @@ export const Storage = {
         const model = (loaded.model !== undefined && loaded.model !== '')
           ? loaded.model
           : (activeCfg.model || DEFAULT_SETTINGS.model);
+        const systemInstructions =
+          loaded.systemInstructions === undefined || loaded.systemInstructions === LEGACY_DEFAULT_SYSTEM_INSTRUCTIONS
+            ? DEFAULT_SETTINGS.systemInstructions
+            : loaded.systemInstructions;
 
         const settings: Settings = {
           ...DEFAULT_SETTINGS,
@@ -393,6 +399,7 @@ export const Storage = {
           apiKey,
           baseUrl,
           model,
+          systemInstructions,
           providerConfigs: mergedConfigs,
           customProviders,
           developerMode: loaded.developerMode === true,

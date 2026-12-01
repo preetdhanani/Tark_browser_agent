@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIST = path.join(ROOT, 'dist');
-const OUT = path.join(ROOT, 'tarka-chrome-extension.zip');
+const OUT = path.join(ROOT, 'tark-chrome-extension.zip');
 const EXCLUDE = /(?:\.map|(?:^|\/)\.DS_Store|(?:^|\/)Thumbs\.db)$/;
 
 

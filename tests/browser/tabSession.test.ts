@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { openGroupTab, listGroupTabs, closeGroupTab } from '../../src/background/browser/tabSession.ts';
 import { AgentRunner } from '../../src/background/runner/AgentRunner.ts';
 import { runtimeRegistry } from '../../src/background/runner/runtimeRegistry.ts';
-import { TarkaMCPServer } from '../../src/background/mcp/server.ts';
+import { TarkMCPServer } from '../../src/background/mcp/server.ts';
 import { formatRunState } from '../../src/background/mcp/client.ts';
 import { ProgressTracker, STALL_AT } from '../../src/background/mcp/progress.ts';
 import { mapToolToAction } from '../../src/background/mcp/historyEntries.ts';
@@ -75,7 +75,7 @@ test('listGroupTabs filters out-of-scope tabs, sorts by Chrome index, and marks 
         { id: 103, url: 'https://lookup.test/', title: 'Lookup', windowId: 1, groupId: 7, active: false },
       ]
     },
-    tabGroups: { list: [{ id: 7, title: 'Tarka', color: 'orange', windowId: 1 }] },
+    tabGroups: { list: [{ id: 7, title: 'Tark', color: 'orange', windowId: 1 }] },
   });
   const restore = fc.install();
   t.after(restore);
@@ -103,7 +103,7 @@ test('closeGroupTab protects ownerTabId and last tab, detaches CDP, and keeps ac
         { id: 103, url: 'https://b.test/', title: 'B', windowId: 1, groupId: 7, active: false },
       ]
     },
-    tabGroups: { list: [{ id: 7, title: 'Tarka', color: 'orange', windowId: 1 }] },
+    tabGroups: { list: [{ id: 7, title: 'Tark', color: 'orange', windowId: 1 }] },
   });
   const restore = fc.install();
   t.after(restore);
@@ -138,7 +138,7 @@ test('closeGroupTab protects ownerTabId and last tab, detaches CDP, and keeps ac
   assert.deepEqual(detached, [103, 102]);
 });
 
-test('TarkaMCPServer supports open_tab, list_tabs, switch_tab, and close_tab end-to-end without reloading the main tab', async (t) => {
+test('TarkMCPServer supports open_tab, list_tabs, switch_tab, and close_tab end-to-end without reloading the main tab', async (t) => {
   const MAIN_URL = 'https://work.test/editor';
   const LOOKUP_URL = 'https://docs.test/guide';
   const fc = fakeChrome({
@@ -163,10 +163,10 @@ test('TarkaMCPServer supports open_tab, list_tabs, switch_tab, and close_tab end
 
   const runner = new AgentRunner(101, 1);
   await runner.restorePromise;
-  await runner.ensureTarkaGroup(101, 1);
+  await runner.ensureTarkGroup(101, 1);
   const rt = runtimeRegistry.get(runner.threadId)!;
 
-  const server = new TarkaMCPServer();
+  const server = new TarkMCPServer();
   server.setRuntime(rt);
 
   const opened = await server.callTool('open_tab', { url: LOOKUP_URL, reason: 'check guide without losing editor' });
@@ -209,7 +209,7 @@ test('TarkaMCPServer supports open_tab, list_tabs, switch_tab, and close_tab end
   assert.equal(runner.sessionTabs.has(newTabId), false);
 });
 
-test('TarkaMCPServer refuses open_tab if the user revoked the Tarka tab group', async (t) => {
+test('TarkMCPServer refuses open_tab if the user revoked the Tark tab group', async (t) => {
   const fc = fakeChrome({
     storage: true,
     tabs: { list: [{ id: 101, url: 'https://work.test/', title: 'Work', windowId: 1, active: true }] },
@@ -220,10 +220,10 @@ test('TarkaMCPServer refuses open_tab if the user revoked the Tarka tab group', 
 
   const runner = new AgentRunner(101, 1);
   await runner.restorePromise;
-  await runner.ensureTarkaGroup(101, 1);
-  runner.tarkaGroupIds.delete(1);
+  await runner.ensureTarkGroup(101, 1);
+  runner.tarkGroupIds.delete(1);
 
-  const server = new TarkaMCPServer();
+  const server = new TarkMCPServer();
   server.setRuntime(runtimeRegistry.get(runner.threadId)!);
 
   const res = await server.callTool('open_tab', { url: 'https://other.test/', reason: 'try opening' });

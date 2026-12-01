@@ -76,11 +76,11 @@ function setup(activeElement: any) {
     removeEventListener: () => {},
     getComputedStyle: () => ({}),
   };
-  const chrome = { runtime: { onMessage: { addListener: (fn: any) => { (globalThis as any).__tarkaProbeFocusListener = fn; } } } };
+  const chrome = { runtime: { onMessage: { addListener: (fn: any) => { (globalThis as any).__tarkProbeFocusListener = fn; } } } };
   new Function('window', 'document', 'chrome', CONTENT_SRC)(win, doc, chrome);
   return {
     dispatch: (action: string, payload?: any): Promise<any> => new Promise((resolve) => {
-      (globalThis as any).__tarkaProbeFocusListener({ action, payload }, {}, (res: any) => resolve(res));
+      (globalThis as any).__tarkProbeFocusListener({ action, payload }, {}, (res: any) => resolve(res));
     }),
   };
 }

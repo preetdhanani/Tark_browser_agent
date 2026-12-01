@@ -15,7 +15,7 @@ export function renderBadges(
   if (!doc || !doc.documentElement || !doc.createElement) return null;
 
   const badgeContainer = doc.createElement('div') as HTMLDivElement;
-  badgeContainer.id = 'tarka-badge-container';
+  badgeContainer.id = 'tark-badge-container';
   badgeContainer.style.position = 'absolute';
   badgeContainer.style.top = '0';
   badgeContainer.style.left = '0';
@@ -36,7 +36,7 @@ export function renderBadges(
 
     const rect = el.getBoundingClientRect();
     const badge = doc.createElement('div') as HTMLDivElement;
-    badge.className = 'tarka-badge';
+    badge.className = 'tark-badge';
     badge.textContent = String(item.id);
     badge.style.position = 'absolute';
     badge.style.top = `${rect.top + scrollY}px`;
@@ -67,7 +67,7 @@ export function removeBadges(
   if (badgeContainer && typeof badgeContainer.remove === 'function') {
     badgeContainer.remove();
   }
-  const existing = doc && typeof doc.getElementById === 'function' ? doc.getElementById('tarka-badge-container') : null;
+  const existing = doc && typeof doc.getElementById === 'function' ? doc.getElementById('tark-badge-container') : null;
   if (existing && typeof existing.remove === 'function') {
     existing.remove();
   }

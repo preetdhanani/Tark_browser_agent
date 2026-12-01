@@ -191,7 +191,7 @@ export type HistoryEntry =
   | { type: 'step_start'; step: number; url: string; pageTitle: string; elementCount: number;
       siteId?: string; mode?: PolicyMode }
   | { type: 'agent_response'; step: number; thought: string; action: Record<string, unknown> | null;
-      rawResponse: string; mode?: PolicyMode }
+      rawResponse: string; mode?: PolicyMode; reasoning?: string }
   | { type: 'execution_result'; step: number; success: boolean; message?: string; error?: string;
       label?: string; submitted?: boolean; resultData?: unknown;
       imageId?: string;

@@ -42,7 +42,7 @@ function defaultIdleState(): Record<string, unknown> {
     pendingConfirm: null,
     stateVersion: 0,
     bootId: '',
-    tarkaGroupId: null,
+    tarkGroupId: null,
     effort: null,
     effortProfile: null,
     runStats: null,
@@ -109,7 +109,7 @@ function getOrCreateSession(tabId: number, windowId?: number): BackgroundSession
     isGroupClaimed: (groupId) => {
       for (const other of new Set(sessions.values())) {
         if (session && other === session) continue;
-        for (const gid of other.engine.tarkaGroupIds.values()) {
+        for (const gid of other.engine.tarkGroupIds.values()) {
           if (gid === groupId) return true;
         }
       }
@@ -219,10 +219,10 @@ if (typeof chrome !== 'undefined') {
     chrome.tabGroups.onRemoved.addListener((group: chrome.tabGroups.TabGroup) => {
       if (!group) return;
       for (const session of new Set(sessions.values())) {
-        for (const [windowId, groupId] of Array.from(session.engine.tarkaGroupIds.entries())) {
+        for (const [windowId, groupId] of Array.from(session.engine.tarkGroupIds.entries())) {
           if (groupId !== group.id) continue;
-          Logger.debug('Background', `[TAB_SANDBOX] Tarka tab group [${group.id}] was closed by user (window [${windowId}]).`);
-          session.engine.tarkaGroupIds.delete(windowId);
+          Logger.debug('Background', `[TAB_SANDBOX] Tark tab group [${group.id}] was closed by user (window [${windowId}]).`);
+          session.engine.tarkGroupIds.delete(windowId);
           void session.engine.persistState();
         }
       }
@@ -260,7 +260,7 @@ if (typeof chrome !== 'undefined' && chrome.action && chrome.action.onClicked) {
 
 if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onConnect) {
   chrome.runtime.onConnect.addListener((port: chrome.runtime.Port) => {
-    const match = port.name.match(/^(tarka_sidepanel(?:_fresh)?)(?::(-?\d+))?$/);
+    const match = port.name.match(/^(tark_sidepanel(?:_fresh)?)(?::(-?\d+))?$/);
     if (!match) return;
     if (match[2] === undefined) {
       Logger.warn('Background', '[PORT_CONNECT] Sidepanel UI connected without a tab id in the port name; ignoring the port until the panel resolves its tab.');
@@ -338,7 +338,7 @@ function broadcastToAllSidepanels(type: string, payload: unknown): void {
   }
 }
 
-const KEEPALIVE_ALARM_NAME = 'tarka_keepalive';
+const KEEPALIVE_ALARM_NAME = 'tark_keepalive';
 // Chrome may terminate an MV3 worker while it awaits model work.
 const KEEPALIVE_INTERVAL_MS = 20000;
 let keepaliveIntervalId: ReturnType<typeof setInterval> | null = null;
@@ -402,6 +402,10 @@ function tabsInUse(): Set<number> {
 
 if (typeof chrome !== 'undefined' && chrome.alarms) {
   chrome.alarms.onAlarm.addListener((alarm: chrome.alarms.Alarm) => {
+    if (alarm.name === 'tarka_keepalive') {
+      chrome.alarms.clear('tarka_keepalive');
+      return;
+    }
     if (alarm.name === KEEPALIVE_ALARM_NAME) {
       void cdp.reconcileLeakedTargets(tabsInUse());
       if (anySessionActive() && keepaliveIntervalId === null) {
@@ -419,7 +423,7 @@ function releaseUserTabFromGroup(tab: chrome.tabs.Tab, groupIdForThisWindow?: nu
   if (tab.groupId !== groupIdForThisWindow) return;
   chrome.tabs.ungroup(tab.id, () => {
     lastRuntimeError();
-    Logger.debug('Background', `[TAB_RELEASED] Chrome auto-added the user's new Tab ID [${tab.id}] to the 'Tarka' group [${groupIdForThisWindow}] because it was opened from a grouped tab. Removed it again - the group only ever holds tabs the agent itself opened (window [${tab.windowId}]).`);
+    Logger.debug('Background', `[TAB_RELEASED] Chrome auto-added the user's new Tab ID [${tab.id}] to the 'Tark' group [${groupIdForThisWindow}] because it was opened from a grouped tab. Removed it again - the group only ever holds tabs the agent itself opened (window [${tab.windowId}]).`);
   });
 }
 
@@ -434,7 +438,7 @@ function finalizePendingChild(
       resolve(null);
       return;
     }
-    if (gid !== null || session.engine.tarkaGroupIds.size === 0) {
+    if (gid !== null || session.engine.tarkGroupIds.size === 0) {
       Logger.debug('Background', `[NEW_TAB_DETECTED] Automation switching to newly opened Tab ID [${tabId}]`);
       session.engine.activeTabId = tabId;
       resolve(tabId);
@@ -458,7 +462,7 @@ if (typeof chrome !== 'undefined' && chrome.tabs) {
         && session.engine.isExpectingChildTab(tab.openerTabId);
       if (!openedByThisSession) {
         if (groupIdForThisWindow) {
-          Logger.debug('Background', `[TAB_LEFT_ALONE] Tab [${tab.id}] was opened by the user, not by automation - keeping it outside the 'Tarka' group (window [${tab.windowId}]).`);
+          Logger.debug('Background', `[TAB_LEFT_ALONE] Tab [${tab.id}] was opened by the user, not by automation - keeping it outside the 'Tark' group (window [${tab.windowId}]).`);
           releaseUserTabFromGroup(tab, groupIdForThisWindow);
         }
         return;
@@ -470,7 +474,7 @@ if (typeof chrome !== 'undefined' && chrome.tabs) {
       session.engine.adoptTab(childId);
       setPanelVisibility(childId, true);
 
-      const groupPromise = session.engine.ensureTarkaGroup(childId, tab.windowId).catch(() => null);
+      const groupPromise = session.engine.ensureTarkGroup(childId, tab.windowId).catch(() => null);
       const initialUrl = tab.url || tab.pendingUrl || '';
       const ready = new Promise<number | null>((resolve) => {
         if (isValidWebTab({ url: initialUrl })) {
@@ -647,7 +651,7 @@ function routeMessage(
         return true;
       }
       Logger.warn('Background', `[TAB_ACTION] ${action} without a tab id and without any open session: refused.`);
-      sendResponse({ success: false, error: 'No Tarka session is open on any tab. Open the panel on a tab first.' });
+      sendResponse({ success: false, error: 'No Tark session is open on any tab. Open the panel on a tab first.' });
       return true;
     }
 
@@ -685,7 +689,7 @@ function routeMessage(
         .then((tab) => {
           if (!tab || typeof tab.id !== 'number') {
             runner.releaseTaskClaim();
-            throw new Error('No automatable tab found. Tarka cannot script Chrome\'s internal pages (chrome://…) - open a normal website such as https://google.com and try again.');
+            throw new Error('No automatable tab found. Tark cannot script Chrome\'s internal pages (chrome://…) - open a normal website such as https://google.com and try again.');
           }
           runner.startTask(payload.prompt, tab.id, payload.effort, payload.autoApprove ?? true).catch((err) => {
             Logger.error('Background', '[START_TASK_ERROR] Uncaught exception starting task', err);
@@ -802,7 +806,7 @@ async function getActiveTab(session: BackgroundSession, requestingTabId?: number
     const focusedTabId = focused.id;
     Logger.debug('Background', `[TAB_REUSED] The session's tab [${focusedTabId}] (${focused.url}) is an empty page, so this task runs in it rather than opening another tab beside it.`);
     try {
-      await session.engine.ensureTarkaGroup(focusedTabId, focused.windowId);
+      await session.engine.ensureTarkGroup(focusedTabId, focused.windowId);
     } catch (err) {
       Logger.warn('Background', '[TAB_SANDBOX_ERROR] Could not group the reused tab', err);
     }
@@ -842,7 +846,7 @@ async function getActiveTab(session: BackgroundSession, requestingTabId?: number
 
   if (typeof newTab.id === 'number') {
     try {
-      await session.engine.ensureTarkaGroup(newTab.id, newTab.windowId);
+      await session.engine.ensureTarkGroup(newTab.id, newTab.windowId);
     } catch (err) {
       Logger.warn('Background', '[TAB_SANDBOX_ERROR] Could not group the freshly opened tab', err);
     }

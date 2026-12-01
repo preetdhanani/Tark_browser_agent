@@ -15,15 +15,15 @@ export class ProviderTimeoutError extends Error {
   }
 }
 
-export type UserAbortReason = DOMException & { tarka: 'user'; reason: string };
+export type UserAbortReason = DOMException & { tark: 'user'; reason: string };
 
 export function userAbortReason(why: string): UserAbortReason {
-  return Object.assign(new DOMException(`The task was ${why}.`, 'AbortError'), { tarka: 'user' as const, reason: why });
+  return Object.assign(new DOMException(`The task was ${why}.`, 'AbortError'), { tark: 'user' as const, reason: why });
 }
 
 export function isUserAbort(signal: AbortSignal | null | undefined): boolean {
   if (!signal?.aborted) return false;
-  return (signal.reason as { tarka?: unknown } | null | undefined)?.tarka === 'user';
+  return (signal.reason as { tark?: unknown } | null | undefined)?.tark === 'user';
 }
 
 function stepAbortError(signal: AbortSignal, beforeDispatch: boolean): Error {

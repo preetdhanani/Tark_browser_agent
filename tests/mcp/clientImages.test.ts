@@ -26,7 +26,7 @@ import assert from 'node:assert/strict';
 
 import {
   KEPT_PICTURES,
-  TarkaMCPClient,
+  TarkMCPClient,
   TRIMMED_PICTURE_TEXT,
   UNSEEN_PICTURE_TEXT,
   carriesPicture,
@@ -124,7 +124,7 @@ function makeRuntime(): RunRuntime {
     },
     tabs: { activeTabId: 101, ownerTabId: 101 },
     windowId: 1,
-    tarkaGroupIds: new Map(),
+    tarkGroupIds: new Map(),
     resumedAfterRestart: false,
     settings: async () => ({ provider: 'openrouter', model: 'test-model' } as any),
     llm: { complete: async () => ({ text: '', provider: 'p', model: 'm', meta: {} }) },
@@ -238,7 +238,7 @@ function withClient(
 
   const runtime = makeRuntime();
   const rec = makeRecorder();
-  const client = new TarkaMCPClient(runtime, rec.recorder);
+  const client = new TarkMCPClient(runtime, rec.recorder);
   client.setScreenshotDeps(options.capture ?? fakeCapture());
   return { fc, site, client, rec, requests };
 }

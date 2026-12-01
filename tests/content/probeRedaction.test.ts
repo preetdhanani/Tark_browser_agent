@@ -22,7 +22,7 @@ interface ProbeFixture {
 }
 
 function setupContentJs(activeElement: any): ProbeFixture {
-  const messageListener = (globalThis as any).__tarkaTestListener;
+  const messageListener = (globalThis as any).__tarkTestListener;
 
   const document: any = {
     title: 'Login',
@@ -46,14 +46,14 @@ function setupContentJs(activeElement: any): ProbeFixture {
     getComputedStyle: () => ({}),
   };
 
-  const chrome = { runtime: { onMessage: { addListener: (fn: any) => { (globalThis as any).__tarkaTestListener = fn; } } } };
+  const chrome = { runtime: { onMessage: { addListener: (fn: any) => { (globalThis as any).__tarkTestListener = fn; } } } };
   const fn = new Function('window', 'document', 'chrome', CONTENT_SRC);
   fn(window, document, chrome);
   void messageListener;
 
   return {
     dispatch: (action: string, payload?: any) => new Promise((resolve) => {
-      (globalThis as any).__tarkaTestListener({ action, payload }, {}, (res: any) => resolve(res));
+      (globalThis as any).__tarkTestListener({ action, payload }, {}, (res: any) => resolve(res));
     }),
   };
 }

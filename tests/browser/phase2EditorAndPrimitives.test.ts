@@ -4,9 +4,9 @@ import fs from 'node:fs';
 import { fakeChrome } from '../helpers/fakeChrome.ts';
 import { CDPManager } from '../../src/background/browser/cdp.ts';
 import { InputDispatcher, resolveKey } from '../../src/background/browser/input.ts';
-import { fieldReadBack, TarkaMCPServer } from '../../src/background/mcp/server.ts';
+import { fieldReadBack, TarkMCPServer } from '../../src/background/mcp/server.ts';
 import { clickToolFor } from '../../src/background/mcp/client.ts';
-import { TARKA_TOOLS } from '../../src/background/mcp/tools.ts';
+import { TARK_TOOLS } from '../../src/background/mcp/tools.ts';
 import { doType, setFieldValue } from '../../src/content/actions.ts';
 import type { RunRuntime } from '../../src/background/runner/runtimeRegistry.ts';
 
@@ -405,7 +405,7 @@ test('content.js: isSameCodeEditor, tiny textarea rect fallback, and sorted Mona
 });
 
 test('fieldReadBack handles scrolled multi-line code editors and warns on unexpected indent growth or unchanged template', () => {
-  assert.equal(fieldReadBack('echo tarka\nls', 'echo tarka'), '\nField now starts with: "echo tarka ls"');
+  assert.equal(fieldReadBack('echo tark\nls', 'echo tark'), '\nField now starts with: "echo tark ls"');
   const scrolledOk = fieldReadBack('return max_area\n}', 'def f():\n    x = 1\nreturn max_area\n}');
   assert.doesNotMatch(scrolledOk, /may have refused/);
   const snowball = fieldReadBack('def f():\n                                return 1', 'def f():\n    return 1');
@@ -449,7 +449,7 @@ test('right-click, double-click, hover, press_key URL change, F1-F12, and no pos
   assert.equal((resolveKey('F5') as any).windowsVirtualKeyCode, 116);
   assert.equal((resolveKey('Insert') as any).windowsVirtualKeyCode, 45);
 
-  const hoverPerMille = clickToolFor(TARKA_TOOLS.find((tool) => tool.name === 'hover')!, 'per-mille');
+  const hoverPerMille = clickToolFor(TARK_TOOLS.find((tool) => tool.name === 'hover')!, 'per-mille');
   assert.match(hoverPerMille.description, /0-1000 scale/);
   assert.match(hoverPerMille.inputSchema.properties.x.description, /0 \(left edge\) to 1000/);
 

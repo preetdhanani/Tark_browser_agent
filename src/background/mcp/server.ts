@@ -10,7 +10,7 @@ import { toPicturePixels, type CoordinateSpace } from '../llm/coordinates.ts';
 import { resolveKey } from '../browser/input.ts';
 import type { ExecResult, RunRuntime } from '../runner/runtimeRegistry.ts';
 import type { EffectDetail } from '../types.ts';
-import { RESEARCH_TOOL_NAMES, TOOL_MAP } from './tools.ts';
+import { RESEARCH_TOOL_NAMES, TOOL_MAP, TOOL_NAMES } from './tools.ts';
 import { sourceOf, wrapUntrusted } from './untrusted.ts';
 import { finishOutcomeOf, type FinishOutcome } from './historyEntries.ts';
 import { webSearch } from '../research/search.ts';
@@ -65,11 +65,11 @@ export { BOT_CHECK_PATTERN, MASKED_TYPE_REFUSAL, MASKED_CLICK_REFUSAL } from '..
 import { BOT_CHECK_PATTERN, HIGH_RISK_ACTION_PATTERN, MASKED_TYPE_REFUSAL, MASKED_CLICK_REFUSAL } from '../../shared/safetyPatterns.ts';
 
 export function botCheckRefusal(elementId: unknown, label: string): string {
-  return `Refused: element [${elementId}] is a bot check (${label.trim().slice(0, 80)}). Tarka never clicks or solves bot checks or CAPTCHAs. Call finish now and tell the user the page is behind a bot check that a person has to pass.`;
+  return `Refused: element [${elementId}] is a bot check (${label.trim().slice(0, 80)}). Tark never clicks or solves bot checks or CAPTCHAs. Call finish now and tell the user the page is behind a bot check that a person has to pass.`;
 }
 
 export function botCheckPointRefusal(what: string): string {
-  return `Refused: that point is on a bot check (${what.trim().slice(0, 80)}). Tarka never clicks or solves bot checks or CAPTCHAs. Call finish now and tell the user the page is behind a bot check that a person has to pass.`;
+  return `Refused: that point is on a bot check (${what.trim().slice(0, 80)}). Tark never clicks or solves bot checks or CAPTCHAs. Call finish now and tell the user the page is behind a bot check that a person has to pass.`;
 }
 
 export const CONFIRM_DECLINED_TEXT = 'Refused: the user declined this action. Do not try to work around the decision, and do not repeat it. Say what you could not do and finish, or take a different path that needs no such action.';
@@ -103,7 +103,7 @@ export interface SensitiveActionDecision {
   confirm?: { variant: 'purchase' | 'submit'; actionSummary: string; reason: string };
 }
 
-const GATE_REASON = 'This action can submit a form, start a payment or change account data. Tarka asks you before it acts.';
+const GATE_REASON = 'This action can submit a form, start a payment or change account data. Tark asks you before it acts.';
 
 export function sensitiveActionDecision(input: {
   tool: 'click' | 'type';
@@ -147,6 +147,8 @@ export function linkNotOpenedNote(elementLine: string): string {
 }
 
 export const LARGE_TEXT_CHANGE_CHARS = 300;
+
+export const ACTION_SCREENSHOT_MIN_CHARS = 30;
 
 export const OBSERVATION_PREFIX = 'Observation:';
 
@@ -204,6 +206,19 @@ export function isLargeChange(detail: EffectDetail | undefined | null): boolean 
   return !!detail && detail.base && detail.textChanged === true && detail.changedChars >= LARGE_TEXT_CHANGE_CHARS;
 }
 
+export function shouldAttachActionScreenshot(
+  detail: EffectDetail | undefined | null,
+  urlAfter?: string,
+  urlChanged?: boolean
+): boolean {
+  if (Boolean(urlAfter) || urlChanged === true || detail?.urlChanged === true) return true;
+  if (!detail) return false;
+  if (!detail.base) return true;
+  if (detail.textChanged === true && detail.changedChars >= ACTION_SCREENSHOT_MIN_CHARS) return true;
+  if (detail.scrollChanged === true) return true;
+  return Boolean(detail.container && typeof detail.container.moved === 'number' && detail.container.moved !== 0);
+}
+
 export const REDACTED_FIELD_MARKER = '[REDACTED: populated]';
 
 export function isRedactedFieldText(text: unknown): boolean {
@@ -212,7 +227,7 @@ export function isRedactedFieldText(text: unknown): boolean {
 
 export function fieldReadBack(fieldText: string | null | undefined, typed: string): string {
   if (isRedactedFieldText(fieldText)) {
-    return '\nThis is a sensitive field (a password, card or one-time code field), so Tarka does not read its content back. The field holds a value.';
+    return '\nThis is a sensitive field (a password, card or one-time code field), so Tark does not read its content back. The field holds a value.';
   }
   if (typeof fieldText !== 'string') return '\nThe field could not be read back, so it is not known what it holds now.';
   const norm = (t: string) => t.replace(/\s+/g, ' ').trim();
@@ -274,24 +289,26 @@ function cleanTabText(value: string): string {
 export interface ScrollMeasurement {
   moved: number;
   label: string;
-  direction?: 'up' | 'down';
+  direction?: 'up' | 'down' | 'top' | 'bottom';
   top: number;
   max: number;
   atTop: boolean;
   atBottom: boolean;
   fallback?: boolean;
+  grew?: boolean;
 }
 
-export function scrollResultText(direction: 'up' | 'down', m: ScrollMeasurement | null | undefined): string {
+export function scrollResultText(direction: 'up' | 'down' | 'top' | 'bottom', m: ScrollMeasurement | null | undefined): string {
   if (!m || typeof m.moved !== 'number') return `Scrolled ${direction}, but the page did not say how far, so whether anything moved is unknown.`;
   const label = m.label || 'the page';
+  const goingDown = direction === 'down' || direction === 'bottom';
   if (m.moved === 0) {
-    const edge = direction === 'down' ? m.atBottom : m.atTop;
+    const edge = goingDown ? m.atBottom : m.atTop;
     return edge
-      ? `Did not move: already at the ${direction === 'down' ? 'bottom' : 'top'} of ${label}.`
+      ? `Did not move: already at the ${goingDown ? 'bottom' : 'top'} of ${label}.`
       : `Did not move: ${label} did not scroll. Give scroll an element_id inside the area you want to move, or x and y on it from a screenshot.`;
   }
-  const where = m.atBottom ? ', the bottom' : m.atTop ? ', the top' : '';
+  const where = goingDown && m.grew ? ', and more content loaded below' : m.atBottom ? ', the bottom' : m.atTop ? ', the top' : '';
   const how = m.fallback ? ' (the mouse wheel did not move it, so it was scrolled directly)' : '';
   return `Scrolled ${label} ${m.moved > 0 ? 'down' : 'up'} ${Math.abs(m.moved)}px, now at ${m.top} of ${m.max}px${where}${how}.`;
 }
@@ -311,7 +328,7 @@ function elementLinesById(elementsText: string): Map<number, string> {
   return lines;
 }
 
-export class TarkaMCPServer {
+export class TarkMCPServer {
   private runtime: RunRuntime | null = null;
   private elementLines = new Map<number, Map<number, string>>();
   private frames = new Map<number, CoordinateFrame>();
@@ -454,7 +471,7 @@ export class TarkaMCPServer {
     return null;
   }
 
-  async callTool(name: string, args: any): Promise<ToolOutcome> {
+  async callTool(name: string, args: any, availableTools?: string[]): Promise<ToolOutcome> {
     if (RESEARCH_TOOL_NAMES.has(name)) return await this.research(name, args || {});
 
     if (!this.runtime) {
@@ -467,8 +484,23 @@ export class TarkaMCPServer {
       return { text: 'Error: No active tab', isError: true };
     }
 
+    const rawId = args && typeof args === 'object' && 'element_id' in args ? args.element_id : undefined;
+    const normalized = normalizeElementId(args);
+    const isNullLikeId = rawId === undefined || rawId === null || (typeof rawId === 'string' && /^(?:none|null|undefined|)$/i.test(rawId.trim()));
+    if (!isNullLikeId && normalized?.element_id === undefined) {
+      const hasCoords = normalized?.x !== undefined && normalized?.x !== null && normalized?.y !== undefined && normalized?.y !== null;
+      const takesId = name === 'click' || name === 'hover' || name === 'scroll' || name === 'type' || name === 'read_page';
+      const allowsCoords = name === 'click' || name === 'hover' || name === 'scroll';
+      if (takesId && (!allowsCoords || !hasCoords)) {
+        return {
+          text: `Error: element_id must be a positive integer from get_page_elements or find, got ${JSON.stringify(rawId)}. Call find or get_page_elements first to get a numeric ID.`,
+          isError: true
+        };
+      }
+    }
+
     try {
-      return await this.executeTool(name, normalizeElementId(args), tabId);
+      return await this.executeTool(name, normalized, tabId, availableTools);
     } catch (err: any) {
       Logger.error('MCP Server', `Tool ${name} failed`, err);
       return { text: `Error: ${err.message}`, isError: true };
@@ -505,6 +537,7 @@ export class TarkaMCPServer {
     this.lastTyped.delete(tabId);
     this.lastTextHash.delete(tabId);
     this.lastShotKey.delete(tabId);
+    this.lastObservedTextHash.delete(tabId);
   }
 
   private async afterInteractiveAction(
@@ -530,9 +563,10 @@ export class TarkaMCPServer {
           const title = cleanTabText(childInfo.title) || 'Untitled';
           const url = cleanTabText(childInfo.url || '');
           const dialogs = this.dialogNote(tabId);
-          return {
+          const out: ToolOutcome = {
             text: `${message}\nOpened new tab [${childTabId}] (${title}, ${url}) and switched active tab to [${childTabId}] (previous tab [${tabId}] is still open).${arrived}${dialogs}\n${OBSERVATION_PREFIX} switched to new tab [${childTabId}] (${url})`
           };
+          return await this.attachFreshScreenshot(childTabId, out, '\nA fresh screenshot of this tab is attached.');
         }
       }
     }
@@ -544,7 +578,7 @@ export class TarkaMCPServer {
     return await this.observed(tabId, `${message}${noNavNote}`, exec);
   }
 
-  private async executeTool(name: string, args: any, tabId: number): Promise<ToolOutcome> {
+  private async executeTool(name: string, args: any, tabId: number, availableTools?: string[]): Promise<ToolOutcome> {
     const rt = this.runtime!;
     if (name !== 'type' && name !== 'click') this.lastTyped.delete(tabId);
 
@@ -714,8 +748,14 @@ export class TarkaMCPServer {
       case 'scroll': {
         const blocked = await this.assertTabAccessible(tabId, rt);
         if (blocked) return blocked;
-        const direction = args?.direction === 'up' ? 'up' : 'down';
-        const action: Record<string, unknown> = { action: 'scroll', direction };
+        const direction = args?.direction === 'up' || args?.direction === 'top' || args?.direction === 'bottom'
+          ? args.direction
+          : 'down';
+        const rawPages = Number(args?.pages);
+        const pages = (direction === 'up' || direction === 'down') && Number.isInteger(rawPages) && rawPages >= 2
+          ? Math.min(5, rawPages)
+          : undefined;
+        const action: Record<string, unknown> = { action: 'scroll', direction, ...(pages ? { pages } : {}) };
         const hasX = args?.x !== undefined && args?.x !== null;
         const hasY = args?.y !== undefined && args?.y !== null;
         if (args?.element_id !== undefined && args?.element_id !== null) {
@@ -737,7 +777,10 @@ export class TarkaMCPServer {
         const outcome = await this.run(tabId, { action: 'navigate', url: args.url }, rt);
         if (!outcome.ok) return outcome.result;
         this.clearPageCache(tabId);
-        return { text: `Navigated to ${args.url}${args.reason ? `: ${args.reason}` : ''}${this.dialogNote(tabId)}${await this.arrivedPageText(tabId, rt)}` };
+        const out: ToolOutcome = {
+          text: `Navigated to ${args.url}${args.reason ? `: ${args.reason}` : ''}${this.dialogNote(tabId)}${await this.arrivedPageText(tabId, rt)}`
+        };
+        return await this.attachFreshScreenshot(tabId, out, '\nA fresh screenshot of this page is attached.');
       }
 
       case 'open_tab': {
@@ -754,9 +797,10 @@ export class TarkaMCPServer {
         const liveInfo = await rt.browser.tabInfo(newTabId).catch(() => null);
         const liveUrl = liveInfo?.url || opened.tab.url;
         const arrived = await this.arrivedPageText(newTabId, rt);
-        return {
+        const out: ToolOutcome = {
           text: `Opened new tab [${newTabId}] at ${liveUrl} (main tab [${rt.ownerTabId}] stays open and untouched). Active tab is now [${newTabId}].${args?.reason ? ` Reason: ${args.reason}` : ''}${arrived}`
         };
+        return await this.attachFreshScreenshot(newTabId, out, '\nA fresh screenshot of this tab is attached.');
       }
 
       case 'list_tabs': {
@@ -765,7 +809,7 @@ export class TarkaMCPServer {
         }
         const tabs = await rt.browser.listTabs();
         if (!tabs.length) {
-          return { text: 'No open tabs found in this run\'s Tarka tab group.' };
+          return { text: 'No open tabs found in this run\'s Tark tab group.' };
         }
         const lines = tabs.map((tab) => {
           const flags = [tab.isMain ? 'main' : '', tab.isActive ? 'active' : ''].filter(Boolean);
@@ -775,7 +819,7 @@ export class TarkaMCPServer {
           return `[${tab.id}]${tag} ${title} - ${url}`;
         });
         return {
-          text: `Open tabs in Tarka group (${tabs.length}):\n${wrapUntrusted('open browser tabs', lines.join('\n'))}`
+          text: `Open tabs in Tark group (${tabs.length}):\n${wrapUntrusted('open browser tabs', lines.join('\n'))}`
         };
       }
 
@@ -792,10 +836,12 @@ export class TarkaMCPServer {
         }
         const switched = await rt.browser.switchTab(targetId);
         if (!switched.ok) return { text: `Error: ${switched.error}`, isError: true };
+        this.lastShotKey.delete(targetId);
         const preview = await this.arrivedPageText(targetId, rt);
-        return {
+        const out: ToolOutcome = {
           text: `Switched active tab to [${targetId}] (${cleanTabText(switched.tab.title) || 'Untitled'}, ${cleanTabText(switched.tab.url)}). The tab was not reloaded.${args?.reason ? ` Reason: ${args.reason}` : ''}${preview}`
         };
+        return await this.attachFreshScreenshot(targetId, out, '\nA fresh screenshot of this tab is attached.');
       }
 
       case 'close_tab': {
@@ -819,10 +865,58 @@ export class TarkaMCPServer {
       }
 
       case 'wait': {
+        const prevFrame = this.frames.get(tabId);
+        const prevShotKey = this.lastShotKey.get(tabId);
+        const prevObsHash = this.lastObservedTextHash.get(tabId);
         const outcome = await this.run(tabId, { action: 'wait', amount: args.amount }, rt);
         if (!outcome.ok) return outcome.result;
         const waited = outcome.exec?.message || 'Waited';
-        return { text: `${waited}${args.reason ? `: ${args.reason}` : ''}` };
+        const base = `${waited}${args.reason ? `: ${args.reason}` : ''}`;
+        const urlChanged = outcome.exec?.effect === 'url_changed';
+        let out: ToolOutcome;
+        if (urlChanged) {
+          this.clearPageCache(tabId);
+          const arrived = await this.arrivedPageText(tabId, rt);
+          out = await this.observed(tabId, `${base}${arrived}`, outcome.exec, false);
+        } else if (outcome.exec?.effectDetail) {
+          out = await this.observed(tabId, base, outcome.exec, false);
+        } else {
+          out = { text: base };
+        }
+        const detail = outcome.exec?.effectDetail;
+        const textChangedDuringWait = detail?.textChanged === true;
+        const obsHashNow = detail?.textHash;
+        const textChangedBeforeWait = Boolean(prevObsHash && obsHashNow && prevObsHash !== obsHashNow);
+        if (obsHashNow) this.lastObservedTextHash.set(tabId, obsHashNow);
+        if (!this.visionUnavailable && !out.image) {
+          let shouldShot = urlChanged || textChangedDuringWait || textChangedBeforeWait;
+          if (!shouldShot && (prevFrame || prevShotKey)) {
+            const live = await this.readLiveState(tabId, rt, this.screenshotDepsFor(tabId)).catch(() => null);
+            if (live) {
+              const liveShotKey = this.shotKeyOf(live.url, live);
+              if (prevShotKey && liveShotKey && liveShotKey !== prevShotKey) {
+                shouldShot = true;
+              } else if (prevFrame && (
+                prevFrame.url !== live.url
+                || Math.abs(prevFrame.scrollX - live.scrollX) > 2
+                || Math.abs(prevFrame.scrollY - live.scrollY) > 2
+                || (prevFrame.sig?.textHash && live.sig?.textHash && prevFrame.sig.textHash !== live.sig.textHash)
+                || (prevFrame.sig?.interactiveHash && live.sig?.interactiveHash && prevFrame.sig.interactiveHash !== live.sig.interactiveHash)
+              )) {
+                shouldShot = true;
+              }
+            }
+          }
+          if (shouldShot) {
+            out = await this.attachFreshScreenshot(tabId, out, '\nThe page updated since your last view: a fresh screenshot is attached.');
+          }
+        } else if (this.visionUnavailable && !urlChanged && textChangedBeforeWait) {
+          const preview = await this.pagePreview().catch(() => '');
+          if (preview && !preview.startsWith('Error:')) {
+            out.text += `\nThe page updated since your last view:\n${preview.slice(0, 1500)}`;
+          }
+        }
+        return out;
       }
 
       case 'go_back':
@@ -837,7 +931,10 @@ export class TarkaMCPServer {
         }
         this.clearPageCache(tabId);
         const how = back ? 'Went back in history' : 'Went forward in history';
-        return { text: `${how}${args?.reason ? `: ${args.reason}` : ''}${this.dialogNote(tabId)}${await this.arrivedPageText(tabId, rt)}` };
+        const out: ToolOutcome = {
+          text: `${how}${args?.reason ? `: ${args.reason}` : ''}${this.dialogNote(tabId)}${await this.arrivedPageText(tabId, rt)}`
+        };
+        return await this.attachFreshScreenshot(tabId, out, '\nA fresh screenshot of this page is attached.');
       }
 
       case 'finish': {
@@ -846,8 +943,10 @@ export class TarkaMCPServer {
         return { text: `TASK_COMPLETE: ${args.answer}`, ...(table ? { table } : {}), outcome: finishOutcomeOf(args.outcome) };
       }
 
-      default:
-        return { text: `Unknown tool: ${name}`, isError: true };
+      default: {
+        const listed = (availableTools && availableTools.length ? availableTools : TOOL_NAMES).join(', ');
+        return { text: `Unknown tool: ${name}. Available tools: ${listed}. Call one of these exact tool names.`, isError: true };
+      }
     }
   }
 
@@ -890,6 +989,29 @@ export class TarkaMCPServer {
     return cdp.sendCommand(tabId, method, params, control);
   }
 
+  private shotKeyOf(
+    url: string,
+    state: {
+      viewportWidth: number;
+      viewportHeight: number;
+      scrollX: number;
+      scrollY: number;
+      sig?: { interactiveHash: string; textHash: string; layoutHash?: string } | null;
+    }
+  ): string | null {
+    if (!state.sig) return null;
+    return JSON.stringify([
+      url,
+      state.sig.interactiveHash,
+      state.sig.textHash,
+      state.sig.layoutHash ?? '',
+      state.scrollX,
+      state.scrollY,
+      state.viewportWidth,
+      state.viewportHeight
+    ]);
+  }
+
   private async takeScreenshot(tabId: number): Promise<ToolOutcome> {
     if (this.visionUnavailable) {
       return {
@@ -912,9 +1034,7 @@ export class TarkaMCPServer {
         { width: shot.imageWidth, height: shot.imageHeight }
       );
       this.frames.set(tabId, tempFrame);
-      const shotKey = shot.sig
-        ? JSON.stringify([tempFrame.url, shot.sig.interactiveHash, shot.sig.textHash, shot.sig.layoutHash ?? '', shot.scrollX, shot.scrollY, shot.viewportWidth, shot.viewportHeight])
-        : null;
+      const shotKey = this.shotKeyOf(tempFrame.url, tempFrame);
       const samePicture = shotKey !== null && this.lastShotKey.get(tabId) === shotKey;
       if (shotKey) this.lastShotKey.set(tabId, shotKey);
       else this.lastShotKey.delete(tabId);
@@ -1088,19 +1208,29 @@ export class TarkaMCPServer {
       .join('');
   }
 
-  private async observed(tabId: number, text: string, exec: ExecResult | undefined): Promise<ToolOutcome> {
-    const urlAfter = exec?.effect === 'url_changed' && exec.urlAfter ? exec.urlAfter : undefined;
+  private async attachFreshScreenshot(tabId: number, result: ToolOutcome, note: string): Promise<ToolOutcome> {
+    if (this.visionUnavailable || result.image) return result;
+    const info = await this.runtime?.browser.tabInfo(tabId).catch(() => null);
+    if (info?.active === false) return result;
+    const shot = await this.takeScreenshot(tabId);
+    if (shot.image && !shot.isError && !shot.text.startsWith(SAME_PICTURE_NOTE)) {
+      result.image = shot.image;
+      result.text += note;
+    }
+    return result;
+  }
+
+  private async observed(tabId: number, text: string, exec: ExecResult | undefined, attachScreenshot = true): Promise<ToolOutcome> {
+    const urlChanged = exec?.effect === 'url_changed';
+    const urlAfter = urlChanged && exec.urlAfter ? exec.urlAfter : undefined;
+    if (exec?.effectDetail?.textHash) this.lastObservedTextHash.set(tabId, exec.effectDetail.textHash);
     const line = observationLine(exec?.effectDetail, urlAfter);
     const result: ToolOutcome = { text: `${text}${this.dialogNote(tabId)}\n${line}` };
-    if (!this.visionUnavailable && isLargeChange(exec?.effectDetail)) {
-      const info = await this.runtime?.browser.tabInfo(tabId).catch(() => null);
-      if (info?.active !== false) {
-        const shot = await this.takeScreenshot(tabId);
-        if (shot.image && !shot.isError) {
-          result.image = shot.image;
-          result.text += '\nThe view changed a lot: a fresh screenshot of it is attached.';
-        }
-      }
+    if (attachScreenshot && shouldAttachActionScreenshot(exec?.effectDetail, urlAfter, urlChanged)) {
+      const note = isLargeChange(exec?.effectDetail)
+        ? '\nThe view changed a lot: a fresh screenshot of it is attached.'
+        : '\nThe view changed: a fresh screenshot of it is attached.';
+      return await this.attachFreshScreenshot(tabId, result, note);
     }
     return result;
   }
@@ -1172,6 +1302,7 @@ export class TarkaMCPServer {
   private lastTyped = new Set<number>();
   private lastTextHash = new Map<number, string>();
   private lastShotKey = new Map<number, string>();
+  private lastObservedTextHash = new Map<number, string>();
   private docIds = new Map<number, string>();
 
 

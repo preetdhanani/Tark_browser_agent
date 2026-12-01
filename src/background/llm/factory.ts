@@ -19,7 +19,7 @@ import type { ChatProvider, ChatTurn, CompletionOptions, LlmSettings, TokenUsage
 const OPENAI_BASE_URL = 'https://api.openai.com';
 const GROQ_BASE_URL = 'https://api.groq.com/openai/v1';
 const OPENROUTER_BASE_URL = 'https://openrouter.ai/api/v1';
-const OPENROUTER_HEADERS = { 'HTTP-Referer': 'https://github.com/preetdhanani/Tarka_browser_agent', 'X-Title': 'Tarka AI Agent' };
+const OPENROUTER_HEADERS = { 'HTTP-Referer': 'https://github.com/preetdhanani/Tark_browser_agent', 'X-Title': 'Tark AI Agent' };
 
 
 export class SystemMessage {

@@ -73,10 +73,18 @@ test('the card: model, window and its source, the bar with the numbers, the note
 
   const reported = contextCardHtml(meterView(ctx({ estimated: false })));
   assert.doesNotMatch(reported, /Estimated/, 'a count the provider reported is not called an estimate');
+  assert.doesNotMatch(reported, /Last run peak/, 'no peak subrow when lastRunPeak is absent or 0');
   assert.match(contextCardHtml(meterView(ctx({ windowSource: 'provider', window: 131072 }))), /128K, from the provider/);
   assert.match(contextCardHtml(meterView(ctx({ windowSource: 'user', window: 1_000_000 }))), /1M, set by you/);
   assert.match(contextCardHtml(meterView(ctx({ summarizedTurns: 3 }))), /3 earlier turns are sent as a summary/);
   assert.match(contextCardHtml(meterView(ctx(), { model: '<b>x</b>' })), /&lt;b&gt;x&lt;\/b&gt;/, 'the model name is escaped');
+
+  const afterRun = contextCardHtml(meterView(ctx({ live: false, used: 6800, window: 1_000_000, lastRunPeak: 35_000, runTokensIn: 1_400_000 })));
+  assert.match(afterRun, /Last run peak/);
+  assert.match(afterRun, /35K \(4%\) · 1\.4M in/);
+  const duringRun = contextCardHtml(meterView(ctx({ live: true, used: 20_000, window: 1_000_000, lastRunPeak: 35_000, runTokensIn: 100_000 })));
+  assert.match(duringRun, /Run peak/);
+  assert.match(duringRun, /35K \(4%\) · 100K in/);
 });
 
 test('Compact is off while a task runs, with no earlier turn, and while compacting', () => {
@@ -153,7 +161,7 @@ test('a Compact after a stopped run: the divider is last, and the stopped run ke
 });
 
 test('the new rules are built from theme tokens only', () => {
-  const rules = ['.composer-ring {', '.ctx-ring-arc {', '.ctx-menu {', '.ctx-bar {', '.ctx-bar-fill {', '.ctx-compact {', '.compact-tag {', '.compact-summary {', '.compact-divider::before,'];
+  const rules = ['.composer-ring {', '.ctx-ring-arc {', '.ctx-menu {', '.ctx-bar {', '.ctx-bar-fill {', '.ctx-subrow {', '.ctx-subrow-label {', '.ctx-compact {', '.compact-tag {', '.compact-summary {', '.compact-divider::before,'];
   for (const rule of rules) {
     const at = CSS.indexOf(rule);
     assert.ok(at >= 0, `${rule} exists`);

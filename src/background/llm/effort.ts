@@ -277,7 +277,7 @@ export function effortSupportOf(settings: LlmSettings): EffortSupport {
     }
   }
   if (listed) return supportOf(listed, 'registry', NOTE_REASONS, registryValues(listed, model), model);
-  return supportOf('none', 'none', 'This model has no reasoning setting that Tarka knows.', undefined, model);
+  return supportOf('none', 'none', 'This model has no reasoning setting that Tark knows.', undefined, model);
 }
 
 function defaultDialectOf(provider: string): EffortDialect {

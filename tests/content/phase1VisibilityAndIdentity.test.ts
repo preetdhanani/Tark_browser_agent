@@ -5,7 +5,7 @@ import { DOMCompressor } from '../../src/content/domCompressor.ts';
 import { findInteractiveElements, INTERACTIVE_SELECTOR, isVisible } from '../../src/content/snapshot.ts';
 import { visibleText } from '../../src/content/pageText.ts';
 import { readableText } from '../../src/content/actions.ts';
-import { TarkaMCPServer } from '../../src/background/mcp/server.ts';
+import { TarkMCPServer } from '../../src/background/mcp/server.ts';
 import type { RunRuntime } from '../../src/background/runner/runtimeRegistry.ts';
 import { fakeChrome } from '../helpers/fakeChrome.ts';
 import { withGlobals } from '../helpers/contentGlobals.ts';
@@ -251,7 +251,7 @@ test('maxElements: 0 leaves elementMap, counter, elements and foundElements unto
   assert.equal(compressor.getElement(1), btn);
 });
 
-test('TarkaMCPServer tracks docId across get_page_elements & find and preserves surviving foundElements lines only on same docId', async (t) => {
+test('TarkMCPServer tracks docId across get_page_elements & find and preserves surviving foundElements lines only on same docId', async (t) => {
   const sentPayloads: any[] = [];
   let currentDocId = 'doc-A';
   const fc = fakeChrome({
@@ -301,7 +301,7 @@ test('TarkaMCPServer tracks docId across get_page_elements & find and preserves 
   const restore = fc.install();
   t.after(restore);
 
-  const server = new TarkaMCPServer();
+  const server = new TarkMCPServer();
   const rt = {
     threadId: '10',
     ownerTabId: 10,
@@ -309,7 +309,7 @@ test('TarkaMCPServer tracks docId across get_page_elements & find and preserves 
     control: { pauseRequested: false, stopRequested: false, stepSignal: () => new AbortController().signal, abortStep: () => {}, isUserAbort: () => false, snapshot: () => ({ pauseRequested: false, stopRequested: false }) },
     tabs: { activeTabId: 10, ownerTabId: 10 },
     windowId: 1,
-    tarkaGroupIds: new Map(),
+    tarkGroupIds: new Map(),
     resumedAfterRestart: false,
     settings: async () => ({}),
     llm: { complete: async () => ({ text: '', provider: 'p', model: 'm', meta: {} }) },

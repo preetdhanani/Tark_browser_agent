@@ -62,11 +62,11 @@ function setup(submit: any) {
       getElement: (id: number) => (id === 1 ? submit : null),
     },
   };
-  const chrome = { runtime: { onMessage: { addListener: (fn: any) => { (globalThis as any).__tarkaFormTargetListener = fn; } } } };
+  const chrome = { runtime: { onMessage: { addListener: (fn: any) => { (globalThis as any).__tarkFormTargetListener = fn; } } } };
   new Function('window', 'document', 'chrome', CONTENT_SRC)(win, doc, chrome);
   return {
     dispatch: (action: string, payload?: any): Promise<any> => new Promise((resolve) => {
-      (globalThis as any).__tarkaFormTargetListener({ action, payload }, {}, (res: any) => resolve(res));
+      (globalThis as any).__tarkFormTargetListener({ action, payload }, {}, (res: any) => resolve(res));
     }),
   };
 }

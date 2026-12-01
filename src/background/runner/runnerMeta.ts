@@ -7,7 +7,8 @@ export interface StorageSessionArea {
 
 export interface RunnerMeta {
   stateVersion: number;
-  tarkaGroupIds: [windowId: number, groupId: number][];
+  tarkGroupIds: [windowId: number, groupId: number][];
+  tarkaGroupIds?: [windowId: number, groupId: number][];
   aliases: number[];
   groupAssigned?: boolean;
   pauseDetach: { tabIds: number[]; at: number } | null;

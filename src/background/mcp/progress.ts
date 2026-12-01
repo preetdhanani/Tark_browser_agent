@@ -26,6 +26,8 @@ export const COORDINATE_GRID = 24;
 
 const READ_TOOLS = new Set(['read_page', 'get_page_elements', 'find', 'take_screenshot', 'web_search', 'fetch_url', 'list_tabs']);
 
+const TAB_TOOLS = new Set(['open_tab', 'switch_tab', 'close_tab']);
+
 const NOT_COUNTED = new Set(['update_plan', 'save_data', 'finish']);
 
 const QUIET_OBSERVATION = /(^|\n)Observation: nothing in view changed/;
@@ -97,7 +99,7 @@ export function repeatHint(tool: string, times: number): string {
     case 'hover':
       return `${head} Hovering there revealed nothing new. Click the element, use find, or take a different approach.`;
     case 'wait':
-      return `${head} Waiting did not change the page. Act on it, or finish with what you know.`;
+      return `${head} Waiting did not change the page. Read the page or take a screenshot to check its state, take another action, or finish if nothing more can progress.`;
     default:
       return `${head} Do not repeat it: choose another tool or another approach.`;
   }
@@ -125,6 +127,10 @@ export class ProgressTracker {
   private sinceProgress = 0;
   private stalls = 0;
   private readPlaces = new Set<string>();
+  private lastUrlByTab = new Map<string, string>();
+  private visitedScrolls = new Map<string, number[]>();
+  private revisitScrollStreak = new Map<string, number>();
+  private actedKeysByTab = new Map<string, Set<string>>();
 
   reset(): void {
     this.steps = [];
@@ -133,6 +139,37 @@ export class ProgressTracker {
     this.sinceProgress = 0;
     this.stalls = 0;
     this.readPlaces.clear();
+    this.lastUrlByTab.clear();
+    this.visitedScrolls.clear();
+    this.revisitScrollStreak.clear();
+    this.actedKeysByTab.clear();
+  }
+
+  private clearScrollVisits(tabScope?: string): void {
+    if (!tabScope) {
+      this.visitedScrolls.clear();
+      this.revisitScrollStreak.clear();
+      return;
+    }
+    this.revisitScrollStreak.delete(tabScope);
+    const prefix = `${tabScope}|`;
+    for (const k of Array.from(this.visitedScrolls.keys())) {
+      if (k.startsWith(prefix)) this.visitedScrolls.delete(k);
+    }
+  }
+
+  private parseScrollMove(text: string): { label: string; dir: 'up' | 'down'; moved: number; top: number; max: number; grew: boolean } | null {
+    const match = /^Scrolled (.+?) (down|up) (\d+)px, now at (\d+) of (\d+)px/.exec(text);
+    if (!match) return null;
+    const dir = match[2] === 'up' ? 'up' : 'down';
+    return {
+      label: match[1],
+      dir,
+      moved: Number(match[3]),
+      top: Number(match[4]),
+      max: Number(match[5]),
+      grew: text.includes('more content loaded below')
+    };
   }
 
   get stepsSinceProgress(): number {
@@ -144,7 +181,7 @@ export class ProgressTracker {
     if (NOT_COUNTED.has(tool)) return false;
     if (/^Error:/.test(text) || /^Refused:/.test(text)) return false;
     if (tool === 'navigate' || tool === 'go_back' || tool === 'go_forward') return verdict !== 'none';
-    if (!READ_TOOLS.has(tool)) return tool !== 'wait' && verdict === 'progress';
+    if (!READ_TOOLS.has(tool)) return verdict === 'progress';
     const place = (key: string) => {
       if (this.readPlaces.has(key)) return false;
       this.readPlaces.add(key);
@@ -191,6 +228,25 @@ export class ProgressTracker {
   record(tool: string, args: Record<string, any> | null | undefined, result: string, ctx: StepContext = {}): ProgressNote {
     const nothing: ProgressNote = { hint: null, reflect: false, stall: 0, noProgressInWindow: this.noProgressInWindow(), repeats: 0 };
     if (ctx.planFirst) return nothing;
+    const tabScope = ctx.tabId !== undefined ? `tab:${ctx.tabId}` : 'default';
+    if (typeof ctx.url === 'string' && ctx.url) {
+      const prevUrl = this.lastUrlByTab.get(tabScope);
+      if (prevUrl !== undefined && prevUrl !== ctx.url) {
+        for (const existing of Array.from(this.noProgressByKey.keys())) {
+          if (ctx.tabId !== undefined ? existing.startsWith(`tab:${ctx.tabId}:`) : !existing.startsWith('tab:')) {
+            this.noProgressByKey.delete(existing);
+          }
+        }
+        this.clearScrollVisits(tabScope);
+        this.actedKeysByTab.delete(tabScope);
+      }
+      this.lastUrlByTab.set(tabScope, ctx.url);
+    }
+    if (ctx.taskProgress) {
+      this.clearScrollVisits(ctx.tabId !== undefined ? tabScope : undefined);
+      if (ctx.tabId !== undefined) this.actedKeysByTab.delete(tabScope);
+      else this.actedKeysByTab.clear();
+    }
     if (NOT_COUNTED.has(tool)) {
       if (tool === 'finish') return nothing;
       return { ...nothing, stall: this.stallOf(tool, args || {}, String(result || ''), 'none', ctx) };
@@ -198,12 +254,45 @@ export class ProgressTracker {
     const rawKey = stepKey(tool, args);
     const key = ctx.tabId !== undefined ? `tab:${ctx.tabId}:${rawKey}` : rawKey;
     const text = String(result || '');
-    const verdict = this.verdictOf(tool, key, text);
+    let verdict = this.verdictOf(tool, key, text);
+    let isScrollRevisit = false;
+    let revisitStreak = 0;
+    if (tool === 'scroll' && !DID_NOT_MOVE.test(text) && !/^(?:Error|Refused):/.test(text)) {
+      const moved = this.parseScrollMove(text);
+      if (moved) {
+        const visitKey = `${tabScope}|${ctx.url || ''}|${moved.label}`;
+        const seen = this.visitedScrolls.get(visitKey) ?? [];
+        if (seen.length === 0) {
+          const origin = Math.max(0, moved.dir === 'down' ? moved.top - moved.moved : moved.top + moved.moved);
+          seen.push(origin);
+        }
+        const nearPx = Math.min(350, Math.max(60, moved.moved));
+        const revisited = !moved.grew && seen.some((prev) => Math.abs(moved.top - prev) < nearPx);
+        if (revisited) {
+          verdict = 'none';
+          isScrollRevisit = true;
+          revisitStreak = (this.revisitScrollStreak.get(tabScope) || 0) + 1;
+          this.revisitScrollStreak.set(tabScope, revisitStreak);
+        } else {
+          seen.push(moved.top);
+          this.visitedScrolls.set(visitKey, seen);
+          this.revisitScrollStreak.delete(tabScope);
+        }
+      }
+    } else if (!READ_TOOLS.has(tool) && !TAB_TOOLS.has(tool) && tool !== 'wait' && verdict === 'progress' && !/^(?:Error|Refused):/.test(text)) {
+      const acted = this.actedKeysByTab.get(tabScope) ?? new Set<string>();
+      const majorViewChange = /(^|\n)(The view changed a lot:|NOW ON:)/.test(text);
+      if (!acted.has(key) || majorViewChange) {
+        acted.add(key);
+        this.actedKeysByTab.set(tabScope, acted);
+        this.clearScrollVisits(tabScope);
+      }
+    }
     const osc = ctx.taskProgress ? null : this.isOscillating(key, text);
     const stall = this.stallOf(tool, args || {}, text, osc ? 'none' : verdict, ctx);
 
     const previous = this.steps[this.steps.length - 1];
-    if (previous && previous.verdict === 'pending') {
+    if (previous && previous.verdict === 'pending' && tool !== 'wait') {
       const unchangedRead = READ_TOOLS.has(tool) && verdict === 'none';
       previous.verdict = unchangedRead ? 'none' : 'progress';
       if (unchangedRead) this.bump(previous.key);
@@ -211,11 +300,11 @@ export class ProgressTracker {
 
     this.steps.push({ tool, key, result: text, verdict });
     let repeats = 0;
-    if (verdict === 'none') repeats = this.bump(key);
+    if (verdict === 'none' && !isScrollRevisit) repeats = this.bump(key);
 
     let consecutiveWaits = 0;
-    if (tool === 'wait') {
-      for (let i = this.steps.length - 1; i >= 0 && this.steps[i].tool === 'wait'; i--) {
+    if (tool === 'wait' && verdict !== 'progress') {
+      for (let i = this.steps.length - 1; i >= 0 && this.steps[i].tool === 'wait' && this.steps[i].verdict !== 'progress'; i--) {
         consecutiveWaits++;
       }
     }
@@ -223,11 +312,19 @@ export class ProgressTracker {
     const inWindow = this.noProgressInWindow();
     const byIdentity = READ_TOOLS.has(tool) || /^Error:/.test(text);
     const times = byIdentity ? repeats + 1 : repeats;
-    let hint: string | null = verdict === 'none' && times >= REPEAT_AT ? repeatHint(tool, times) : null;
+    let hint: string | null = null;
+    if (isScrollRevisit) {
+      if (revisitStreak >= 2) {
+        hint = 'Hint (repeated scroll): you already scrolled through this part of the page without acting or saving data. Use find, an on-page filter/search, scroll direction "top"/"bottom", or finish with what you found.';
+        repeats = revisitStreak;
+      }
+    } else if (verdict === 'none' && times >= REPEAT_AT) {
+      hint = repeatHint(tool, times);
+    }
     if (!hint && osc) {
       hint = `Hint (oscillating): you alternated between ${osc.a} and ${osc.b} twice with the same outcomes. Stop repeating this pair and choose a different approach.`;
       repeats = Math.max(repeats, 2);
-    } else if (!hint && tool === 'wait' && consecutiveWaits >= 4) {
+    } else if (!hint && tool === 'wait' && verdict !== 'progress' && consecutiveWaits >= 4) {
       hint = repeatHint('wait', consecutiveWaits);
       repeats = consecutiveWaits;
     }
@@ -247,7 +344,14 @@ export class ProgressTracker {
   }
 
   private verdictOf(tool: string, key: string, text: string): Verdict {
-    if (tool === 'wait') return 'pending';
+    if (tool === 'wait') {
+      if (/The page updated since your last view:/.test(text)) return 'progress';
+      if (actionChangedNothing(tool, text)) return 'none';
+      if (/(^|\n)Observation: unknown\b/.test(text)) return 'pending';
+      if (/(^|\n)Observation:[^\n]*text in view unknown/.test(text) && !/(url now |focus moved to |scrolled )/.test(text)) return 'pending';
+      if (/\bNOW ON:/.test(text) || /(^|\n)Observation:/.test(text)) return 'progress';
+      return 'pending';
+    }
     if (READ_TOOLS.has(tool)) {
       if (SAME_NOTE.test(text)) return 'none';
       const earlier = [...this.steps].reverse().find((s) => s.key === key);

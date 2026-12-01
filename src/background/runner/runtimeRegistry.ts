@@ -95,7 +95,7 @@ export interface RunRuntime {
   control: RunControl;
   tabs: { activeTabId: number | null; ownerTabId: number; sessionTabs?: ReadonlySet<number> };
   windowId: number | 'default';
-  tarkaGroupIds: Map<number, number>;
+  tarkGroupIds: Map<number, number>;
   resumedAfterRestart: boolean;
   settings(): Promise<Settings>;
   llm: LlmPort;

@@ -3,7 +3,7 @@
  *
  * The AgentRouter calls used to carry a spoofed `User-Agent: claude-cli/...` and `x-app: cli`,
  * set both as header constants and through a declarativeNetRequest session rule for every page's
- * requests to agentrouter.org. Both are gone: the requests identify themselves as Tarka, and the
+ * requests to agentrouter.org. Both are gone: the requests identify themselves as Tark, and the
  * declarativeNetRequest permission left the manifest with its last rule.
  */
 

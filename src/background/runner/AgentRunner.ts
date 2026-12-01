@@ -12,10 +12,10 @@ import { inputDispatcher } from '../browser/input.ts';
 import { cdp } from '../browser/cdp.ts';
 import { lastRuntimeError, getTab, describeRestrictedUrl } from '../browser/tabs.ts';
 import { TOP_FRAME } from '../browser/frames.ts';
-import { ensureTarkaGroup, isTabInScope, groupIdForWindow, type GroupContext } from '../browser/groups.ts';
+import { ensureTarkGroup, isTabInScope, groupIdForWindow, type GroupContext } from '../browser/groups.ts';
 import { openGroupTab, listGroupTabs, closeGroupTab, type SwitchTabResult } from '../browser/tabSession.ts';
 import { takeSnapshot } from '../browser/snapshot.ts';
-import { TarkaMCPClient, idleRequestTokens, type CallUsage } from '../mcp/client.ts';
+import { TarkMCPClient, idleRequestTokens, type CallUsage } from '../mcp/client.ts';
 import { STOPPED_TEXT, partialResultEntry } from '../mcp/historyEntries.ts';
 import { CHAIN_WINDOW_SHARE, COMPACT_PROMPT, COMPACT_SYSTEM, chainTokens, chainTurns, compactionInput, hasEarlierTurn, lastSummary } from '../mcp/chatChain.ts';
 import { normalizeEffort } from '../llm/effort.ts';
@@ -33,6 +33,9 @@ export interface ContextState {
   summarizedTurns: number;
   hasEarlierTurn: boolean;
   compacting: boolean;
+  live?: boolean;
+  lastRunPeak?: number;
+  runTokensIn?: number;
 }
 
 
@@ -89,6 +92,8 @@ export class AgentRunner {
 
   private lastCall: CallUsage | null = null;
 
+  private peakCallTokens = 0;
+
   private compacting = false;
 
   private chatGeneration = 0;
@@ -110,7 +115,7 @@ export class AgentRunner {
 
   private chatSaver = new ChatSaver();
 
-  public tarkaGroupIds = new Map<number, number>();
+  public tarkGroupIds = new Map<number, number>();
   public sessionTabs = new Set<number>();
   public autoApprovePlan = true;
   private groupAssigned = false;
@@ -140,7 +145,7 @@ export class AgentRunner {
   private runtime: RunRuntime;
 
 
-  private mcpClient: TarkaMCPClient | null = null;
+  private mcpClient: TarkMCPClient | null = null;
 
   constructor(ownerTabId: number, windowId: number | 'default' = 'default', options: AgentRunnerOptions = {}) {
     this.ownerTabId = ownerTabId;
@@ -181,7 +186,7 @@ export class AgentRunner {
   private groupContext(): GroupContext {
     return {
       windowId: this.windowId,
-      groupIds: this.tarkaGroupIds,
+      groupIds: this.tarkGroupIds,
       persist: () => this.persistState(),
       isGroupClaimed: this.options.isGroupClaimed
     };
@@ -237,7 +242,7 @@ export class AgentRunner {
     return next;
   }
 
-  get tarkaGroupId(): number | null {
+  get tarkGroupId(): number | null {
     return groupIdForWindow(this.groupContext(), this.windowId);
   }
 
@@ -254,19 +259,19 @@ export class AgentRunner {
       stepSignal: () => {
         activeStepAbort = new AbortController();
         if (pauseReq || stopReq) {
-          activeStepAbort.abort({ tarka: 'user', reason: stopReq ? 'user_stop' : 'user_pause' });
+          activeStepAbort.abort({ tark: 'user', reason: stopReq ? 'user_stop' : 'user_pause' });
         }
         return activeStepAbort.signal;
       },
       abortStep: (reason: string) => {
         if (reason === 'user_pause') pauseReq = true;
         if (reason === 'user_stop') stopReq = true;
-        activeStepAbort?.abort({ tarka: 'user', reason });
+        activeStepAbort?.abort({ tark: 'user', reason });
       },
       isUserAbort: (err: any, signal: AbortSignal) => {
         if (signal?.aborted) {
           const reason = signal.reason as any;
-          if (reason?.tarka === 'user') return true;
+          if (reason?.tark === 'user') return true;
         }
         return false;
       },
@@ -363,7 +368,7 @@ export class AgentRunner {
         });
       },
       isTabInScope: async (tabId: number) => {
-        if (tabId === this.ownerTabId && !this.groupAssigned && this.tarkaGroupIds.size === 0) return true;
+        if (tabId === this.ownerTabId && !this.groupAssigned && this.tarkGroupIds.size === 0) return true;
         return await isTabInScope(this.groupContext(), tabId);
       },
       openTab: async (url: string) => {
@@ -371,7 +376,7 @@ export class AgentRunner {
           url,
           anchorTabId: this._activeTabId,
           ownerTabId: this.ownerTabId,
-          ensureGroup: (id, winId) => this.ensureTarkaGroup(id, winId)
+          ensureGroup: (id, winId) => this.ensureTarkGroup(id, winId)
         });
         if (!result.ok) return result;
         this.adoptTab(result.tab.id);
@@ -380,7 +385,7 @@ export class AgentRunner {
       },
       listTabs: async () => {
         return await listGroupTabs({
-          groupIds: this.tarkaGroupIds.values(),
+          groupIds: this.tarkGroupIds.values(),
           sessionTabs: this.sessionTabs,
           activeTabId: this._activeTabId,
           ownerTabId: this.ownerTabId,
@@ -393,7 +398,7 @@ export class AgentRunner {
           return { ok: false, error: `Tab [${tabId}] does not exist (it may have been closed). Call list_tabs to see open tabs.` };
         }
         if (!(await browser.isTabInScope(tabId))) {
-          return { ok: false, error: `Refused: tab [${tabId}] is outside this run's Tarka tab group. Call list_tabs to see tabs in your group.` };
+          return { ok: false, error: `Refused: tab [${tabId}] is outside this run's Tark tab group. Call list_tabs to see tabs in your group.` };
         }
         const restricted = describeRestrictedUrl(tab.url ?? '');
         if (restricted) {
@@ -414,7 +419,7 @@ export class AgentRunner {
       },
       closeTab: async (tabId: number) => {
         const result = await closeGroupTab(tabId, {
-          groupIds: this.tarkaGroupIds.values(),
+          groupIds: this.tarkGroupIds.values(),
           sessionTabs: this.sessionTabs,
           activeTabId: this._activeTabId,
           ownerTabId: this.ownerTabId,
@@ -444,7 +449,7 @@ export class AgentRunner {
         sessionTabs: this.sessionTabs
       },
       windowId: this.windowId,
-      tarkaGroupIds: this.tarkaGroupIds,
+      tarkGroupIds: this.tarkGroupIds,
       resumedAfterRestart: false,
       settings: () => Storage.getSettings(),
       llm,
@@ -561,7 +566,7 @@ export class AgentRunner {
       if (!this.chatTitle || !this.history.some((row) => row.type === 'user_goal')) this.chatTitle = this.currentTask;
       Logger.event('agent', 'AgentRunner', `Started the task "${this.currentTask}" on tab [${tabId}]`, { task: this.currentTask, tabId, autoApprovePlan: autoApprove !== false });
 
-      await this.ensureTarkaGroup(tabId);
+      await this.ensureTarkGroup(tabId);
 
 
       await this.refreshContext();
@@ -582,6 +587,7 @@ export class AgentRunner {
       this.status = pauseLanded ? 'paused' : 'running';
       this.pauseReason = pauseLanded ? 'user' : null;
       this.stepCount = 0;
+      this.currentPhase = '';
 
 
       this.autoApprovePlan = autoApprove !== false;
@@ -607,10 +613,11 @@ export class AgentRunner {
       this.effort = { requested: level, level, suggestedBy: requestedEffort ? 'user' : 'default' };
 
       this.lastCall = null;
+      this.peakCallTokens = 0;
 
       this.approvedOrigins.clear();
       this.runStats = { level: level as Level, modelCalls: 0, stepsUsed: 0, tokensIn: 0, tokensOut: 0 };
-      this.mcpClient = new TarkaMCPClient(this.runtime, this);
+      this.mcpClient = new TarkMCPClient(this.runtime, this);
 
 
       await this.mcpClient.startTask(userPrompt, { startPaused: this.status === 'paused', effort: level });
@@ -682,7 +689,7 @@ export class AgentRunner {
       if (this.taskClaimed) {
         this.stopDuringClaim = true;
 
-        this.compactAbort?.abort({ tarka: 'user', reason: 'user_stop' });
+        this.compactAbort?.abort({ tark: 'user', reason: 'user_stop' });
         this.notifyStateChange({ stopped: true });
         return { success: true };
       }
@@ -816,6 +823,7 @@ export class AgentRunner {
     if (row) this.history.push(withRunData(row, { records: this.runRecords, planSteps: this.planSteps, pageUrl: this.runPageUrl, runStats: this.runStats }));
     this.runRecords = [];
     this.status = status;
+    this.currentPhase = '';
     this.pauseReason = null;
     this.pendingApproval = null;
     this.notifyStateChange(status === 'stopped' ? { stopped: true } : undefined);
@@ -865,6 +873,7 @@ export class AgentRunner {
 
     this.chatGeneration += 1;
     this.lastCall = null;
+    this.peakCallTokens = 0;
     this.runStats = null;
     this.approvedOrigins.clear();
 
@@ -877,6 +886,7 @@ export class AgentRunner {
     this.runPageUrl = '';
     this.history = [];
     this.currentTask = '';
+    this.currentPhase = '';
     this.planSteps = [];
     this.pendingApproval = null;
     this.status = 'idle';
@@ -904,7 +914,7 @@ export class AgentRunner {
       pendingConfirm: this.pendingConfirm,
       stateVersion: this.stateVersion,
       bootId: this.bootId,
-      tarkaGroupId: this.tarkaGroupId,
+      tarkGroupId: this.tarkGroupId,
       effort: this.effort,
       effortProfile: this.effortProfile,
       runStats: this.runStats,
@@ -935,6 +945,7 @@ export class AgentRunner {
     this.pendingApproval = null;
     this.pendingConfirm = null;
     this.lastCall = null;
+    this.peakCallTokens = 0;
     this.runStats = null;
     this.approvedOrigins.clear();
     this.runtime.typedTexts = [];
@@ -953,6 +964,7 @@ export class AgentRunner {
     this.history = fitSnapshot({ ...this.runSnapshot(), history }).history;
     this.planSteps = planSteps;
     this.currentTask = saved.task || '';
+    this.currentPhase = '';
     this.status = 'idle';
     this.pauseReason = null;
     this.stepCount = stepCountOf(this.history);
@@ -964,6 +976,10 @@ export class AgentRunner {
   }
 
 
+  get contextWindowTokens(): number {
+    return this.contextWindow.tokens;
+  }
+
   contextState(): ContextState {
     const live = (this.status === 'running' || this.status === 'paused') && this.lastCall !== null;
     const empty = this.history.length === 0;
@@ -974,13 +990,17 @@ export class AgentRunner {
       estimated: live ? this.lastCall!.estimated : !empty,
       summarizedTurns: lastSummary(this.history)?.summarizedTurns ?? 0,
       hasEarlierTurn: hasEarlierTurn(this.history),
-      compacting: this.compacting
+      compacting: this.compacting,
+      live,
+      lastRunPeak: this.peakCallTokens,
+      runTokensIn: this.runStats?.tokensIn ?? 0
     };
   }
 
 
   noteUsage(usage: CallUsage): void {
     this.lastCall = { ...usage };
+    this.peakCallTokens = Math.max(this.peakCallTokens, usage.promptTokens);
     if (this.runStats) {
       this.runStats = {
         ...this.runStats,
@@ -1077,7 +1097,7 @@ export class AgentRunner {
   async persistState() {
     await this.meta.writeImmediate({
       stateVersion: this.stateVersion,
-      tarkaGroupIds: Array.from(this.tarkaGroupIds.entries()) as [number, number][],
+      tarkGroupIds: Array.from(this.tarkGroupIds.entries()) as [number, number][],
       aliases: Array.from(this.sessionTabs).filter((id) => id !== this.ownerTabId),
       groupAssigned: this.groupAssigned,
       pauseDetach: null,
@@ -1086,8 +1106,8 @@ export class AgentRunner {
   }
 
 
-  async ensureTarkaGroup(tabId: number, explicitWindowId?: number) {
-    const groupId = await ensureTarkaGroup(this.groupContext(), tabId, explicitWindowId);
+  async ensureTarkGroup(tabId: number, explicitWindowId?: number) {
+    const groupId = await ensureTarkGroup(this.groupContext(), tabId, explicitWindowId);
     if (groupId) {
       const wasAssigned = this.groupAssigned;
       this.groupAssigned = true;
@@ -1184,6 +1204,7 @@ export class AgentRunner {
       pauseReason: this.pauseReason,
       stateVersion: this.stateVersion,
       lastCall: this.lastCall,
+      peakCallTokens: this.peakCallTokens,
       runStats: this.runStats,
       chatId: this.chatId,
       chatTitle: this.chatTitle,
@@ -1217,8 +1238,8 @@ export class AgentRunner {
 
   private restoreGroupMap(entries: Array<[number, number]>): void {
     for (const [windowId, groupId] of entries) {
-      if (typeof windowId === 'number' && typeof groupId === 'number' && !this.tarkaGroupIds.has(windowId)) {
-        this.tarkaGroupIds.set(windowId, groupId);
+      if (typeof windowId === 'number' && typeof groupId === 'number' && !this.tarkGroupIds.has(windowId)) {
+        this.tarkGroupIds.set(windowId, groupId);
       }
     }
   }
@@ -1238,6 +1259,7 @@ export class AgentRunner {
         this.pauseReason = run.pauseReason ?? null;
         this.stateVersion = Math.max(this.stateVersion, Number(run.stateVersion) || 0);
         this.lastCall = run.lastCall && typeof run.lastCall.promptTokens === 'number' ? run.lastCall : null;
+        this.peakCallTokens = typeof run.peakCallTokens === 'number' ? run.peakCallTokens : (this.lastCall?.promptTokens ?? 0);
         this.runStats = run.runStats ?? null;
         if (typeof run.chatId === 'string' && run.chatId) this.chatId = run.chatId;
         this.chatTitle = typeof run.chatTitle === 'string' ? run.chatTitle : '';
@@ -1259,8 +1281,9 @@ export class AgentRunner {
 
 
       if (saved) {
-        this.restoreGroupMap(saved.tarkaGroupIds || []);
-        if (saved.groupAssigned === true || (saved.tarkaGroupIds && saved.tarkaGroupIds.length > 0)) {
+        const savedGroups = saved.tarkGroupIds ?? saved.tarkaGroupIds ?? [];
+        this.restoreGroupMap(savedGroups);
+        if (saved.groupAssigned === true || savedGroups.length > 0) {
           this.groupAssigned = true;
         }
         const aliases = Array.isArray(saved.aliases) ? saved.aliases : [];

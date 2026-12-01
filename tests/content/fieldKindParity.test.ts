@@ -36,11 +36,11 @@ function makeListener(): { dispatch: (action: string, payload?: any) => Promise<
     removeEventListener: () => {},
     getComputedStyle: () => ({}),
   };
-  const chrome = { runtime: { onMessage: { addListener: (fn: any) => { (globalThis as any).__tarkaParityListener = fn; } } } };
+  const chrome = { runtime: { onMessage: { addListener: (fn: any) => { (globalThis as any).__tarkParityListener = fn; } } } };
   new Function('window', 'document', 'chrome', CONTENT_SRC)(window, document, chrome);
   return {
     dispatch: (action: string, payload?: any) => new Promise((resolve) => {
-      (globalThis as any).__tarkaParityListener({ action, payload }, {}, (res: any) => resolve(res));
+      (globalThis as any).__tarkParityListener({ action, payload }, {}, (res: any) => resolve(res));
     }),
   };
 }
@@ -138,11 +138,11 @@ test('the content.js classifier matches perception.ts computeFieldKind on every 
       removeEventListener: () => {},
       getComputedStyle: () => ({}),
     };
-    const chrome2 = { runtime: { onMessage: { addListener: (fn: any) => { (globalThis as any).__tarkaParityListener = fn; } } } };
+    const chrome2 = { runtime: { onMessage: { addListener: (fn: any) => { (globalThis as any).__tarkParityListener = fn; } } } };
     new Function('window', 'document', 'chrome', CONTENT_SRC)(window2, document2, chrome2);
-    await (globalThis as any).__tarkaParityListener({ action: 'EFFECT_PROBE_BEGIN' }, {}, () => {});
+    await (globalThis as any).__tarkParityListener({ action: 'EFFECT_PROBE_BEGIN' }, {}, () => {});
     const res: any = await new Promise((resolve) => {
-      (globalThis as any).__tarkaParityListener({ action: 'EFFECT_PROBE_END' }, {}, (r: any) => resolve(r));
+      (globalThis as any).__tarkParityListener({ action: 'EFFECT_PROBE_END' }, {}, (r: any) => resolve(r));
     });
     const got = res?.detail?.focus?.fieldKind;
     assert.equal(got, expected, `case "${name}": content.js said ${JSON.stringify(got)}, perception.ts says ${JSON.stringify(expected)}`);

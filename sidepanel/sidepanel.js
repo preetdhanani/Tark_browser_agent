@@ -8,6 +8,7 @@ import { renderActionConfirmationCard } from './cards.js';
 import { BRAND_MARK } from './brand.js';
 import { contextCardHtml, contextWindowHint, meterView, ringSvg } from './contextMeter.js';
 import { formatTokens, parseTokenCount } from '../src/shared/tokens.ts';
+import { summarizeThinking } from '../src/shared/thinkingSummary.ts';
 import { logEntryHtml, logMatchesFilter, parseLogData, treeStateKey } from './logView.js';
 
 import {
@@ -1010,7 +1011,7 @@ function connectPort() {
     try {
 
 
-      const base = hasConnectedBefore ? 'tarka_sidepanel' : 'tarka_sidepanel_fresh';
+      const base = hasConnectedBefore ? 'tark_sidepanel' : 'tark_sidepanel_fresh';
       hasConnectedBefore = true;
       const portName = myTabId !== null ? `${base}:${myTabId}` : base;
       backgroundPort = chrome.runtime.connect({ name: portName });
@@ -1064,7 +1065,7 @@ function followRunToTab(payload) {
   if (!payload || typeof payload.tabId !== 'number' || payload.fromTabId !== myTabId) return;
   if (!chrome.sidePanel || !chrome.sidePanel.open) return;
   chrome.sidePanel.open({ tabId: payload.tabId }).catch((err) => {
-    appendLocalLog('WARN', 'Sidepanel', `[PANEL_HANDOFF_FAILED] The task moved to tab [${payload.tabId}], but the panel could not follow it there (${err.message}). Click the Tarka icon on that tab to see the run.`);
+    appendLocalLog('WARN', 'Sidepanel', `[PANEL_HANDOFF_FAILED] The task moved to tab [${payload.tabId}], but the panel could not follow it there (${err.message}). Click the Tark icon on that tab to see the run.`);
   });
 }
 
@@ -1145,7 +1146,7 @@ function checkWorkerBuild() {
     if (reload) reload.onclick = () => chrome.runtime.reload();
     if (stale && !staleWorkerLogged) {
       staleWorkerLogged = true;
-      appendLocalLog('WARN', 'Sidepanel', `[STALE_WORKER] The panel is build ${BUILD_STAMP}, the background worker is ${workerBuild ? `build ${workerBuild}` : 'an older build'}. Reload Tarka to run the new version.`);
+      appendLocalLog('WARN', 'Sidepanel', `[STALE_WORKER] The panel is build ${BUILD_STAMP}, the background worker is ${workerBuild ? `build ${workerBuild}` : 'an older build'}. Reload Tark to run the new version.`);
     }
   });
 }
@@ -1527,7 +1528,7 @@ function initEventListeners() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `tarka-logs-${new Date().toISOString().slice(0,10)}.txt`;
+    a.download = `tark-logs-${new Date().toISOString().slice(0,10)}.txt`;
     a.click();
     URL.revokeObjectURL(url);
   });
@@ -1940,7 +1941,7 @@ function renderEmptyState() {
           ${BRAND_MARK}
         </div>
         <h3>What would you like to automate?</h3>
-        <p>Enter a task below. Tarka will read the page, index elements, and execute browser actions step-by-step.</p>
+        <p>Enter a task below. Tark will read the page, index elements, and execute browser actions step-by-step.</p>
         <div class="sample-prompts">
           <span class="sample-chip" data-prompt="Search Google for open-source AI browser frameworks">${ICONS.search} Search Google for AI agents</span>
           <span class="sample-chip" data-prompt="Find top trending repositories on GitHub for python">${ICONS.star} Top Python GitHub repos</span>
@@ -2415,7 +2416,7 @@ function buildTurns(history) {
       turns.push(cur);
     }
     if (item.type === 'agent_response' && item.action) {
-      cur.entries.push({ kind: 'action', idx, action: item.action, thought: item.thought || '', outcome: null });
+      cur.entries.push({ kind: 'action', idx, action: item.action, thought: item.thought || '', reasoning: item.reasoning || '', outcome: null });
     } else if (item.type === 'execution_result') {
 
       for (let i = cur.entries.length - 1; i >= 0; i--) {
@@ -2584,7 +2585,7 @@ const NOTE_SEVERITY_RANK = { lie: 0, gap: 1, soft: 2 };
 const NOTE_SEVERITY_LABEL = { lie: 'Problem', gap: 'Gap', soft: 'Note' };
 
 const AUDIT_SUBTITLE = {
-  unverified: 'Some parts of this answer could not be checked against the pages Tarka read.',
+  unverified: 'Some parts of this answer could not be checked against the pages Tark read.',
   partial: 'Not every source was checked.'
 };
 const UNCONFIRMED_NOTICE = 'The model replied in plain text instead of finishing the task.';
@@ -3001,10 +3002,10 @@ function renderPartialCard(turn) {
 
 
 const ENGINE_BANNERS = [
-  'WARNING - UNVERIFIED ANSWER: parts of this answer are not backed by any page Tarka read. See the notes at the end.',
+  'WARNING - UNVERIFIED ANSWER: parts of this answer are not backed by any page Tark read. See the notes at the end.',
   'PARTIAL ANSWER: not every source was checked. See the notes at the end.'
 ];
-const ENGINE_SECTION = '\n\n---\nVerification notes (written by Tarka, not by the model)';
+const ENGINE_SECTION = '\n\n---\nVerification notes (written by Tark, not by the model)';
 
 function withoutEngineNotes(answer) {
   let text = String(answer == null ? '' : answer);
@@ -3055,7 +3056,7 @@ function renderPlanApprovalCard(pendingApproval) {
       <span class="plan-approval-icon">${ICONS.layers}</span>
       <div class="plan-approval-copy">
         <div class="plan-approval-title">Here is my plan</div>
-        <div class="plan-approval-lead">Approve it and Tarka will start working.</div>
+        <div class="plan-approval-lead">Approve it and Tark will start working.</div>
       </div>
     </div>
     <ol class="plan-approval-steps">${steps.map((step) => `<li>${escapeHtml(step)}</li>`).join('')}</ol>
@@ -3165,9 +3166,13 @@ function renderTurns(history, status, currentPhase, pendingApproval = null, pend
       const bad = !!(e.outcome && e.outcome.success === false) && !refused;
 
       const pending = isLive && !e.outcome && !(e.action.action === 'finish' && turn.answer);
-      const why = e.thought
-        ? `<div class="act-why" ${shown ? '' : 'hidden'}>${escapeHtml(e.thought)}</div>`
-        : '';
+      const thinking = summarizeThinking(e.thought, e.reasoning);
+      const expandable = thinking.truncated;
+      const why = !thinking.preview
+        ? ''
+        : expandable
+          ? `<div class="act-why act-why-preview act-why-expandable" data-row="${key}" ${shown ? 'hidden' : ''}>${escapeHtml(thinking.preview)} <span class="act-why-more">more</span></div><div class="act-why act-why-full act-why-expandable" data-row="${key}" ${shown ? '' : 'hidden'}>${escapeHtml(thinking.full)} <span class="act-why-more">less</span></div>`
+          : `<div class="act-why act-why-preview">${escapeHtml(thinking.preview)}</div>`;
       const state = bad ? `<span class="act-state bad">${ICONS.cross}</span>`
                   : pending ? '<span class="act-state live"></span>'
                   : '';
@@ -3178,7 +3183,7 @@ function renderTurns(history, status, currentPhase, pendingApproval = null, pend
         ? shotSlotHtml(e.outcome.imageId, e.outcome.imageWidth, e.outcome.imageHeight)
         : '';
       return `<div class="act-item">
-          <div class="act-row${bad ? ' bad' : ''}${refused ? ' refused' : ''}${e.thought ? ' has-why' : ''}" data-row="${key}" ${e.thought ? 'role="button" tabindex="0"' : ''}>
+          <div class="act-row${bad ? ' bad' : ''}${refused ? ' refused' : ''}${expandable ? ' has-why' : ''}" data-row="${key}" ${expandable ? `role="button" tabindex="0" aria-expanded="${shown}"` : ''}>
             <span class="act-ico">${d.icon}</span>
             <span class="act-text">${d.text}${detail}</span>
             ${state}
@@ -3284,15 +3289,20 @@ function initTimelineInteraction() {
       if (nowOpen) keepIfLast(head);
       return true;
     }
-    const row = target.closest('.act-row.has-why');
-    if (row) {
-      const key = row.getAttribute('data-row');
-      const why = row.parentElement.querySelector('.act-why');
-      if (!why) return true;
-      const show = why.hidden;
-      why.hidden = !show;
-      if (show) expandedRows.add(key); else expandedRows.delete(key);
-      if (show) keepIfLast(row);
+    const trigger = target.closest('.act-row.has-why, .act-why-expandable');
+    if (trigger) {
+      const item = trigger.closest('.act-item');
+      const key = trigger.getAttribute('data-row');
+      const previewEl = item && item.querySelector('.act-why-preview');
+      const fullEl = item && item.querySelector('.act-why-full');
+      if (!previewEl || !fullEl) return true;
+      const showFull = fullEl.hidden;
+      fullEl.hidden = !showFull;
+      previewEl.hidden = showFull;
+      const rowBtn = item.querySelector('.act-row.has-why');
+      if (rowBtn) rowBtn.setAttribute('aria-expanded', String(showFull));
+      if (showFull) expandedRows.add(key); else expandedRows.delete(key);
+      if (showFull) keepIfLast(trigger);
       return true;
     }
     return false;

@@ -790,7 +790,7 @@ export function fakeDom(options: FakeDomOptions): FakeDom {
         if (!el) return gone(id);
         const kind = computeFieldKind(el);
         if (kind && ['password', 'cc', 'otp'].includes(kind)) {
-          return { success: false, error: 'Refused by security policy: Tarka never clicks or types into password, card or one-time-code fields.' };
+          return { success: false, error: 'Refused by security policy: Tark never clicks or types into password, card or one-time-code fields.' };
         }
         const tag = el.tag.toLowerCase();
         if (!el.disabled) {
@@ -805,7 +805,7 @@ export function fakeDom(options: FakeDomOptions): FakeDom {
         if (!el) return gone(id);
         const kind = computeFieldKind(el);
         if (kind && ['password', 'cc', 'otp'].includes(kind)) {
-          return { success: false, error: 'Refused by security policy: Tarka never clicks or types into password, card or one-time-code fields.' };
+          return { success: false, error: 'Refused by security policy: Tark never clicks or types into password, card or one-time-code fields.' };
         }
         const tag = el.tag.toLowerCase();
         if (tag === 'select') throw violation(`fakeDom: typing into element [${String(id)}], a <select>, is not simulated - script the EXECUTE_ACTION answer with fc.dom.on(tabId, 'EXECUTE_ACTION', ...) for this test`);
@@ -829,7 +829,8 @@ export function fakeDom(options: FakeDomOptions): FakeDom {
       case 'scroll':
       case 'scroll_target':
       case 'scroll_measure':
-      case 'scroll_fallback': {
+      case 'scroll_fallback':
+      case 'scroll_jump': {
         // The real content script's scroll verbs (src/content/actions.ts) on a page that is its own
         // scroll box: the position is scrollY, its end is pageHeight - viewportHeight.
         const viewportHeight = doc.page.viewportHeight ?? DEFAULT_VIEWPORT_HEIGHT;
@@ -848,6 +849,10 @@ export function fakeDom(options: FakeDomOptions): FakeDom {
         if (action === 'scroll_measure') return { success: true, result: { ...position() } };
         if (action === 'scroll_fallback') {
           moveBy(Number(payload.delta) || 0);
+          return { success: true, result: { ...position() } };
+        }
+        if (action === 'scroll_jump') {
+          doc.scrollY = payload.to === 'top' ? 0 : furthest;
           return { success: true, result: { ...position() } };
         }
         const before = position();
@@ -912,7 +917,7 @@ export function fakeDom(options: FakeDomOptions): FakeDom {
         // doc-scoped id space, so click and type resolve them.
         const query = typeof payload.query === 'string' ? payload.query.trim() : '';
         if (!query) {
-          return { success: false, error: 'find_element needs a query: the plain words to look for, such as "next page".' };
+          return { success: false, error: 'find needs a query: the plain words to look for, such as "next page".' };
         }
         const viewportHeight = doc.page.viewportHeight ?? DEFAULT_VIEWPORT_HEIGHT;
         const records: Array<FindCandidate<ElementSpec>> = doc.elements.map((el) => {

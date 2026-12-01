@@ -389,3 +389,59 @@ test('executeAction - an existing tab with no URL yet keeps the loading wording'
   assert.match(res.error || '', /not finished loading/);
   assert.doesNotMatch(res.error || '', /no longer exists/);
 });
+
+test('executeAction - wait runs probe before/after sleep and detects DOM or URL changes', async () => {
+  const calls: string[] = [];
+  const domRes = await executeAction(101, { action: 'wait', amount: 2 }, {
+    tabInfo: async () => ({ url: 'https://app.example.com/', title: 'App', windowId: 1, groupId: 0, status: 'complete' }),
+    beginProbe: async () => { calls.push('beginProbe'); },
+    sleep: async (ms: number) => { calls.push(`sleep:${ms}`); },
+    readProbe: async () => {
+      calls.push('readProbe');
+      return {
+        base: true,
+        url: 'https://app.example.com/',
+        urlChanged: false,
+        focus: null,
+        focusChanged: false,
+        scroll: { x: 0, y: 0 },
+        scrollChanged: false,
+        container: null,
+        textHash: 'h2',
+        textChanged: true,
+        added: 'Accepted',
+        removed: 'Pending',
+        changedChars: 8,
+      };
+    },
+  });
+  assert.equal(domRes.success, true);
+  assert.equal(domRes.effect, 'dom_changed');
+  assert.equal(domRes.effectDetail?.added, 'Accepted');
+  assert.deepEqual(calls, ['beginProbe', 'sleep:2000', 'readProbe']);
+
+  let url = 'https://app.example.com/1';
+  const navRes = await executeAction(101, { action: 'wait', amount: 1 }, {
+    tabInfo: async () => ({ url, title: 'App', windowId: 1, groupId: 0, status: 'complete' }),
+    beginProbe: async () => {},
+    sleep: async () => { url = 'https://app.example.com/2'; },
+    waitForTabComplete: async () => { url = 'https://app.example.com/final'; },
+    waitDomQuiet: async () => {},
+    readProbe: async () => { throw new Error('should not readProbe after url_changed'); },
+  });
+  assert.equal(navRes.success, true);
+  assert.equal(navRes.effect, 'url_changed');
+  assert.equal(navRes.urlAfter, 'https://app.example.com/final');
+
+  const controller = new AbortController();
+  let probedAfterAbort = false;
+  const aborted = await executeAction(101, { action: 'wait', amount: 2 }, {
+    signal: controller.signal,
+    tabInfo: async () => ({ url: 'https://app.example.com/', title: 'App', windowId: 1, groupId: 0, status: 'complete' }),
+    beginProbe: async () => {},
+    sleep: async () => { controller.abort(); },
+    readProbe: async () => { probedAfterAbort = true; return null; },
+  });
+  assert.equal(aborted.success, false);
+  assert.equal(probedAfterAbort, false);
+});

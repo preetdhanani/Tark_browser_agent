@@ -1,5 +1,5 @@
 /**
- * The Tarka mark: a yantra, two interlocked triangles around one lit dot, in two places.
+ * The Tark mark: a yantra, two interlocked triangles around one lit dot, in two places.
  *
  * The header mark is in the static HTML, and the mark in the middle of the panel is written by
  * the renderer in sidepanel.js, because that whole block is rebuilt when a session is cleared.
@@ -42,7 +42,7 @@ test('brand: the header carries the mark next to the name', () => {
     'the header logo must be the mark from sidepanel/brand.js'
   );
   assert.ok(
-    /<h1>Tarka<\/h1>/.test(HTML),
+    /<h1>Tark<\/h1>/.test(HTML),
     'the name next to the mark must still be there'
   );
 });

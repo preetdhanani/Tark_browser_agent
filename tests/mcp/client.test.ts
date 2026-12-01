@@ -14,7 +14,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Logger } from '../../src/shared/logger.ts';
 
-import { PLAN_FIRST_TEXT, TarkaMCPClient } from '../../src/background/mcp/client.ts';
+import { PLAN_FIRST_TEXT, TarkMCPClient } from '../../src/background/mcp/client.ts';
 import { REFLECTION_TEXT, REPEAT_HINT_PREFIX } from '../../src/background/mcp/progress.ts';
 import type { RunRecorder } from '../../src/background/mcp/client.ts';
 import { cdp } from '../../src/background/browser/cdp.ts';
@@ -90,7 +90,7 @@ function makeRuntime(activeTabId: number | null = 101): RunRuntime {
     },
     tabs: { activeTabId, ownerTabId: 101 },
     windowId: 1,
-    tarkaGroupIds: new Map(),
+    tarkGroupIds: new Map(),
     resumedAfterRestart: false,
     settings: async () => ({ provider: 'openrouter', model: 'test-model', maxSteps: 20, actionDelayMs: 1 } as any),
     llm: { complete: async () => ({ text: '', provider: 'p', model: 'm', meta: {} }) },
@@ -169,7 +169,7 @@ function withClient(t: any, options: { replies: Array<Record<string, unknown>>; 
 
   const runtime = makeRuntime();
   const rec = makeRecorder({ autoApprovePlan: options.autoApprovePlan });
-  const client = new TarkaMCPClient(runtime, rec.recorder);
+  const client = new TarkMCPClient(runtime, rec.recorder);
   return { fc, site, client, rec, requests, runtime };
 }
 
@@ -1076,4 +1076,52 @@ test('every model call reports its tokens to the runner: the provider\'s count, 
   assert.deepEqual(usages[0], { promptTokens: 4321, outputTokens: 12, estimated: false });
   assert.equal(usages[1].estimated, true, 'no usage from the provider: an estimate');
   assert.ok(usages[1].promptTokens > 1000, `the estimate counts the system prompt, the tools and the history: ${usages[1].promptTokens}`);
+});
+
+test('tool name normalization strips accidental prefixes even at step limit, textNudged resets after recovery, and reasoning persists past update_plan', async (t) => {
+  const phases: string[] = [];
+  const { client, rec } = withClient(t, {
+    settings: { maxSteps: 4 },
+    replies: [
+      {
+        choices: [{
+          index: 0,
+          message: {
+            role: 'assistant',
+            content: '',
+            reasoning_content: 'First make a plan, then read the page text carefully to see the price.',
+            tool_calls: [
+              { id: 'c1', type: 'function', function: { name: 'update_plan', arguments: JSON.stringify({ plan: ['Read page'], reason: 'Plan' }) } },
+              { id: 'c2', type: 'function', function: { name: 'functions.read_page', arguments: JSON.stringify({ reason: 'Read items' }) } }
+            ]
+          },
+          finish_reason: 'tool_calls'
+        }]
+      },
+      textReply('Thinking aloud before checking again.'),
+      toolCall('default_api.read_page', { reason: 'Re-read page' }, 'c3'),
+      textReply('Almost done, let me summarize.'),
+      toolCall('read_page', { reason: 'One final check before finishing' }, 'c4'),
+      {
+        choices: [{
+          index: 0,
+          message: {
+            role: 'assistant',
+            content: '',
+            tool_calls: [{ id: 'c5', type: 'function', function: { name: 'functions.finish', arguments: JSON.stringify({ outcome: 'done', answer: 'Item 42 costs 99 USD.' }) } }]
+          },
+          finish_reason: 'tool_calls'
+        }]
+      }
+    ]
+  });
+  (client as any).runtime.emit.setPhase = (text: string) => { phases.push(text); };
+
+  await client.startTask('Check item 42');
+  const responses = rowsOfType(rec.history, 'agent_response');
+  assert.equal(responses[0].reasoning, 'First make a plan, then read the page text carefully to see the price.');
+  assert.ok(phases.length > 0, 'live phase preview emitted');
+  const finish = rowsOfType(rec.history, 'finish')[0];
+  assert.equal(finish.outcome, 'done');
+  assert.equal(finish.answer, 'Item 42 costs 99 USD.');
 });

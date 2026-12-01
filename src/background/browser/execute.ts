@@ -16,6 +16,7 @@ export interface ExecuteActionDeps {
   waitDomQuiet?: (tabId: number, quietMs: number, maxMs: number) => Promise<void>;
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   actionDelayMs?: number;
+  beginProbe?: (tabId: number) => Promise<void>;
   readProbe?: (tabId: number) => Promise<EffectDetail | null>;
   isTabInScope?: (tabId: number) => Promise<boolean>;
 }
@@ -72,11 +73,13 @@ export async function executeAction(
   }
 
   const readTab = deps.tabInfo ?? (deps.runRuntime ? deps.runRuntime.browser.tabInfo : null);
+  let initialTabUrl = '';
   if (readTab) {
     const tabInfo = await readTab(tabId).catch(() => null);
     if (!tabInfo) {
       return { success: false, error: tabGoneText(tabId), via: 'background', effect: 'none' };
     }
+    initialTabUrl = tabInfo.url ?? '';
     const restricted = describeRestrictedUrl(tabInfo.url ?? '');
     if (restricted) {
       return { success: false, error: `Refused by security policy: ${restricted}`, via: 'background', effect: 'none' };
@@ -114,34 +117,10 @@ export async function executeAction(
     }
   }
 
-  if (verb === 'wait') {
-    const rawWait = Number((action as any).amount ?? (action as any).seconds ?? 1);
-    const waitSec = Number.isFinite(rawWait) ? Math.min(5, Math.max(1, rawWait)) : 1;
-    const sleepFn =
-      deps.sleep ??
-      ((ms: number, sig?: AbortSignal) =>
-        deps.runRuntime?.clock ? deps.runRuntime.clock.sleep(ms, sig) : new Promise<void>((r) => setTimeout(r, ms)));
-    try {
-      await sleepFn(waitSec * 1000, signal);
-    } catch (err: any) {
-      if (signal?.aborted) {
-        return { success: false, error: 'Action aborted', via: 'background', effect: 'none' };
-      }
-      throw err;
-    }
-    return { success: true, message: `Waited ${waitSec}s`, via: 'background', effect: 'none' };
-  }
-
   const getTabUrl = async (tId: number): Promise<string> => {
-    if (deps.tabInfo) {
-      const info = await deps.tabInfo(tId).catch(() => null);
-      return info?.url ?? '';
-    }
-    if (deps.runRuntime) {
-      const info = await deps.runRuntime.browser.tabInfo(tId).catch(() => null);
-      return info?.url ?? '';
-    }
-    return '';
+    if (!readTab) return '';
+    const info = await readTab(tId).catch(() => null);
+    return info?.url ?? '';
   };
 
   const waitComplete = async (tId: number, ms: number): Promise<void> => {
@@ -159,6 +138,49 @@ export async function executeAction(
       await deps.runRuntime.browser.waitDomQuiet(tId, quietMs, maxMs).catch(() => {});
     }
   };
+
+  if (verb === 'wait') {
+    const urlBefore = initialTabUrl || (await getTabUrl(tabId));
+    const starter = deps.beginProbe ?? (deps.dispatchAction ? null : (tId: number) => inputDispatcher.beginProbe(tId));
+    if (starter) await starter(tabId).catch(() => undefined);
+    const rawWait = Number((action as any).amount ?? (action as any).seconds ?? 1);
+    const waitSec = Number.isFinite(rawWait) ? Math.min(5, Math.max(1, rawWait)) : 1;
+    const sleepFn =
+      deps.sleep ??
+      ((ms: number, sig?: AbortSignal) =>
+        deps.runRuntime?.clock ? deps.runRuntime.clock.sleep(ms, sig) : new Promise<void>((r) => setTimeout(r, ms)));
+    try {
+      await sleepFn(waitSec * 1000, signal);
+    } catch (err: any) {
+      if (signal?.aborted) {
+        return { success: false, error: 'Action aborted', via: 'background', effect: 'none' };
+      }
+      throw err;
+    }
+    if (signal?.aborted) {
+      return { success: false, error: 'Action aborted', via: 'background', effect: 'none' };
+    }
+    const afterInfo = readTab ? await readTab(tabId).catch(() => null) : null;
+    let urlAfter = afterInfo?.url ?? '';
+    if (afterInfo?.status === 'loading' || (urlAfter && urlBefore && urlAfter !== urlBefore)) {
+      await waitComplete(tabId, LOAD_COMPLETE_MAX_MS);
+      await waitQuiet(tabId, 300, SETTLE_QUIET_MAX_MS);
+      urlAfter = (await getTabUrl(tabId)) || urlAfter;
+    }
+    if (urlAfter && urlBefore && urlAfter !== urlBefore) {
+      return { success: true, message: `Waited ${waitSec}s`, via: 'background', effect: 'url_changed', urlAfter };
+    }
+    const reader = deps.readProbe ?? (deps.dispatchAction ? null : (tId: number) => inputDispatcher.readProbe(tId));
+    const effectDetail = reader ? await reader(tabId).catch(() => null) : null;
+    const changed = Boolean(effectDetail && (effectDetail.base === false || effectDetail.textChanged || effectDetail.focusChanged || effectDetail.scrollChanged));
+    return {
+      success: true,
+      message: `Waited ${waitSec}s`,
+      via: 'background',
+      effect: changed ? 'dom_changed' : 'none',
+      ...(effectDetail ? { effectDetail } : {}),
+    };
+  }
 
   const loadStarted = async (tId: number, urlBefore: string): Promise<boolean> => {
     const info = deps.tabInfo

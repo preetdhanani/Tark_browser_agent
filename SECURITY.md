@@ -1,10 +1,10 @@
 # Security Policy
 
-This document describes what Tarka is trusted with, where the trust boundaries are, which defenses are enforced in code, and how to report a vulnerability.
+This document describes what Tark is trusted with, where the trust boundaries are, which defenses are enforced in code, and how to report a vulnerability.
 
-## What Tarka is trusted with
+## What Tark is trusted with
 
-Tarka is an autonomous browser agent that runs inside the user's real browser profile with powerful permissions:
+Tark is an autonomous browser agent that runs inside the user's real browser profile with powerful permissions:
 
 - `debugger` (Chrome DevTools Protocol): trusted hardware-level input events, screenshots, layout reads, on the tabs a run works in.
 - `tabs`, `tabGroups`, `scripting`: reading tab state, opening and grouping tabs, injecting the content scripts.

@@ -15,10 +15,10 @@ export function ensureCursorOverlay(
     return { container: existingContainer, pointer: existingPointer };
   }
 
-  let container = doc.getElementById ? doc.getElementById('tarka-cursor-container') : null;
+  let container = doc.getElementById ? doc.getElementById('tark-cursor-container') : null;
   if (!container) {
     container = doc.createElement('div');
-    container.id = 'tarka-cursor-container';
+    container.id = 'tark-cursor-container';
     if (container.style) {
       container.style.position = 'fixed';
       container.style.top = '0';
@@ -35,10 +35,10 @@ export function ensureCursorOverlay(
     }
   }
 
-  let pointer = doc.getElementById ? doc.getElementById('tarka-cursor-pointer') : null;
+  let pointer = doc.getElementById ? doc.getElementById('tark-cursor-pointer') : null;
   if (!pointer) {
     pointer = doc.createElement('div');
-    pointer.id = 'tarka-cursor-pointer';
+    pointer.id = 'tark-cursor-pointer';
     if (pointer.style) {
       pointer.style.position = 'fixed';
       pointer.style.top = '0';
@@ -95,7 +95,7 @@ export function showClickEffect(
   if (!doc || !doc.createElement) return;
 
   const ripple = doc.createElement('div');
-  ripple.className = 'tarka-click-ripple';
+  ripple.className = 'tark-click-ripple';
   if (ripple.style) {
     ripple.style.position = 'fixed';
     ripple.style.left = `${x}px`;
@@ -159,13 +159,13 @@ function restoreHighlight(el: HTMLElement, entry: HighlightEntry): void {
   if (entry.timer !== null) clearTimeout(entry.timer);
   if (el && el.style) {
     if (typeof el.setAttribute === 'function') {
-      el.setAttribute('data-tarka-highlight', String(++highlightSeq));
+      el.setAttribute('data-tark-highlight', String(++highlightSeq));
     }
     el.style.outline = entry.outline;
     el.style.outlineOffset = entry.outlineOffset;
     el.style.transition = entry.transition;
     if (typeof el.removeAttribute === 'function') {
-      el.removeAttribute('data-tarka-highlight');
+      el.removeAttribute('data-tark-highlight');
     }
   }
   activeHighlights.delete(el);
@@ -192,7 +192,7 @@ export function highlightElement(el: HTMLElement | null): void {
       };
 
   if (typeof el.setAttribute === 'function') {
-    el.setAttribute('data-tarka-highlight', String(++highlightSeq));
+    el.setAttribute('data-tark-highlight', String(++highlightSeq));
   }
   el.style.transition = 'outline 0.15s ease, outline-offset 0.15s ease';
   el.style.outline = '3px solid #ff7a00';

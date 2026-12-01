@@ -14,7 +14,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  TarkaMCPServer,
+  TarkMCPServer,
   MASKED_TYPE_REFUSAL,
   MASKED_CLICK_REFUSAL,
   CONFIRM_DECLINED_TEXT,
@@ -47,7 +47,7 @@ function makeRuntime(
     },
     tabs: { activeTabId: tabId, ownerTabId: 101 },
     windowId: 1,
-    tarkaGroupIds: new Map(),
+    tarkGroupIds: new Map(),
     resumedAfterRestart: false,
     settings: async () => ({} as any),
     llm: { complete: async () => ({ text: '', provider: 'p', model: 'm', meta: {} }) },
@@ -67,7 +67,7 @@ function makeRuntime(
 }
 
 interface Rig {
-  server: TarkaMCPServer;
+  server: TarkMCPServer;
   cdpCommands: any[];
   executed: any[];
   runtime: RunRuntime;
@@ -127,7 +127,7 @@ function withCheckout(
     await cdp.detachAll();
     restore();
   });
-  const server = new TarkaMCPServer();
+  const server = new TarkMCPServer();
   const runtime = makeRuntime(101, opts.confirm, opts.isOriginApproved);
   server.setRuntime(runtime);
   return { server, cdpCommands, executed, runtime };

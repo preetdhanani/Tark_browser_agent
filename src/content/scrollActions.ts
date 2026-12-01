@@ -1,5 +1,5 @@
 
-import { pickScrollTarget, positionOf, scrollInstantly, settledPosition, stepOf, visibleRect, type ScrollBox, type ScrollPosition } from './scrollMeasure.ts';
+import { pickScrollTarget, positionOf, scrollInstantly, scrollToEdge, settledPosition, stepOf, visibleRect, type ScrollBox, type ScrollPosition } from './scrollMeasure.ts';
 import { isAttached } from './refMap.ts';
 import { deepHit } from './screenshotPrivacy.ts';
 
@@ -85,9 +85,10 @@ export function frameToScroll(
 
 export async function runScrollAction(payload: any, doc: Document | null | undefined, win: Window | null | undefined, env: ScrollEnv = {}): Promise<any> {
   const { action, element_id, direction } = payload || {};
-  if (!['scroll', 'scroll_target', 'scroll_measure', 'scroll_fallback'].includes(action)) return null;
+  if (!['scroll', 'scroll_target', 'scroll_measure', 'scroll_fallback', 'scroll_jump'].includes(action)) return null;
   if (!doc || !win) return { success: false, error: 'scroll needs a page.' };
   const words = (box: ScrollBox, label: string) => (env.label ? env.label(box, label) : label);
+  const bottomQuietMs = Number(payload.bottomQuietMs) > 0 ? Number(payload.bottomQuietMs) : undefined;
   switch (action) {
     case 'scroll': {
       const picked = pickScrollTarget(doc, win, {});
@@ -114,16 +115,32 @@ export async function runScrollAction(payload: any, doc: Document | null | undef
     }
     case 'scroll_measure': {
       const box = liveScrollBox(doc);
+      const rawMaxMs = Number(payload.maxMs) > 0 ? Number(payload.maxMs) : undefined;
+      const maxMs = bottomQuietMs ? Math.max(rawMaxMs ?? 1500, bottomQuietMs + 800) : rawMaxMs;
       const settled = await settledPosition(() => positionOf(box, doc, win), {
         quietMs: Number(payload.quietMs) > 0 ? Number(payload.quietMs) : undefined,
-        maxMs: Number(payload.maxMs) > 0 ? Number(payload.maxMs) : undefined
+        bottomQuietMs,
+        maxMs
       });
       return { success: true, result: positionPayload(settled) };
     }
     case 'scroll_fallback': {
       const box = liveScrollBox(doc);
       scrollInstantly(box, win, Number(payload.delta) || 0);
-      const settled = await settledPosition(() => positionOf(box, doc, win), { quietMs: 80, maxMs: 600 });
+      const maxMs = bottomQuietMs ? Math.max(1500, bottomQuietMs + 800) : 600;
+      const settled = await settledPosition(() => positionOf(box, doc, win), { quietMs: 80, bottomQuietMs, maxMs });
+      return { success: true, result: positionPayload(settled) };
+    }
+    case 'scroll_jump': {
+      const box = liveScrollBox(doc);
+      const to = payload.to === 'top' ? 'top' : 'bottom';
+      scrollToEdge(box, doc, win, to);
+      const jumpBottomQuiet = to === 'bottom' ? (bottomQuietMs ?? 650) : undefined;
+      const settled = await settledPosition(() => positionOf(box, doc, win), {
+        quietMs: 80,
+        bottomQuietMs: jumpBottomQuiet,
+        maxMs: to === 'bottom' ? Math.max(1600, (jumpBottomQuiet ?? 650) + 800) : 600
+      });
       return { success: true, result: positionPayload(settled) };
     }
   }

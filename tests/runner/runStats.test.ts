@@ -7,7 +7,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { AgentRunner } from '../../src/background/runner/AgentRunner.ts';
-import { TarkaMCPClient } from '../../src/background/mcp/client.ts';
+import { TarkMCPClient } from '../../src/background/mcp/client.ts';
 import { finishEntry } from '../../src/background/mcp/historyEntries.ts';
 import { fakeChrome } from '../helpers/fakeChrome.ts';
 import { routerRig } from '../helpers/routerRig.ts';
@@ -50,7 +50,7 @@ test('a task start builds runStats without the dead fields', async (t) => {
   t.after(restore);
   t.mock.method(cdp, 'detach', async () => {});
   t.mock.method(AgentRunner.prototype as any, 'summarizeChat', async () => '');
-  t.mock.method(TarkaMCPClient.prototype, 'startTask', async function () {});
+  t.mock.method(TarkMCPClient.prototype, 'startTask', async function () {});
   const runner = new AgentRunner(313, 'default');
   runner.claimForTask();
   await runner.startTask('Read the page', 313);

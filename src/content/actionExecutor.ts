@@ -87,7 +87,7 @@ export class ActionExecutor implements ActionExecutionContext {
     clearActiveHighlights();
     const doc = this.getDoc();
     if (!doc || !doc.getElementById) return;
-    const containers = ['tarka-badge-container', 'tarka-cursor-container'];
+    const containers = ['tark-badge-container', 'tark-cursor-container'];
     for (const id of containers) {
       const el = doc.getElementById(id);
       if (!el || !el.style) continue;

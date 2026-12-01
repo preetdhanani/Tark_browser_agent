@@ -1,7 +1,7 @@
 
 import { computeFieldKind, computeFormTarget, isSubmitControl, MASKED_FIELD_KINDS } from './perception.ts';
 
-export const MASK_LAYER_ID = 'tarka-shot-mask';
+export const MASK_LAYER_ID = 'tark-shot-mask';
 
 export const MASK_HOLD_TOLERANCE_PX = 4;
 
@@ -286,7 +286,7 @@ export function maskSensitiveFields(doc: Doc, win?: Window, shown: FrameShown = 
   const cover = (rect: Rect, label: string): HTMLElement | null => {
     if (rect.width <= 0 || rect.height <= 0) return null;
     const box = doc.createElement('div');
-    box.className = 'tarka-shot-mask';
+    box.className = 'tark-shot-mask';
     box.setAttribute('data-mask', label);
     box.style.position = 'fixed';
     box.style.left = `${Math.max(0, rect.left)}px`;

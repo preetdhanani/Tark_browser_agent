@@ -28,7 +28,7 @@ function makeRuntime(tabId: number, opts: { inScope?: boolean } = {}): RunRuntim
     },
     tabs: { activeTabId: tabId, ownerTabId: tabId },
     windowId: 1,
-    tarkaGroupIds: new Map(),
+    tarkGroupIds: new Map(),
     resumedAfterRestart: false,
     settings: async () => ({} as any),
     llm: { complete: async () => ({ text: '', provider: 'p', model: 'm', meta: {} }) },

@@ -16,14 +16,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { TARKA_TOOLS, TOOL_MAP, TOOL_NAMES } from '../../src/background/mcp/tools.ts';
+import { TARK_TOOLS, TOOL_MAP, TOOL_NAMES } from '../../src/background/mcp/tools.ts';
 import { assertToolSchema } from '../../src/background/llm/index.ts';
 import { mapToolToAction } from '../../src/background/mcp/historyEntries.ts';
 
 test('every tool has a schema the provider accepts', () => {
   // The same check the LLM layer makes before a request goes out. A tool that fails here would
   // kill every run with an HTTP 400 from the provider.
-  for (const tool of TARKA_TOOLS) {
+  for (const tool of TARK_TOOLS) {
     assert.doesNotThrow(
       () => assertToolSchema(tool),
       `the tool "${tool.name}" has a schema the provider would reject`
@@ -32,7 +32,7 @@ test('every tool has a schema the provider accepts', () => {
 });
 
 test('every tool has a name, a description and a required field where it needs one', () => {
-  for (const tool of TARKA_TOOLS) {
+  for (const tool of TARK_TOOLS) {
     assert.ok(tool.name, 'a tool has a name');
     assert.match(tool.name, /^[a-z][a-z0-9_]*$/, `the tool name "${tool.name}" is a plain snake_case name`);
     assert.ok(tool.description.length > 20, `the tool "${tool.name}" explains what it does`);
@@ -43,8 +43,8 @@ test('every tool has a name, a description and a required field where it needs o
 
 test('the tool names are unique, and the map holds exactly the list', () => {
   assert.equal(new Set(TOOL_NAMES).size, TOOL_NAMES.length, 'no tool name is used twice');
-  assert.equal(TOOL_MAP.size, TARKA_TOOLS.length);
-  for (const tool of TARKA_TOOLS) {
+  assert.equal(TOOL_MAP.size, TARK_TOOLS.length);
+  for (const tool of TARK_TOOLS) {
     assert.equal(TOOL_MAP.get(tool.name), tool);
   }
 });
@@ -58,7 +58,7 @@ test('the tools the model needs to finish a task are all there', () => {
 });
 
 test('a tool that needs an argument says which one, and the argument has a type', () => {
-  for (const tool of TARKA_TOOLS) {
+  for (const tool of TARK_TOOLS) {
     for (const required of tool.inputSchema.required ?? []) {
       const property = tool.inputSchema.properties[required];
       assert.ok(property, `the tool "${tool.name}" requires "${required}" but does not describe it`);
@@ -76,10 +76,14 @@ test('the arguments of the tools that act on an element are numbers of at least 
   }
 });
 
-test('the direction of scroll is one of the two ways', () => {
+test('the direction of scroll includes up, down, top, and bottom', () => {
   const property = TOOL_MAP.get('scroll')!.inputSchema.properties.direction;
-  assert.deepEqual(property.enum, ['up', 'down']);
+  assert.deepEqual(property.enum, ['up', 'down', 'top', 'bottom']);
   assert.ok((TOOL_MAP.get('scroll')!.inputSchema.required ?? []).includes('direction'));
+  const pages = TOOL_MAP.get('scroll')!.inputSchema.properties.pages;
+  assert.equal(pages.type, 'integer');
+  assert.equal(pages.minimum, 1);
+  assert.equal(pages.maximum, 5);
 });
 
 test('the url of navigate must be a full http(s) url', () => {
@@ -157,7 +161,7 @@ test('the old read and table tools are gone: read_page reads, finish.table shows
   assert.equal(read.inputSchema.properties.element_id.type, 'number');
   assert.deepEqual(read.inputSchema.required ?? [], ['reason'], 'part and element_id are optional; only the step note is asked for');
   const scroll = TOOL_MAP.get('scroll')!;
-  assert.deepEqual(Object.keys(scroll.inputSchema.properties).sort(), ['direction', 'element_id', 'reason', 'x', 'y']);
+  assert.deepEqual(Object.keys(scroll.inputSchema.properties).sort(), ['direction', 'element_id', 'pages', 'reason', 'x', 'y']);
 });
 
 test('take_screenshot is a tool the model can call, with only the step note', () => {
@@ -221,4 +225,19 @@ test('tab tools expose strict schemas for open_tab, list_tabs, switch_tab, and c
   assert.deepEqual(close.inputSchema.required, ['reason']);
   assert.equal(close.inputSchema.properties.tab_id.type, 'integer');
   assert.equal(close.inputSchema.properties.tab_id.minimum, 1);
+});
+
+test('element_id tool schemas clarify numeric IDs and compressor messages name find, never find_element', async () => {
+  const { omittedElementsNote, formatFindMessage } = await import('../../src/content/domCompressor.ts');
+  const note = omittedElementsNote(12);
+  assert.match(note, /\bfind\b/);
+  assert.doesNotMatch(note, /\bfind_element\b/);
+  const notFound = formatFindMessage({ query: 'Code', foundCount: 0, shownCount: 0, matches: [] });
+  assert.match(notFound, /\bfind\b/);
+  assert.doesNotMatch(notFound, /\bfind_element\b/);
+
+  for (const name of ['click', 'hover', 'type', 'scroll', 'read_page']) {
+    const desc = String(TOOL_MAP.get(name)?.inputSchema.properties.element_id?.description || '');
+    assert.match(desc, /integer/i, `${name}.element_id must specify integer`);
+  }
 });

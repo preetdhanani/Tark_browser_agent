@@ -148,7 +148,7 @@ function maskedRefusalFor(el: Element): string | null {
   const type = String(attrType || propType || '').toLowerCase();
   const kind = computeFieldKind(el, tag, type);
   return kind && MASKED_FIELD_KINDS.has(kind)
-    ? 'Refused by security policy: Tarka never clicks or types into password, card or one-time-code fields.'
+    ? 'Refused by security policy: Tark never clicks or types into password, card or one-time-code fields.'
     : null;
 }
 
@@ -365,6 +365,7 @@ export async function execute(
     case 'scroll_target':
     case 'scroll_measure':
     case 'scroll_fallback':
+    case 'scroll_jump':
       return runScrollAction(actionPayload, doc, win, {
         resolveElement: (id) => context.resolveElement(id),
         framePathOf: context.framePathOf ? (frame) => context.framePathOf!(frame) : undefined
@@ -424,11 +425,11 @@ export async function execute(
     case 'find_element': {
       const query = typeof actionPayload.query === 'string' ? actionPayload.query.trim() : '';
       if (!query) {
-        return { success: false, error: 'find_element needs a query: the plain words to look for, such as "next page".' };
+        return { success: false, error: 'find needs a query: the plain words to look for, such as "next page".' };
       }
       const compressor = win && (win as any).domCompressor ? (win as any).domCompressor : null;
       if (!compressor || typeof compressor.findElements !== 'function') {
-        return { success: false, error: 'find_element is not available on this page (no element snapshot engine running).' };
+        return { success: false, error: 'find is not available on this page (no element snapshot engine running).' };
       }
       const found = compressor.findElements(query);
       const result = compressor.docId ? { ...found, docId: compressor.docId } : found;

@@ -1,5 +1,5 @@
-import { TarkaMCPServer, finishTableOf, type ImageContent } from './server.ts';
-import { TARKA_TOOLS, offeredToolDefs, type ToolDef } from './tools.ts';
+import { TarkMCPServer, finishTableOf, type ImageContent } from './server.ts';
+import { TARK_TOOLS, offeredToolDefs, type ToolDef } from './tools.ts';
 import { coordinateSpaceOf, coordinateWords, pictureCaption, type CoordinateSpace } from '../llm/coordinates.ts';
 import { Storage } from '../../shared/storage.ts';
 import { Logger } from '../../shared/logger.ts';
@@ -26,6 +26,7 @@ import {
 } from './historyEntries.ts';
 import { chainBlock, nextTurnNumber, restorableRecords } from './chatChain.ts';
 import { estimatePromptTokens, estimateTextTokens } from '../../shared/tokens.ts';
+import { capReasoning, phasePreview } from '../../shared/thinkingSummary.ts';
 import { redactSensitiveData } from '../browser/redact.ts';
 import type { ContentBlock } from '../llm/types.ts';
 import type { RunRuntime } from '../runner/runtimeRegistry.ts';
@@ -66,6 +67,8 @@ export interface RunRecorder {
   noteUsage?(usage: CallUsage): void;
 
   noteRunData?(data: { records?: Array<Record<string, unknown>>; pageUrl?: string }): void;
+
+  readonly contextWindowTokens?: number;
 }
 
 export interface CallUsage {
@@ -127,7 +130,7 @@ const COMPACT_MIN_CHARS = 300;
 export const COMPACTED_PREFIX = '[earlier result, shortened]';
 
 export function isTransientProviderError(err: any): boolean {
-  if (!err || err.tarka === 'user' || err.name === 'AbortError' || err.name === 'ProviderTimeoutError') return false;
+  if (!err || err.tark === 'user' || err.name === 'AbortError' || err.name === 'ProviderTimeoutError') return false;
   const status = Number(err.status);
   if (status === 429 || status === 500 || status === 502 || status === 503 || status === 504) return true;
   return err.name === 'TypeError' && /fetch|network/i.test(String(err.message || ''));
@@ -147,6 +150,14 @@ export function messageSummary(message: Message): Record<string, unknown> {
     ...(message.tool_calls?.length ? { tool_calls: message.tool_calls.map((call) => call.function.name) } : {}),
     ...(message.tool_call_id ? { tool_call_id: message.tool_call_id } : {})
   };
+}
+
+export function normalizeToolName(rawName: string, allowedNames: readonly string[]): string {
+  const trimmed = String(rawName ?? '').trim();
+  if (!trimmed) return rawName;
+  if (allowedNames.includes(trimmed)) return trimmed;
+  const stripped = trimmed.replace(/^(?:functions|default_api)\./, '');
+  return allowedNames.includes(stripped) ? stripped : rawName;
 }
 
 export function clickToolFor(tool: ToolDef, space: CoordinateSpace): ToolDef {
@@ -172,6 +183,8 @@ export const NOT_RUN_TEXT = 'Not run: the run was paused before this call. Call 
 export const KEPT_PICTURES = 2;
 
 export const TRIMMED_PICTURE_TEXT = '[an earlier picture of the page was removed to keep the context small]';
+
+export const TRIMMED_STEPS_NOTE = "[earlier steps in this run were trimmed to fit the model's context window]";
 
 export const UNSEEN_PICTURE_TEXT = '[a picture of the page was taken, but this model cannot see pictures]';
 
@@ -290,7 +303,7 @@ export function compactToolResults(history: Message[], at = COMPACT_AT, keep = C
   });
   const n = rounds.length;
   if (n <= at) return { history, compacted };
-  const block = at - keep;
+  const block = Math.max(1, at - keep);
   const shortenedRounds = n - keep - ((n - at - 1) % block);
   const end = rounds[shortenedRounds] ?? history.length;
   const callOf = new Map<string, { name: string; args: Record<string, any> }>();
@@ -307,6 +320,84 @@ export function compactToolResults(history: Message[], at = COMPACT_AT, keep = C
     return { ...message, content: `${COMPACTED_PREFIX} ${short} Run the call again if you need it in full.` };
   });
   return { history: out, compacted };
+}
+
+function openingPrefix(messages: Message[], firstRoundAt: number): Message[] {
+  const prefix: Message[] = [];
+  for (const msg of messages.slice(0, firstRoundAt)) {
+    if (msg.role === 'system') {
+      prefix.push(msg);
+      continue;
+    }
+    if (!carriesPicture(msg)) {
+      prefix.push(msg);
+      continue;
+    }
+    if (Array.isArray(msg.content)) {
+      const text = msg.content
+        .filter((b) => b.type === 'text')
+        .map((b) => (b.type === 'text' ? b.text : ''))
+        .join('\n\n');
+      if (text) prefix.push({ role: 'user', content: text });
+    }
+  }
+  return prefix;
+}
+
+function dropOldestRounds(
+  messages: Message[],
+  minKeepRounds: number,
+  fits: (candidate: Message[]) => boolean
+): { history: Message[]; dropped: number } {
+  const roundStarts: number[] = [];
+  messages.forEach((m, i) => {
+    if (m.role === 'assistant' && m.tool_calls?.length) roundStarts.push(i);
+  });
+  if (roundStarts.length <= minKeepRounds) return { history: messages, dropped: 0 };
+  const prefix = openingPrefix(messages, roundStarts[0]);
+  const maxDrop = roundStarts.length - minKeepRounds;
+  let lastCandidate = messages;
+  for (let dropCount = 1; dropCount <= maxDrop; dropCount++) {
+    lastCandidate = [
+      ...prefix,
+      { role: 'user', content: TRIMMED_STEPS_NOTE },
+      ...messages.slice(roundStarts[dropCount])
+    ];
+    if (fits(lastCandidate)) return { history: lastCandidate, dropped: dropCount };
+  }
+  return { history: lastCandidate, dropped: maxDrop };
+}
+
+export function fitHistoryToBudget(
+  history: Message[],
+  tools: ToolDef[],
+  windowTokens?: number
+): { history: Message[]; compacted: Set<string>; droppedRounds: number; keptPictures: number } {
+  const pic2 = trimPictures(history, KEPT_PICTURES);
+  const base = compactToolResults(pic2);
+  if (!(typeof windowTokens === 'number' && Number.isFinite(windowTokens) && windowTokens > 0)) {
+    return { history: base.history, compacted: base.compacted, droppedRounds: 0, keptPictures: KEPT_PICTURES };
+  }
+  const budget = Math.max(4096, Math.floor(windowTokens * 0.75));
+  const fits = (candidate: Message[]) => estimatePromptTokens(candidate, tools) <= budget;
+  if (fits(base.history)) {
+    return { history: base.history, compacted: base.compacted, droppedRounds: 0, keptPictures: KEPT_PICTURES };
+  }
+  const tight = compactToolResults(pic2, 3, 2);
+  if (fits(tight.history)) {
+    return { history: tight.history, compacted: tight.compacted, droppedRounds: 0, keptPictures: KEPT_PICTURES };
+  }
+  const pic1 = compactToolResults(trimPictures(history, 1), 3, 2);
+  if (fits(pic1.history)) {
+    return { history: pic1.history, compacted: pic1.compacted, droppedRounds: 0, keptPictures: 1 };
+  }
+  const stage3 = dropOldestRounds(pic1.history, 2, fits);
+  if (fits(stage3.history)) {
+    return { history: stage3.history, compacted: pic1.compacted, droppedRounds: stage3.dropped, keptPictures: 1 };
+  }
+  const pic0 = compactToolResults(trimPictures(history, 0), 2, 1);
+  const stage4 = dropOldestRounds(pic0.history, 1, fits);
+  return { history: stage4.history, compacted: pic0.compacted, droppedRounds: stage4.dropped, keptPictures: 0 };
 }
 
 export function withRunState(history: Message[], state: string): Message[] {
@@ -491,7 +582,7 @@ export function systemPromptText(p: SystemPromptInput): string {
 
   const coords = coordinateWords(p.space);
   const userRules = p.instructions ? `USER INSTRUCTIONS (from Settings, follow them):\n${p.instructions}\n\n` : '';
-  return `${userRules}You are Tarka, an AI browser agent controlling Chrome tabs in a Tarka tab group.
+  return `${userRules}You are Tark, an AI browser agent controlling Chrome tabs in a Tark tab group.
 
 CURRENT CONTEXT:
 - Active tab: ${p.tabId ?? ''}
@@ -525,8 +616,15 @@ ${p.autoApprovePlan ? '' : '   - MANUAL APPROVAL IS ON: call update_plan before 
      keep them open). Never try to close the main tab
    - open_tab, navigate, and a click or a type that opens a new page, return the start of the page's
      text with the result. Read it before calling read_page for that page
-   - scroll moves the page or the app's main panel and says how far it moved; "Did not move"
-     means scrolling further that way is useless
+   - scroll moves the page or the app's main panel and says how far it moved; use default
+     single-screen scrolls (pages: 1) when visually scanning items so you do not skip rows, and
+     use direction "top", "down"/"up" with pages 2-5, or "bottom" to jump across sections.
+     "Did not move" means scrolling further that way is useless
+   - On long lists or tables, look for on-page search or filter controls (via find or
+     get_page_elements, including icon="..." hints) before scrolling many screens; when working
+     through items one by one, act on the first matching item right away instead of scrolling the
+     whole list first, and save findings right away with save_data because older screenshots are
+     trimmed
    - To search, type the query with submit=true (it presses Enter) instead of clicking a search button
 
 5. SAFETY:
@@ -544,6 +642,9 @@ ${p.autoApprovePlan ? '' : '   - MANUAL APPROVAL IS ON: call update_plan before 
    - outcome is honest: "done" only when you did what the user asked; "partial" when you did part
      of it or could not check the answer; "blocked" when you could not do it. An answer that says
      something did not work is never "done"
+   - For multi-item or open-ended tasks, do not claim "done" while remaining items are still
+     unattempted: keep working through them, or call finish with outcome "partial" and say what
+     remains
    - Answer should be complete and directly address the user's task
    - The answer is read by a person: write human-readable prose or markdown. Code and data go
      in a fenced block with its language (\`\`\`json), which the panel shows as a box with a
@@ -556,8 +657,9 @@ ${p.autoApprovePlan ? '' : '   - MANUAL APPROVAL IS ON: call update_plan before 
    - ${ATTACHED_FILE_RULE}
 
 7. SEEING THE PAGE:
-   - Take a screenshot when the text does not tell you what you need: is a control disabled,
-     is something covering the page, what does the layout look like, where is a target with no text
+   - Tark automatically attaches a fresh screenshot when a page opens and whenever an action
+     visibly changes the page; call take_screenshot whenever you want to verify the live screen
+     directly (for example: is a control disabled, what opened after a toggle, or is the task done)
    - A screenshot shows the VISIBLE viewport. Scroll first if you need further down the page
    - After a screenshot you may click at a point of it (click {x, y}): ${coords.rule}
    - A coordinate outside that picture, or from an older picture, is refused: take a new one
@@ -567,6 +669,8 @@ ${p.autoApprovePlan ? '' : '   - MANUAL APPROVAL IS ON: call update_plan before 
    - The result of click, type, press_key and scroll ends with an "Observation:" line. Read it
      before the next step
    - Never repeat an action whose Observation showed no change: choose another tool or approach
+   - After triggering a submission or async action, if wait reports no change, check the page
+     with read_page or take_screenshot instead of repeating wait
    - For code editors and text areas use the keyboard: click inside once, press_key select_all,
      then type without element_id; press_key runs keys like Shift+Enter
 
@@ -613,8 +717,8 @@ Example 4 - Look at the page (visual task):
   -> take_screenshot -> ${coords.example} -> finish`;
 }
 
-export class TarkaMCPClient {
-  private server: TarkaMCPServer;
+export class TarkMCPClient {
+  private server: TarkMCPServer;
   private runtime: RunRuntime;
   private runner: RunRecorder;
   private messageHistory: Message[] = [];
@@ -660,11 +764,11 @@ export class TarkaMCPClient {
   constructor(runtime: RunRuntime, runner: RunRecorder) {
     this.runtime = runtime;
     this.runner = runner;
-    this.server = new TarkaMCPServer();
+    this.server = new TarkMCPServer();
     this.server.setRuntime(runtime);
   }
 
-  setScreenshotDeps(factory: Parameters<TarkaMCPServer['setScreenshotDeps']>[0]) {
+  setScreenshotDeps(factory: Parameters<TarkMCPServer['setScreenshotDeps']>[0]) {
     this.server.setScreenshotDeps(factory);
   }
 
@@ -798,6 +902,15 @@ export class TarkaMCPClient {
         }
         const response = await this.callProviderWithTools(settings, atLimit, this.effortForRound(settings, atLimit));
         if (!this.isLive(generation)) return;
+
+        const allowedToolNames = atLimit ? ['finish'] : this.offeredTools().map((t) => t.name);
+        if (response.tool_calls?.length) {
+          response.tool_calls = response.tool_calls.map((call) => ({
+            ...call,
+            function: { ...call.function, name: normalizeToolName(call.function.name, allowedToolNames) }
+          }));
+        }
+
         if (atLimit && !response.tool_calls?.some((call) => call.function.name === 'finish')) {
           const fallback = finishOnly === 'stall' ? STALL_FALLBACK_TEXT : `The run stopped at its limit of ${maxSteps} steps before the task was done.`;
           await this.onTaskComplete(response.text?.trim() || fallback, undefined, 'partial');
@@ -818,6 +931,8 @@ export class TarkaMCPClient {
           let shortCircuit = false;
           let reflect = false;
           let stall: 0 | 1 | 2 = 0;
+          let roundReasoning = capReasoning(response.reasoning || '');
+          let hadToolSuccess = false;
           for (const toolCall of calls) {
 
             // Provider APIs require a reply for every tool call.
@@ -834,8 +949,10 @@ export class TarkaMCPClient {
               });
               continue;
             }
-            const outcome = await this.executeToolCall(toolCall);
+            const outcome = await this.executeToolCall(toolCall, roundReasoning, allowedToolNames);
+            if (outcome.consumedReasoning) roundReasoning = '';
             if (outcome.done) return;
+            if (!outcome.failed) hadToolSuccess = true;
             results.push({ role: 'tool', tool_call_id: toolCall.id, content: outcome.content });
             if (outcome.image) pictures.push(outcome.image);
             if (outcome.interrupted) interrupted = true;
@@ -843,6 +960,7 @@ export class TarkaMCPClient {
             if (outcome.reflect) reflect = true;
             if (outcome.stall && outcome.stall > stall) stall = outcome.stall;
           }
+          if (hadToolSuccess) this.textNudged = false;
 
           // Provider APIs validate tool-call pairing.
           if (pictures.length > 0) results.push({ role: 'user', content: pictureBlocks(pictures, this.coordinateSpace) });
@@ -919,7 +1037,7 @@ export class TarkaMCPClient {
     const request = {
       messageCount: this.messageHistory.length,
       messages: this.messageHistory.map(messageSummary),
-      tools: (finishOnly ? TARKA_TOOLS.filter((tool) => tool.name === 'finish') : this.offeredTools()).map((tool) => tool.name)
+      tools: (finishOnly ? TARK_TOOLS.filter((tool) => tool.name === 'finish') : this.offeredTools()).map((tool) => tool.name)
     };
 
     Logger.event('llm', 'Model', `Model call ${round} started (${model})`, { round, provider: settings.provider, model, messageCount: request.messageCount, tools: request.tools });
@@ -956,10 +1074,10 @@ export class TarkaMCPClient {
 
   private async requestModel(settings: any, finishOnly: boolean, effort: EffortLevel): Promise<ToolReply> {
     const { callProviderWithTools } = await import('../llm/index.ts');
-    const tools = finishOnly ? TARKA_TOOLS.filter((tool) => tool.name === 'finish') : this.offeredTools();
+    const tools = finishOnly ? TARK_TOOLS.filter((tool) => tool.name === 'finish') : this.offeredTools();
     const signal = this.loopAbort?.signal;
 
-    const history = this.requestHistory(trimPictures(this.messageHistory));
+    const history = this.requestHistory(this.messageHistory, tools);
     try {
       const reply = await callProviderWithTools(settings.provider, settings, history, '', {
         tools,
@@ -976,8 +1094,8 @@ export class TarkaMCPClient {
       this.sawPicture = false;
       this.server.setVisionUnavailable();
       this.messageHistory = stripPictures(this.messageHistory);
-      const retryHistory = this.requestHistory(trimPictures(this.messageHistory));
       const retryTools = finishOnly ? tools : this.offeredTools();
+      const retryHistory = this.requestHistory(this.messageHistory, retryTools);
       const reply = await callProviderWithTools(settings.provider, settings, retryHistory, '', {
         tools: retryTools,
         toolChoice: 'auto',
@@ -990,10 +1108,10 @@ export class TarkaMCPClient {
     }
   }
 
-  private requestHistory(history: Message[]): Message[] {
-    const compact = compactToolResults(history);
-    this.compactedKeys = compact.compacted;
-    return mergeConsecutiveUserMessages(withRunState(compact.history, this.runStateText()));
+  private requestHistory(history: Message[], tools: ToolDef[]): Message[] {
+    const fitted = fitHistoryToBudget(history, tools, this.runner.contextWindowTokens);
+    this.compactedKeys = fitted.compacted;
+    return mergeConsecutiveUserMessages(withRunState(fitted.history, this.runStateText()));
   }
 
   runStateText(): string {
@@ -1015,7 +1133,7 @@ export class TarkaMCPClient {
 
   private maxStepsSeen = 250;
 
-  private offeredTools(): any[] {
+  private offeredTools(): ToolDef[] {
     const tools = offeredToolDefs({ research: this.researchEnabled, vision: !this.server.isVisionUnavailable() });
     return tools.map((tool) => (
       tool.name === 'click' || tool.name === 'hover' || tool.name === 'scroll'
@@ -1030,9 +1148,10 @@ export class TarkaMCPClient {
 
   private coordinateSpace: CoordinateSpace = 'pixels';
 
-  private async executeToolCall(toolCall: ToolCall): Promise<{
+  private async executeToolCall(toolCall: ToolCall, reasoning = '', availableTools?: string[]): Promise<{
     done: boolean; interrupted?: boolean; failed?: boolean; pageChanged?: boolean;
-    reflect?: boolean; stall?: 0 | 1 | 2; content: string; image?: ImageContent; table?: { columns: string[]; rows: string[][] };
+    reflect?: boolean; stall?: 0 | 1 | 2; consumedReasoning?: boolean;
+    content: string; image?: ImageContent; table?: { columns: string[]; rows: string[][] };
   }> {
     const name = toolCall.function.name;
     const started = Date.now();
@@ -1118,37 +1237,40 @@ export class TarkaMCPClient {
 
     this.step += 1;
     const action = mapToolToAction(name, args);
+    const consumedReasoning = Boolean(action && reasoning);
     if (action) {
-      this.runner.recordEntry(agentResponseEntry(this.step, String(args.reason || ''), action, JSON.stringify(toolCall)));
+      this.runner.recordEntry(agentResponseEntry(this.step, String(args.reason || ''), action, JSON.stringify(toolCall), reasoning));
     }
+    const livePhase = phasePreview(String(args.reason || reasoning || sentence));
+    if (livePhase) this.runtime.emit?.setPhase?.(livePhase);
 
     if (name === 'update_plan') {
       const { content, moved } = await this.updatePlan(args);
       const ok = !content.startsWith('Error') && content !== PLAN_REJECTED_TEXT;
       logStep(ok, content);
-      if (!ok) return { done: false, failed: true, content };
-      const guard = this.progress.record(name, args, content, { taskProgress: moved });
-      return { done: false, stall: guard.stall, content };
+      if (!ok) return { done: false, failed: true, consumedReasoning, content };
+      const guard = this.progress.record(name, args, content, { taskProgress: moved, tabId: tabId ?? undefined });
+      return { done: false, stall: guard.stall, consumedReasoning, content };
     }
 
     if (!this.runner.autoApprovePlan && !this.planApproved) {
       this.runner.recordEntry(executionResultEntry(this.step, false, PLAN_FIRST_TEXT));
       logStep(false, PLAN_FIRST_TEXT);
-      return { done: false, failed: true, content: PLAN_FIRST_TEXT };
+      return { done: false, failed: true, consumedReasoning, content: PLAN_FIRST_TEXT };
     }
 
     if (name === 'take_screenshot' && this.server.isVisionUnavailable()) {
       const text = 'Error: this model cannot see pictures, so the screenshot was not taken. Use read_page instead.';
       this.runner.recordEntry(executionResultEntry(this.step, false, text));
       logStep(false, text);
-      return { done: false, failed: true, content: text };
+      return { done: false, failed: true, consumedReasoning, content: text };
     }
 
-    const result = name === 'save_data' ? this.saveData(args) : await this.callTool(name, args);
+    const result = name === 'save_data' ? this.saveData(args) : await this.callTool(name, args, availableTools);
 
     if (name === 'save_data') this.runner.noteRunData?.({ records: this.records });
 
-    if (!this.isRunning) return { done: false, interrupted: true, content: result.text || NOT_RUN_TEXT, image: result.image };
+    if (!this.isRunning) return { done: false, interrupted: true, consumedReasoning, content: result.text || NOT_RUN_TEXT, image: result.image };
 
     const resultText = result.text || '';
     const ok = !result.isError;
@@ -1174,7 +1296,7 @@ export class TarkaMCPClient {
 
     if (resultText.startsWith('TASK_COMPLETE:')) {
       await this.onTaskComplete(resultText.slice('TASK_COMPLETE:'.length).trim(), table, result.outcome, files);
-      return { done: true, content: resultText, image: result.image, table };
+      return { done: true, consumedReasoning, content: resultText, image: result.image, table };
     }
 
     this.runner.noteRunData?.({ records: this.records, pageUrl });
@@ -1189,7 +1311,7 @@ export class TarkaMCPClient {
     }
     const content = guard.hint ? `${resultText}\n${guard.hint}` : resultText;
     const pageChanged = name !== 'save_data' && (afterTabId !== tabId || (Boolean(pageUrl) && Boolean(urlBefore) && pageUrl !== urlBefore));
-    return { done: false, failed: !ok, pageChanged, reflect: guard.reflect, stall: guard.stall, content, image: result.image, table: result.table };
+    return { done: false, failed: !ok, pageChanged, reflect: guard.reflect, stall: guard.stall, consumedReasoning, content, image: result.image, table: result.table };
   }
 
   private saveData(args: Record<string, any>): ToolResult {
@@ -1200,9 +1322,9 @@ export class TarkaMCPClient {
     return buildFinishFiles(args, this.records);
   }
 
-  private async callTool(name: string, args: any): Promise<ToolResult> {
+  private async callTool(name: string, args: any, availableTools?: string[]): Promise<ToolResult> {
 
-    return await this.server.callTool(name, args);
+    return await this.server.callTool(name, args, availableTools);
   }
 
   private async handlePlanApproval(plan: string[]): Promise<string> {

@@ -54,6 +54,10 @@ export function meterView(context, { busy = false, model = '', pending = false }
   const sourceText = WINDOW_SOURCE_TEXT[c.windowSource] || WINDOW_SOURCE_TEXT.default;
   const compacting = !!c.compacting || pending;
   const hasEarlierTurn = !!c.hasEarlierTurn;
+  const live = !!c.live;
+  const lastRunPeak = Math.max(0, Number(c.lastRunPeak) || 0);
+  const peakPct = percentOf(lastRunPeak, windowTokens);
+  const runTokensIn = Math.max(0, Number(c.runTokensIn) || 0);
   let compactOff = '';
   if (compacting) compactOff = 'The chat is being compacted.';
   else if (busy) compactOff = 'Stop the task before you compact the chat.';
@@ -69,6 +73,13 @@ export function meterView(context, { busy = false, model = '', pending = false }
     model: String(model || ''),
     estimated: !!c.estimated && used > 0,
     summarizedTurns: Number(c.summarizedTurns) || 0,
+    live,
+    lastRunPeak,
+    lastRunPeakText: formatTokens(lastRunPeak),
+    peakPct,
+    peakPctText: percentText(peakPct),
+    runTokensIn,
+    runTokensInText: formatTokens(runTokensIn),
     compacting,
     canCompact: !compactOff,
     compactTitle: compactOff || 'Summarize this chat, so later requests start from the summary',
@@ -98,6 +109,13 @@ export function contextCardHtml(view) {
   const summarized = view.summarizedTurns > 0
     ? ` ${view.summarizedTurns} earlier turn${view.summarizedTurns === 1 ? ' is' : 's are'} sent as a summary.`
     : '';
+  const showPeak = view.lastRunPeak > 0 && (!view.live || view.lastRunPeak > view.used);
+  const peakRow = showPeak
+    ? `<div class="ctx-usage-row ctx-subrow">
+        <span class="ctx-subrow-label">${view.live ? 'Run peak' : 'Last run peak'}</span>
+        <span class="ctx-usage-value">${esc(view.lastRunPeakText)} (${esc(view.peakPctText)})${view.runTokensIn > view.lastRunPeak ? ` · ${esc(view.runTokensInText)} in` : ''}</span>
+      </div>`
+    : '';
   return `<div class="ctx-head">
       <span class="ctx-title">Context${view.model ? ` · <span class="ctx-model">${esc(view.model)}</span>` : ''}</span>
       <span class="ctx-window">${esc(view.windowText)}, ${esc(view.sourceText)}</span>
@@ -110,6 +128,7 @@ export function contextCardHtml(view) {
       <div class="ctx-bar" role="progressbar" aria-label="Context used by this chat" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(view.pct)}">
         <span class="ctx-bar-fill ctx-${view.level}" style="width:${width.toFixed(1)}%"></span>
       </div>
+      ${peakRow}
       ${view.estimated ? '<div class="ctx-estimated">Estimated</div>' : ''}
     </div>
     <p class="ctx-note">${esc(CHAIN_NOTE)}${esc(summarized)}</p>

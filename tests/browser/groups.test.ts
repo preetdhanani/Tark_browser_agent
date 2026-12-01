@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ensureTarkaGroup, isTabInScope, groupIdForWindow, type GroupContext } from '../../src/background/browser/groups.ts';
+import { ensureTarkGroup, isTabInScope, groupIdForWindow, type GroupContext } from '../../src/background/browser/groups.ts';
 
 function createMockChrome(tabsMap = new Map<number, any>(), groupsMap = new Map<number, any>()) {
   let groupCounter = 1000;
@@ -104,7 +104,7 @@ test('isTabInScope: returns true when chrome.tabs.get is unavailable', async () 
   }
 });
 
-test('isTabInScope: validates whether tab belongs to session Tarka group for that window', async () => {
+test('isTabInScope: validates whether tab belongs to session Tark group for that window', async () => {
   const originalChrome = (globalThis as any).chrome;
   try {
     const tabsMap = new Map([
@@ -131,7 +131,7 @@ test('isTabInScope: validates whether tab belongs to session Tarka group for tha
   }
 });
 
-test('ensureTarkaGroup: creates fresh Tarka group in tab own window and persists', async () => {
+test('ensureTarkGroup: creates fresh Tark group in tab own window and persists', async () => {
   const originalChrome = (globalThis as any).chrome;
   try {
     const tabsMap = new Map([
@@ -147,15 +147,15 @@ test('ensureTarkaGroup: creates fresh Tarka group in tab own window and persists
       persist: () => { persisted = true; }
     };
 
-    const gid = await ensureTarkaGroup(ctx, 101);
+    const gid = await ensureTarkGroup(ctx, 101);
     assert.ok(gid);
     assert.equal(persisted, true);
     assert.equal(ctx.groupIds.get(4), gid);
 
-    // Group should be created with title Tarka and orange color
+    // Group should be created with title Tark and orange color
     const grp = groupsMap.get(gid);
     assert.ok(grp);
-    assert.equal(grp.title, 'Tarka');
+    assert.equal(grp.title, 'Tark');
     assert.equal(grp.color, 'orange');
     assert.equal(grp.windowId, 4); // Created in tab's own window!
   } finally {
@@ -163,7 +163,7 @@ test('ensureTarkaGroup: creates fresh Tarka group in tab own window and persists
   }
 });
 
-test('ensureTarkaGroup: reuses active group for subsequent tabs in same window', async () => {
+test('ensureTarkGroup: reuses active group for subsequent tabs in same window', async () => {
   const originalChrome = (globalThis as any).chrome;
   try {
     const tabsMap = new Map([
@@ -171,7 +171,7 @@ test('ensureTarkaGroup: reuses active group for subsequent tabs in same window',
       [102, { id: 102, windowId: 1, groupId: -1 }]
     ]);
     const groupsMap = new Map([
-      [1001, { id: 1001, title: 'Tarka', color: 'orange', windowId: 1 }]
+      [1001, { id: 1001, title: 'Tark', color: 'orange', windowId: 1 }]
     ]);
     (globalThis as any).chrome = createMockChrome(tabsMap, groupsMap);
 
@@ -181,7 +181,7 @@ test('ensureTarkaGroup: reuses active group for subsequent tabs in same window',
       persist: () => {}
     };
 
-    const gid = await ensureTarkaGroup(ctx, 102);
+    const gid = await ensureTarkGroup(ctx, 102);
     assert.equal(gid, 1001);
     assert.equal(tabsMap.get(102)?.groupId, 1001);
   } finally {
@@ -189,14 +189,14 @@ test('ensureTarkaGroup: reuses active group for subsequent tabs in same window',
   }
 });
 
-test('ensureTarkaGroup: adopts existing titled Tarka group if tab already in one', async () => {
+test('ensureTarkGroup: adopts existing titled Tark group if tab already in one', async () => {
   const originalChrome = (globalThis as any).chrome;
   try {
     const tabsMap = new Map([
       [101, { id: 101, windowId: 2, groupId: 2002 }]
     ]);
     const groupsMap = new Map([
-      [2002, { id: 2002, title: 'Tarka', color: 'orange', windowId: 2 }]
+      [2002, { id: 2002, title: 'Tark', color: 'orange', windowId: 2 }]
     ]);
     (globalThis as any).chrome = createMockChrome(tabsMap, groupsMap);
 
@@ -207,7 +207,7 @@ test('ensureTarkaGroup: adopts existing titled Tarka group if tab already in one
       persist: () => { persisted = true; }
     };
 
-    const gid = await ensureTarkaGroup(ctx, 101);
+    const gid = await ensureTarkGroup(ctx, 101);
     assert.equal(gid, 2002);
     assert.equal(ctx.groupIds.get(2), 2002);
     assert.equal(persisted, true);
@@ -216,7 +216,7 @@ test('ensureTarkaGroup: adopts existing titled Tarka group if tab already in one
   }
 });
 
-test('ensureTarkaGroup: detects closed group and creates fresh group', async () => {
+test('ensureTarkGroup: detects closed group and creates fresh group', async () => {
   const originalChrome = (globalThis as any).chrome;
   try {
     const tabsMap = new Map([
@@ -232,7 +232,7 @@ test('ensureTarkaGroup: detects closed group and creates fresh group', async () 
       persist: () => {}
     };
 
-    const newGid = await ensureTarkaGroup(ctx, 101);
+    const newGid = await ensureTarkGroup(ctx, 101);
     assert.ok(newGid);
     assert.notEqual(newGid, 8888);
     assert.equal(ctx.groupIds.get(1), newGid);
@@ -241,30 +241,30 @@ test('ensureTarkaGroup: detects closed group and creates fresh group', async () 
   }
 });
 
-test('ensureTarkaGroup: returns null safely when passed invalid tabId', async () => {
+test('ensureTarkGroup: returns null safely when passed invalid tabId', async () => {
   const originalChrome = (globalThis as any).chrome;
   try {
     (globalThis as any).chrome = createMockChrome();
     const ctx: GroupContext = { windowId: 1, groupIds: new Map(), persist: () => {} };
-    assert.equal(await ensureTarkaGroup(ctx, null as any), null);
-    assert.equal(await ensureTarkaGroup(ctx, undefined as any), null);
+    assert.equal(await ensureTarkGroup(ctx, null as any), null);
+    assert.equal(await ensureTarkGroup(ctx, undefined as any), null);
   } finally {
     (globalThis as any).chrome = originalChrome;
   }
 });
 
-test('ensureTarkaGroup: returns null when target tab ID does not exist in Chrome', async () => {
+test('ensureTarkGroup: returns null when target tab ID does not exist in Chrome', async () => {
   const originalChrome = (globalThis as any).chrome;
   try {
     (globalThis as any).chrome = createMockChrome(new Map()); // empty tabsMap
     const ctx: GroupContext = { windowId: 1, groupIds: new Map(), persist: () => {} };
-    assert.equal(await ensureTarkaGroup(ctx, 9999), null);
+    assert.equal(await ensureTarkGroup(ctx, 9999), null);
   } finally {
     (globalThis as any).chrome = originalChrome;
   }
 });
 
-test('ensureTarkaGroup: creates group in tab own window', async () => {
+test('ensureTarkGroup: creates group in tab own window', async () => {
   const originalChrome = (globalThis as any).chrome;
   try {
     const tabsMap = new Map([
@@ -279,7 +279,7 @@ test('ensureTarkaGroup: creates group in tab own window', async () => {
       persist: () => {}
     };
 
-    const gid = await ensureTarkaGroup(ctx, 101, 7);
+    const gid = await ensureTarkGroup(ctx, 101, 7);
     assert.ok(gid);
     assert.equal(tabsMap.get(101)?.windowId, 7);
     assert.equal(ctx.groupIds.get(7), gid);
@@ -288,7 +288,7 @@ test('ensureTarkaGroup: creates group in tab own window', async () => {
   }
 });
 
-test('ensureTarkaGroup: persist callback writes group id to caller store', async () => {
+test('ensureTarkGroup: persist callback writes group id to caller store', async () => {
   const originalChrome = (globalThis as any).chrome;
   try {
     const tabsMap = new Map([
@@ -304,7 +304,7 @@ test('ensureTarkaGroup: persist callback writes group id to caller store', async
       persist: () => { persistedCount++; }
     };
 
-    const gid = await ensureTarkaGroup(ctx, 101);
+    const gid = await ensureTarkGroup(ctx, 101);
     assert.ok(gid);
     assert.equal(persistedCount, 1);
   } finally {
@@ -312,7 +312,35 @@ test('ensureTarkaGroup: persist callback writes group id to caller store', async
   }
 });
 
-test('ensureTarkaGroup: cold boot without stored session starts empty', () => {
+test('ensureTarkGroup: adopts legacy Tarka group and updates title to Tark', async () => {
+  const originalChrome = (globalThis as any).chrome;
+  try {
+    const tabsMap = new Map([
+      [101, { id: 101, windowId: 2, groupId: 2003 }]
+    ]);
+    const groupsMap = new Map([
+      [2003, { id: 2003, title: 'Tarka', color: 'orange', windowId: 2 }]
+    ]);
+    (globalThis as any).chrome = createMockChrome(tabsMap, groupsMap);
+
+    let persisted = false;
+    const ctx: GroupContext = {
+      windowId: 2,
+      groupIds: new Map(),
+      persist: () => { persisted = true; }
+    };
+
+    const gid = await ensureTarkGroup(ctx, 101);
+    assert.equal(gid, 2003);
+    assert.equal(ctx.groupIds.get(2), 2003);
+    assert.equal(persisted, true);
+    assert.equal(groupsMap.get(2003)?.title, 'Tark');
+  } finally {
+    (globalThis as any).chrome = originalChrome;
+  }
+});
+
+test('ensureTarkGroup: cold boot without stored session starts empty', () => {
   const ctx: GroupContext = {
     windowId: 1,
     groupIds: new Map(),

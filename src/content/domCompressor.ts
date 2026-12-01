@@ -18,6 +18,7 @@ import {
 import {
   associatedLabelText,
   childImgAltTexts,
+  childSvgIconHints,
   computeRole,
   computeFieldKind,
   computeFormKind,
@@ -66,7 +67,7 @@ export interface DomSnapshot {
 }
 
 export function omittedElementsNote(omitted: number): string {
-  return `[+${omitted} more interactive elements not listed - scroll to bring them into view, or use find_element to search them]`;
+  return `[+${omitted} more interactive elements not listed - scroll to bring them into view, or use find to search them]`;
 }
 
 
@@ -225,7 +226,7 @@ export function formatFindMessage(result: {
     const labels = (result.nearestLabels ?? []).join(', ');
     return `No element on this page matches "${result.query}".`
       + (labels ? ` Labels nearest your words: ${labels}.` : '')
-      + ' Try other words and call find_element again.';
+      + ' Try other words and call find again.';
   }
   const cut = result.foundCount > result.shownCount ? ' (best matches)' : '';
   return `FOUND ${result.foundCount} match${result.foundCount === 1 ? '' : 'es'} for "${result.query}" - showing ${result.shownCount}${cut}.`
@@ -426,7 +427,7 @@ export class DOMCompressor {
         placeholder: attr('placeholder'),
         name: attr('name'),
         title: attr('title'),
-        alt: [attr('alt'), ...childImgAltTexts(el)].filter(Boolean).join(' '),
+        alt: [attr('alt'), ...childImgAltTexts(el), ...childSvgIconHints(el, win)].filter(Boolean).join(' '),
         hrefPath,
         role: this.computeRole(el, tag, type)
       };

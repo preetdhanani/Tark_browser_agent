@@ -5,11 +5,11 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 
-import { TarkaMCPServer } from '../../src/background/mcp/server.ts';
-import { TarkaMCPClient, type RunRecorder } from '../../src/background/mcp/client.ts';
+import { TarkMCPServer } from '../../src/background/mcp/server.ts';
+import { TarkMCPClient, type RunRecorder } from '../../src/background/mcp/client.ts';
 import { AgentRunner } from '../../src/background/runner/AgentRunner.ts';
 import { runtimeRegistry, type RunRuntime } from '../../src/background/runner/runtimeRegistry.ts';
-import { ensureTarkaGroup } from '../../src/background/browser/groups.ts';
+import { ensureTarkGroup } from '../../src/background/browser/groups.ts';
 import { executeAction } from '../../src/background/browser/execute.ts';
 import { cdp, CDPManager } from '../../src/background/browser/cdp.ts';
 import { Logger } from '../../src/shared/logger.ts';
@@ -37,7 +37,7 @@ function makeRuntime(tabId: number, opts: { inScope?: boolean; active?: boolean 
     },
     tabs: { activeTabId: tabId, ownerTabId: tabId },
     windowId: 1,
-    tarkaGroupIds: new Map(),
+    tarkGroupIds: new Map(),
     resumedAfterRestart: false,
     settings: async () => ({ provider: 'openrouter', apiKey: 'test-key', model: 'test-model', maxSteps: 20 } as any),
     llm: { complete: async () => ({ text: '', provider: 'p', model: 'm', meta: {} }) },
@@ -74,7 +74,7 @@ function makeRuntime(tabId: number, opts: { inScope?: boolean; active?: boolean 
   } as RunRuntime;
 }
 
-test('TarkaMCPServer refuses out-of-scope tabs in get_page_elements, pagePreview, read_page, click, click_at, and type before touching the page', async (t) => {
+test('TarkMCPServer refuses out-of-scope tabs in get_page_elements, pagePreview, read_page, click, click_at, and type before touching the page', async (t) => {
   let scriptCalls = 0;
   let domMessages = 0;
   const fc = fakeChrome({
@@ -94,7 +94,7 @@ test('TarkaMCPServer refuses out-of-scope tabs in get_page_elements, pagePreview
   const restore = fc.install();
   t.after(restore);
 
-  const server = new TarkaMCPServer();
+  const server = new TarkMCPServer();
   server.setRuntime(makeRuntime(101, { inScope: false }));
 
   const elements = await server.callTool('get_page_elements', { reason: 'list' });
@@ -102,7 +102,7 @@ test('TarkaMCPServer refuses out-of-scope tabs in get_page_elements, pagePreview
   assert.match(elements.text, /outside this run's scope/i);
 
   const preview = await server.pagePreview();
-  assert.match(preview, /outside this session's Tarka group/i);
+  assert.match(preview, /outside this session's Tark group/i);
 
   const read = await server.callTool('read_page', { reason: 'read' });
   assert.equal(read.isError, true);
@@ -124,7 +124,7 @@ test('TarkaMCPServer refuses out-of-scope tabs in get_page_elements, pagePreview
   assert.equal(domMessages, 0, 'no content-script message reached an out-of-scope tab');
 });
 
-test('AgentRunner stays fail-closed on ownerTabId after the Tarka group is deleted, even across restart', async (t) => {
+test('AgentRunner stays fail-closed on ownerTabId after the Tark group is deleted, even across restart', async (t) => {
   const fc = fakeChrome({
     storage: true,
     tabs: { list: [{ id: 101, url: 'https://example.com/', title: 'Ex', windowId: 1 }] },
@@ -135,11 +135,11 @@ test('AgentRunner stays fail-closed on ownerTabId after the Tarka group is delet
 
   const runner = new AgentRunner(101, 1);
   await runner.restorePromise;
-  const gid = await runner.ensureTarkaGroup(101, 1);
+  const gid = await runner.ensureTarkGroup(101, 1);
   assert.ok(gid);
   assert.equal(await runtimeRegistry.get(runner.threadId)!.browser.isTabInScope(101), true);
 
-  runner.tarkaGroupIds.delete(1);
+  runner.tarkGroupIds.delete(1);
   await runner.persistState();
   assert.equal(await runtimeRegistry.get(runner.threadId)!.browser.isTabInScope(101), false, 'removing the group revokes access to ownerTabId');
 
@@ -148,21 +148,21 @@ test('AgentRunner stays fail-closed on ownerTabId after the Tarka group is delet
   assert.equal(await runtimeRegistry.get(restarted.threadId)!.browser.isTabInScope(101), false, 'groupAssigned survives worker restart');
 });
 
-test('ensureTarkaGroup creates a fresh group when another session already claims a Tarka group', async (t) => {
+test('ensureTarkGroup creates a fresh group when another session already claims a Tark group', async (t) => {
   const fc = fakeChrome({
     tabs: { list: [{ id: 101, url: 'https://example.com/', windowId: 1, groupId: 500 }] },
-    tabGroups: { list: [{ id: 500, title: 'Tarka', color: 'orange', windowId: 1 }] },
+    tabGroups: { list: [{ id: 500, title: 'Tark', color: 'orange', windowId: 1 }] },
   });
   const restore = fc.install();
   t.after(restore);
 
   const groupIds = new Map<number, number>();
-  const gid = await ensureTarkaGroup(
+  const gid = await ensureTarkGroup(
     { windowId: 1, groupIds, persist: () => {}, isGroupClaimed: (id) => id === 500 },
     101
   );
   assert.ok(gid);
-  assert.notEqual(gid, 500, 'must not share a Tarka group already claimed by another session');
+  assert.notEqual(gid, 500, 'must not share a Tark group already claimed by another session');
   assert.equal(groupIds.get(1), gid);
 });
 
@@ -314,7 +314,7 @@ test('tabs.onCreated ignores user-opened tabs while running on LLM and adopts ag
   const userTab = rig.fc.tabs.add({ id: 202, url: 'https://mail.test/', windowId: 1, openerTabId: 101, groupId });
   await rig.settle();
   assert.equal(rt.tabs.activeTabId, 101, 'user-opened tab while status === running must not hijack activeTabId');
-  assert.equal(rig.fc.tabs.get(userTab.id)?.groupId, -1, 'user-opened tab must be released from the Tarka group');
+  assert.equal(rig.fc.tabs.get(userTab.id)?.groupId, -1, 'user-opened tab must be released from the Tark group');
 
   // Now simulate an agent-triggered child tab opened during an active interaction
   rt.markInteractionStart?.(101);
@@ -326,7 +326,7 @@ test('tabs.onCreated ignores user-opened tabs while running on LLM and adopts ag
 
   assert.equal(resolvedId, childTab.id, 'child tab resolves without any 500ms timer');
   assert.equal(rt.tabs.activeTabId, childTab.id, 'activeTabId switches to the grouped child tab');
-  assert.equal(rig.fc.tabs.get(childTab.id)?.groupId, groupId, 'child tab is grouped into the session Tarka group');
+  assert.equal(rig.fc.tabs.get(childTab.id)?.groupId, groupId, 'child tab is grouped into the session Tark group');
 
   releaseLlm();
   await rig.waitForStatus(101, 'idle');
@@ -464,7 +464,7 @@ test('RESOLVE_ELEMENT_POINT in content.js resolves without hanging on requestAni
   assert.equal(rafCalled, 0, 'hidden background tab must bypass paused requestAnimationFrame');
 });
 
-test('TarkaMCPClient preserves clicked element label in timeline when navigation clears elementLines', async (t) => {
+test('TarkMCPClient preserves clicked element label in timeline when navigation clears elementLines', async (t) => {
   const PAGE_A = 'https://shop.test/items';
   const PAGE_B = 'https://shop.test/items/42';
   const store = createFakeStorage({
@@ -512,7 +512,7 @@ test('TarkaMCPClient preserves clicked element label in timeline when navigation
   };
 
   const rt = makeRuntime(101);
-  const client = new TarkaMCPClient(rt, recorder);
+  const client = new TarkMCPClient(rt, recorder);
   const calls = [
     { name: 'get_page_elements', args: { reason: 'list' } },
     { name: 'click', args: { element_id: 1, reason: 'open item' } },

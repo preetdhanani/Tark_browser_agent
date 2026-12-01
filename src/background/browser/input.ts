@@ -1035,7 +1035,12 @@ export class InputDispatcher {
     payload: Record<string, any>,
     control?: { stopRequested?: boolean; pauseRequested?: boolean; signal?: AbortSignal }
   ): Promise<DispatchResult> {
-    const direction = payload.direction === 'up' ? 'up' : 'down';
+    const rawDir = payload.direction === 'up' || payload.direction === 'top' || payload.direction === 'bottom'
+      ? payload.direction
+      : 'down';
+    const logicalDir: 'up' | 'down' = rawDir === 'up' || rawDir === 'top' ? 'up' : 'down';
+    const rawPages = Number(payload.pages);
+    const pages = Number.isInteger(rawPages) ? Math.min(5, Math.max(1, rawPages)) : 1;
     let frameId = 0;
     const ask = async (body: Record<string, unknown>): Promise<any> => {
       if (frameId !== 0) {
@@ -1050,7 +1055,7 @@ export class InputDispatcher {
     };
     let target = await ask({
       action: 'scroll_target',
-      direction,
+      direction: logicalDir,
       ...(payload.element_id !== undefined && payload.element_id !== null ? { element_id: payload.element_id } : {}),
       ...(Number.isFinite(Number(payload.x)) && Number.isFinite(Number(payload.y)) && payload.x !== undefined && payload.y !== undefined ? { x: Number(payload.x), y: Number(payload.y) } : {})
     });
@@ -1061,7 +1066,7 @@ export class InputDispatcher {
       frameId = (await frameIdAtPath(tabId, String(route.path || ''), this.frames).catch(() => null)) ?? -1;
       offset.left += Number(route.offset?.left) || 0;
       offset.top += Number(route.offset?.top) || 0;
-      target = frameId > 0 ? await ask({ action: 'scroll_target', direction, ...(route.point ? { x: route.point.x, y: route.point.y } : {}) }) : null;
+      target = frameId > 0 ? await ask({ action: 'scroll_target', direction: logicalDir, ...(route.point ? { x: route.point.x, y: route.point.y } : {}) }) : null;
       if (!target?.success || !target.result) {
         frameId = 0;
         offset.left = 0;
@@ -1078,33 +1083,43 @@ export class InputDispatcher {
     const before: ScrollReading = pickReading(target.result);
     await this.probeBegin(tabId);
 
-    const atEdge = (p: ScrollReading) => (direction === 'down' ? p.atBottom : p.atTop);
-    const delta = (direction === 'down' ? 1 : -1) * (Number(step) || 400);
+    const atEdge = (p: ScrollReading) => (logicalDir === 'down' ? p.atBottom : p.atTop);
+    const delta = (logicalDir === 'down' ? 1 : -1) * (Number(step) || 400) * pages;
+    const bottomQuietMs = logicalDir === 'down' ? 650 : undefined;
     let after = before;
     let via: DispatchResult['via'] = 'cdp';
     let syntheticReason: string | undefined;
+    let usedFallback = false;
     if (!atEdge(before)) {
-      const measured = await this.wheelAndMeasure(tabId, point, delta, before, control, ask);
-      after = measured.after;
-      syntheticReason = measured.reason;
-      if (after.top === before.top && !atEdge(after)) {
-        const moved = await ask({ action: 'scroll_fallback', delta });
-        if (moved?.success && moved.result) after = pickReading(moved.result);
+      if (rawDir === 'top' || rawDir === 'bottom') {
+        const jumped = await ask({ action: 'scroll_jump', to: rawDir, ...(bottomQuietMs ? { bottomQuietMs } : {}) });
+        if (jumped?.success && jumped.result) after = pickReading(jumped.result);
         via = 'synthetic';
-        syntheticReason = syntheticReason || 'the mouse wheel did not move it';
+      } else {
+        const measured = await this.wheelAndMeasure(tabId, point, delta, before, control, ask, bottomQuietMs, pages > 1 ? 2000 : undefined);
+        after = measured.after;
+        syntheticReason = measured.reason;
+        if (after.top === before.top && !atEdge(after)) {
+          const moved = await ask({ action: 'scroll_fallback', delta, ...(bottomQuietMs ? { bottomQuietMs } : {}) });
+          if (moved?.success && moved.result) after = pickReading(moved.result);
+          via = 'synthetic';
+          usedFallback = true;
+          syntheticReason = syntheticReason || 'the mouse wheel did not move it';
+        }
       }
     }
 
     if (frameId > 0) this.frameScroll.set(tabId, { frameId, label, top: before.top });
     const probe = await this.probeEnd(tabId);
     const moved = after.top - before.top;
+    const grew = logicalDir === 'down' && after.max > before.max;
     return {
       success: true,
       via,
       ...(syntheticReason ? { syntheticReason } : {}),
       effect: probe.effect,
       message: moved !== 0 ? `Scrolled ${label} ${moved > 0 ? 'down' : 'up'} ${Math.abs(moved)}px` : `Did not move ${label}`,
-      result: { moved, label, direction, fallback: via === 'synthetic', ...after },
+      result: { moved, label, direction: rawDir, fallback: usedFallback, ...(grew ? { grew: true } : {}), ...after },
       ...(probe.detail ? { effectDetail: probe.detail } : {})
     };
   }
@@ -1115,7 +1130,9 @@ export class InputDispatcher {
     delta: number,
     before: ScrollReading,
     control: { stopRequested?: boolean; pauseRequested?: boolean; signal?: AbortSignal } | undefined,
-    ask: (body: Record<string, unknown>) => Promise<any>
+    ask: (body: Record<string, unknown>) => Promise<any>,
+    bottomQuietMs?: number,
+    maxMs?: number
   ): Promise<{ after: ScrollReading; reason?: string }> {
     const attach = await this.ensureCdpAttached(tabId);
     if (!attach.ok) return { after: before, reason: attach.reason };
@@ -1126,7 +1143,11 @@ export class InputDispatcher {
     } catch (err: any) {
       return { after: before, reason: `the mouse wheel failed: ${err?.message || err}` };
     }
-    const measured = await ask({ action: 'scroll_measure' });
+    const measured = await ask({
+      action: 'scroll_measure',
+      ...(bottomQuietMs ? { bottomQuietMs } : {}),
+      ...(maxMs ? { maxMs } : {})
+    });
     return { after: measured?.success && measured.result ? pickReading(measured.result) : before };
   }
 
@@ -1153,7 +1174,7 @@ export class InputDispatcher {
     }
     const what = String(check.what || '');
     if (what && BOT_CHECK_PATTERN.test(what)) {
-      throw new SecurityRefusalError(`Refused by security policy: the point now sits on a bot check (${what.trim().slice(0, 80)}). Tarka never clicks or solves bot checks or CAPTCHAs.`);
+      throw new SecurityRefusalError(`Refused by security policy: the point now sits on a bot check (${what.trim().slice(0, 80)}). Tark never clicks or solves bot checks or CAPTCHAs.`);
     }
     if (verify?.elementId !== undefined && check.withinTarget === false) {
       throw new SecurityRefusalError('Refused by security policy: the point no longer hits the element it was aimed at (the page changed under it), so the click was not sent.');
@@ -1364,6 +1385,11 @@ export class InputDispatcher {
     } catch (_) {
       return { effect: 'unknown' };
     }
+  }
+
+  async beginProbe(tabId: number): Promise<void> {
+    this.frameScroll.delete(tabId);
+    await this.probeBegin(tabId);
   }
 
   async readProbe(tabId: number): Promise<EffectDetail | null> {

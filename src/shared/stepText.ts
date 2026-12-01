@@ -16,7 +16,7 @@ export function describeStep(tool: string, args: Record<string, any> = {}, label
   switch (tool) {
     case 'navigate': what = `Opening ${short(args.url, 120)}`; break;
     case 'open_tab': what = `Opening ${short(args.url, 120)} in a new tab`; break;
-    case 'list_tabs': what = 'Listing open tabs in the Tarka group'; break;
+    case 'list_tabs': what = 'Listing open tabs in the Tark group'; break;
     case 'switch_tab': what = `Switching to tab [${args.tab_id}]`; break;
     case 'close_tab': what = args.tab_id !== undefined && args.tab_id !== null ? `Closing tab [${args.tab_id}]` : 'Closing the current temporary tab'; break;
     case 'click': {
@@ -49,9 +49,14 @@ export function describeStep(tool: string, args: Record<string, any> = {}, label
       what = `Pressing ${[...mods.map((m: string) => names[m] || m), key].join('+')}`;
       break;
     }
-    case 'scroll':
-      what = `Scrolling ${args.direction || 'down'}${args.element_id !== undefined && args.element_id !== null ? ` the area of ${element(args.element_id)}` : isPoint(args.x, args.y) ? ` at (${args.x}, ${args.y}) on the screenshot` : ''}`;
+    case 'scroll': {
+      const dir = args.direction || 'down';
+      const move = dir === 'top' || dir === 'bottom'
+        ? `Scrolling to the ${dir}`
+        : `Scrolling ${dir}${Number.isInteger(args.pages) && args.pages > 1 ? ` (${args.pages} screens)` : ''}`;
+      what = `${move}${args.element_id !== undefined && args.element_id !== null ? ` the area of ${element(args.element_id)}` : isPoint(args.x, args.y) ? ` at (${args.x}, ${args.y}) on the screenshot` : ''}`;
       break;
+    }
     case 'read_page': {
       const part = Number.isInteger(args.part) && args.part > 1 ? ` (part ${args.part})` : '';
       what = args.element_id !== undefined && args.element_id !== null ? `Reading the text of ${element(args.element_id)}${part}` : `Reading the page text${part}`;

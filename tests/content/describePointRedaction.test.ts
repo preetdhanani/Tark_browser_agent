@@ -47,11 +47,11 @@ function setupContentJs(pointAt: any, elementsById: Map<number, any> = new Map()
       maskedFieldRefusal: (kind: string) => maskedFieldRefusal(kind),
     },
   };
-  const chrome = { runtime: { onMessage: { addListener: (fn: any) => { (globalThis as any).__tarkaDescribeListener = fn; } } } };
+  const chrome = { runtime: { onMessage: { addListener: (fn: any) => { (globalThis as any).__tarkDescribeListener = fn; } } } };
   new Function('window', 'document', 'chrome', CONTENT_SRC)(win, doc, chrome);
   return {
     dispatch: (action: string, payload?: any): Promise<any> => new Promise((resolve) => {
-      (globalThis as any).__tarkaDescribeListener({ action, payload }, {}, (res: any) => resolve(res));
+      (globalThis as any).__tarkDescribeListener({ action, payload }, {}, (res: any) => resolve(res));
     }),
   };
 }

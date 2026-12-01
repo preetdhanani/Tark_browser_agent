@@ -41,7 +41,7 @@ export async function isTabInScope(ctx: GroupContext, tabId: number): Promise<bo
   return tab.groupId === ownGroupForThatWindow;
 }
 
-export async function ensureTarkaGroup(
+export async function ensureTarkGroup(
   ctx: GroupContext,
   tabId: number,
   explicitWindowId?: number
@@ -103,11 +103,11 @@ export async function ensureTarkaGroup(
           recordedGroupId = null;
           ctx.groupIds.delete(windowId);
         } else {
-          Logger.debug('Browser', `[TAB_SANDBOX] Tab [${tabId}] joined active 'Tarka' tab group (GroupID: ${recordedGroupId}, window [${windowId}])`);
+          Logger.debug('Browser', `[TAB_SANDBOX] Tab [${tabId}] joined active 'Tark' tab group (GroupID: ${recordedGroupId}, window [${windowId}])`);
           return recordedGroupId;
         }
       } else {
-        Logger.debug('Browser', `[TAB_SANDBOX] Tab [${tabId}] joined active 'Tarka' tab group (GroupID: ${recordedGroupId}, window [${windowId}])`);
+        Logger.debug('Browser', `[TAB_SANDBOX] Tab [${tabId}] joined active 'Tark' tab group (GroupID: ${recordedGroupId}, window [${windowId}])`);
         return recordedGroupId;
       }
     }
@@ -119,7 +119,15 @@ export async function ensureTarkaGroup(
           resolve(g ?? null);
         });
       });
-      if (currentGrp && currentGrp.title === 'Tarka' && !ctx.isGroupClaimed?.(tab.groupId)) {
+      if (currentGrp && (currentGrp.title === 'Tark' || currentGrp.title === 'Tarka') && !ctx.isGroupClaimed?.(tab.groupId)) {
+        if (currentGrp.title === 'Tarka' && chrome.tabGroups.update) {
+          await new Promise<void>((resolve) => {
+            chrome.tabGroups.update(tab.groupId, { title: 'Tark' }, () => {
+              lastRuntimeError();
+              resolve();
+            });
+          });
+        }
         ctx.groupIds.set(windowId, tab.groupId);
         try { ctx.persist(); } catch (_) {}
         return tab.groupId;
@@ -137,7 +145,7 @@ export async function ensureTarkaGroup(
     if (newGroupId) {
       if (chrome.tabGroups && chrome.tabGroups.update) {
         await new Promise<void>((resolve) => {
-          chrome.tabGroups.update(newGroupId, { title: 'Tarka', color: 'orange' }, () => {
+          chrome.tabGroups.update(newGroupId, { title: 'Tark', color: 'orange' }, () => {
             lastRuntimeError();
             resolve();
           });
@@ -146,13 +154,13 @@ export async function ensureTarkaGroup(
 
       ctx.groupIds.set(windowId, newGroupId);
       try { ctx.persist(); } catch (_) {}
-      Logger.debug('Browser', `[TAB_SANDBOX] Created fresh 'Tarka' tab group (GroupID: ${newGroupId}) for tab [${tabId}] (window [${windowId}])`);
+      Logger.debug('Browser', `[TAB_SANDBOX] Created fresh 'Tark' tab group (GroupID: ${newGroupId}) for tab [${tabId}] (window [${windowId}])`);
       return newGroupId;
     }
 
     return null;
   } catch (err: any) {
-    Logger.warn('Browser', '[TAB_SANDBOX_WARN] Could not sandbox tab into Tarka group', err.message);
+    Logger.warn('Browser', '[TAB_SANDBOX_WARN] Could not sandbox tab into Tark group', err.message);
     return null;
   }
 }

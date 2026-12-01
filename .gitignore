@@ -25,7 +25,7 @@ docs/
 
 # Build output
 dist/
-tarka-chrome-extension.zip
+tark-chrome-extension.zip
 
 # E2E screenshots (one folder per run, saved by the smoke harness)
 tests/e2e/screenshots/
@@ -51,3 +51,4 @@ PRD.md
 AGENTS.md
 python_runner/
 bridge/
+benchmarks/

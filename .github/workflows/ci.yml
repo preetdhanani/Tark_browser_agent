@@ -1,4 +1,4 @@
-name: Tarka AI Browser Agent CI
+name: Tark AI Browser Agent CI
 
 # Runs on every push and pull request to main and dev.
 # No test retries anywhere: a flaky test is fixed, never retried.
@@ -64,6 +64,6 @@ jobs:
         if: github.event_name == 'push'
         uses: actions/upload-artifact@v4
         with:
-          name: tarka-chrome-extension
-          path: tarka-chrome-extension.zip
+          name: tark-chrome-extension
+          path: tark-chrome-extension.zip
           if-no-files-found: error

@@ -187,7 +187,7 @@ export function extractFullPageTextFromDocument(
 
 function extractText(doc: Document, win: Window, full: boolean): string {
   if (!doc) return '';
-  const badgeContainer = doc.getElementById ? doc.getElementById('tarka-badge-container') : null;
+  const badgeContainer = doc.getElementById ? doc.getElementById('tark-badge-container') : null;
   let prevDisplay = '';
   if (badgeContainer && badgeContainer.style) {
     prevDisplay = badgeContainer.style.display;

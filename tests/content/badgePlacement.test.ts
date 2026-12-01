@@ -90,5 +90,5 @@ test('W2-C7: removeBadges clears the container from documentElement', () => {
   assert.equal(documentElement.children.length, 1);
   removeBadges(null, doc as any);
   assert.equal(documentElement.children.length, 0, 'the container is gone');
-  assert.equal(doc.getElementById('tarka-badge-container'), null);
+  assert.equal(doc.getElementById('tark-badge-container'), null);
 });

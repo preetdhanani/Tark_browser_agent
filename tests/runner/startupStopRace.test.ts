@@ -8,7 +8,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { AgentRunner } from '../../src/background/runner/AgentRunner.ts';
 import { Storage } from '../../src/shared/storage.ts';
-import { TarkaMCPClient } from '../../src/background/mcp/client.ts';
+import { TarkMCPClient } from '../../src/background/mcp/client.ts';
 import { fakeChrome } from '../helpers/fakeChrome.ts';
 import { cdp } from '../../src/background/browser/cdp.ts';
 
@@ -31,7 +31,7 @@ test('a Stop that lands during the settings read starts no client and appends no
   });
 
   const started: string[] = [];
-  t.mock.method(TarkaMCPClient.prototype, 'startTask', async function (this: TarkaMCPClient, prompt: string) {
+  t.mock.method(TarkMCPClient.prototype, 'startTask', async function (this: TarkMCPClient, prompt: string) {
     started.push(prompt);
     // beginTurn's row, as the real client would record it: the zombie the race used to produce.
     runner.recordEntry({ type: 'user_goal', turn: 1, prompt, timestamp: '', isNewRun: true });

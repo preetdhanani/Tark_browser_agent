@@ -79,7 +79,7 @@ export async function takeSnapshot(
   const inScope = await deps.isTabInScope(tabId);
   if (!inScope) {
     throw new SnapshotError(
-      `Tab [${tabId}] is outside this session's Tarka group and cannot be automated from here. Each window's Tarka session only acts on tabs within its own group.`
+      `Tab [${tabId}] is outside this session's Tark group and cannot be automated from here. Each window's Tark session only acts on tabs within its own group.`
   );
   }
 

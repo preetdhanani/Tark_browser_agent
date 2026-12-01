@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import { ActionExecutor } from '../../src/content/actionExecutor.ts';
 import { highlightElement, clearActiveHighlights } from '../../src/content/cursor.ts';
 import { cdp } from '../../src/background/browser/cdp.ts';
-import { TarkaMCPServer, SAME_PICTURE_NOTE } from '../../src/background/mcp/server.ts';
+import { TarkMCPServer, SAME_PICTURE_NOTE } from '../../src/background/mcp/server.ts';
 import { ProgressTracker, repeatHint } from '../../src/background/mcp/progress.ts';
 import type { RunRuntime } from '../../src/background/runner/runtimeRegistry.ts';
 import { fakeChrome } from '../helpers/fakeChrome.ts';
@@ -84,34 +84,42 @@ function setupContentFixture(opts: {
   };
 }
 
-test('MutationObserver ignores Tarka UI, SVGAnimatedString className, and highlight batches while counting real DOM changes', () => {
+test('MutationObserver ignores Tark UI, SVGAnimatedString className, and highlight batches while counting real DOM changes', () => {
   const fix = setupContentFixture();
   assert.equal(fix.observed, true);
-  assert.equal(fix.win.__tarka_mutations, 0);
+  assert.equal(fix.win.__tark_mutations, 0);
 
-  const tarkaContainer = { nodeType: 1, id: 'tarka-cursor-container', className: '', parentNode: null };
+  const tarkContainer = { nodeType: 1, id: 'tark-cursor-container', className: '', parentNode: null };
   const svgIcon = {
     nodeType: 1,
     id: '',
-    className: { baseVal: 'tarka-icon' },
-    getAttribute: (name: string) => (name === 'class' ? 'tarka-icon' : null),
-    parentNode: tarkaContainer,
+    className: { baseVal: 'tark-icon' },
+    getAttribute: (name: string) => (name === 'class' ? 'tark-icon' : null),
+    parentNode: tarkContainer,
   };
   const buttonEl = { nodeType: 1, id: 'save-btn', className: 'btn', getAttribute: () => null, parentNode: null };
 
   fix.fireMutations([
-    { type: 'childList', target: fix.doc.body, addedNodes: [tarkaContainer, svgIcon], removedNodes: [] },
-    { type: 'attributes', target: buttonEl, attributeName: 'data-tarka-highlight' },
+    { type: 'childList', target: fix.doc.body, addedNodes: [tarkContainer, svgIcon], removedNodes: [] },
+    { type: 'attributes', target: buttonEl, attributeName: 'data-tark-highlight' },
     { type: 'attributes', target: buttonEl, attributeName: 'style' },
   ]);
-  assert.equal(fix.win.__tarka_mutations, 0, 'Tarka UI and highlight-batch styles must not bump __tarka_mutations');
+  assert.equal(fix.win.__tark_mutations, 0, 'Tark UI and highlight-batch styles must not bump __tark_mutations');
 
   fix.fireMutations([{ type: 'attributes', target: buttonEl, attributeName: 'style' }]);
-  assert.equal(fix.win.__tarka_mutations, 1, 'real page style mutations on the same element must still count');
+  assert.equal(fix.win.__tark_mutations, 1, 'real page style mutations on the same element must still count');
 
   const realSpan = { nodeType: 1, id: 'toast', className: 'banner', getAttribute: () => null, parentNode: null };
   fix.fireMutations([{ type: 'childList', target: fix.doc.body, addedNodes: [realSpan], removedNodes: [] }]);
-  assert.equal(fix.win.__tarka_mutations, 2);
+  assert.equal(fix.win.__tark_mutations, 2);
+
+  const starkButton = { nodeType: 1, id: 'stark', className: 'stark-button', getAttribute: () => null, parentNode: null };
+  fix.fireMutations([{ type: 'childList', target: fix.doc.body, addedNodes: [starkButton], removedNodes: [] }]);
+  assert.equal(fix.win.__tark_mutations, 3, 'website classes starting with stark- must not be treated as Tark UI');
+
+  const tarkBadge = { nodeType: 1, id: '', className: 'foo tark-badge', getAttribute: () => null, parentNode: null };
+  fix.fireMutations([{ type: 'childList', target: fix.doc.body, addedNodes: [tarkBadge], removedNodes: [] }]);
+  assert.equal(fix.win.__tark_mutations, 3, 'Tark UI class tokens must still be ignored');
 });
 
 test('clearActiveHighlights cancels pending timers, restores original styles, and tolerates plain mocks', async () => {
@@ -128,7 +136,7 @@ test('clearActiveHighlights cancels pending timers, restores original styles, an
     removeAttribute: (k: string) => attrs.delete(k),
   };
   highlightElement(domEl);
-  assert.ok(attrs.has('data-tarka-highlight'));
+  assert.ok(attrs.has('data-tark-highlight'));
   assert.equal(domEl.style.outline, '3px solid #ff7a00');
 
   const executor = new ActionExecutor({
@@ -137,7 +145,7 @@ test('clearActiveHighlights cancels pending timers, restores original styles, an
   } as any, {} as any);
   executor.hideAgentUi([]);
   assert.equal(domEl.style.outline, '');
-  assert.equal(attrs.has('data-tarka-highlight'), false);
+  assert.equal(attrs.has('data-tark-highlight'), false);
 });
 
 test('VERIFY_CLICK_POINT accepts same-parent icon, pierces non-blocking tooltip into shadow password/bot check, and keeps security strict', async () => {
@@ -373,7 +381,7 @@ test('visibleTextLines and EFFECT_PROBE detect shadow DOM + checkbox toggle whil
   assert.match(shadowProbe.detail.added, /2 items/);
 });
 
-test('TarkaMCPServer: child-tab observation uses child tab state and takeScreenshot shotKey reflects layoutHash', async (t) => {
+test('TarkMCPServer: child-tab observation uses child tab state and takeScreenshot shotKey reflects layoutHash', async (t) => {
   let layout = 'layout-A';
   const tabsList = [
     { id: 101, url: 'https://parent.test/', title: 'Parent', windowId: 1, active: false },
@@ -430,7 +438,7 @@ test('TarkaMCPServer: child-tab observation uses child tab state and takeScreens
     restore();
   });
 
-  const server = new TarkaMCPServer();
+  const server = new TarkMCPServer();
   const runtime: any = {
     threadId: '101',
     ownerTabId: 101,
@@ -438,7 +446,7 @@ test('TarkaMCPServer: child-tab observation uses child tab state and takeScreens
     control: { pauseRequested: false, stopRequested: false, stepSignal: () => new AbortController().signal, abortStep: () => {}, isUserAbort: () => false, snapshot: () => ({ pauseRequested: false, stopRequested: false }) },
     tabs: { activeTabId: 101, ownerTabId: 101 },
     windowId: 1,
-    tarkaGroupIds: new Map(),
+    tarkGroupIds: new Map(),
     resumedAfterRestart: false,
     settings: async () => ({}),
     llm: { complete: async () => ({ text: '', provider: 'p', model: 'm', meta: {} }) },
@@ -459,14 +467,14 @@ test('TarkaMCPServer: child-tab observation uses child tab state and takeScreens
   assert.match(clickRes.text, /Observation: switched to new tab \[202\]/);
   assert.doesNotMatch(clickRes.text, /nothing in view changed/);
   assert.doesNotMatch(clickRes.text, /Child\nSpoiler/);
+  assert.ok(clickRes.image, 'child-tab arrival automatically attaches a fresh screenshot');
+  assert.match(clickRes.text, /A fresh screenshot of this tab is attached/);
 
   const shot1 = await server.callTool('take_screenshot', {});
-  assert.equal(shot1.text.includes(SAME_PICTURE_NOTE), false);
-  const shot2 = await server.callTool('take_screenshot', {});
-  assert.equal(shot2.text.includes(SAME_PICTURE_NOTE), true);
+  assert.equal(shot1.text.includes(SAME_PICTURE_NOTE), true, 'manual screenshot right after child-tab auto-screenshot matches layout-A');
   layout = 'layout-B';
-  const shot3 = await server.callTool('take_screenshot', {});
-  assert.equal(shot3.text.includes(SAME_PICTURE_NOTE), false, 'layoutHash change must clear SAME_PICTURE_NOTE');
+  const shot2 = await server.callTool('take_screenshot', {});
+  assert.equal(shot2.text.includes(SAME_PICTURE_NOTE), false, 'layoutHash change must clear SAME_PICTURE_NOTE');
 });
 
 test('ProgressTracker detects A-B-A-B oscillation without breaking advancing reads, handles 4 waits and hover hints', () => {

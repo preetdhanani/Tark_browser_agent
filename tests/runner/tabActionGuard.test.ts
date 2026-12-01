@@ -16,7 +16,7 @@ test('a mutating TAB_ACTION without a tab id and without any session answers an 
 
   const res = await rig.send({ action: 'STOP_TASK' });
   assert.equal(res.success, false, 'the action is refused');
-  assert.match(String(res.error || ''), /No Tarka session/i);
+  assert.match(String(res.error || ''), /No Tark session/i);
   assert.equal(rig.runtime(0), undefined, 'no phantom session keyed by tab 0 was created');
 });
 

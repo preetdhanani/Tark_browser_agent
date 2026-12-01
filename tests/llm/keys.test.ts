@@ -122,7 +122,7 @@ test('a real tracer sends no key to the LangSmith server, on the AgentRouter pat
 
   for (const [name, settings] of PROVIDERS.filter(([provider]) => ['agent_router', 'anthropic', 'openai', 'nvidia'].includes(provider))) {
     const client = new Client({ apiUrl: 'https://smith.test', apiKey: 'lsv2-fake', autoBatchTracing: false });
-    const tracer = new LangChainTracer({ projectName: 'tarka', client });
+    const tracer = new LangChainTracer({ projectName: 'tark', client });
     await generateCompletion(settings, MESSAGES, 'SYS', { callbacks: [tracer] });
     await awaitAllCallbacks();
     await client.awaitPendingTraceBatches();

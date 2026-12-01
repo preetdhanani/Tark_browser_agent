@@ -34,7 +34,7 @@ const GROQ_BASE = 'https://api.groq.com/openai/v1';
 const OPENROUTER_BASE = 'https://openrouter.ai/api/v1';
 const LOCAL_BASE = 'http://localhost:1234/v1';
 const NVIDIA_BASE = 'https://integrate.api.nvidia.com/v1';
-const OPENROUTER_HEADERS = { 'HTTP-Referer': 'https://github.com/preetdhanani/Tarka_browser_agent', 'X-Title': 'Tarka AI Agent' };
+const OPENROUTER_HEADERS = { 'HTTP-Referer': 'https://github.com/preetdhanani/Tark_browser_agent', 'X-Title': 'Tark AI Agent' };
 
 /** The setups of the factory's openai family: the provider, and the settings that select the base URL. */
 const SETUPS = {
@@ -104,7 +104,7 @@ test('with the factory the headers that reach fetch are exactly today\'s, for ev
       authorization: 'Bearer sk-or-test-123',
       'content-type': 'application/json',
       'http-referer': OPENROUTER_HEADERS['HTTP-Referer'],
-      'x-title': 'Tarka AI Agent'
+      'x-title': 'Tark AI Agent'
     },
     'openrouter: both default headers arrive'
   );

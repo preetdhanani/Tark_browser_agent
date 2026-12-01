@@ -9,7 +9,7 @@ test('takeSnapshot - throws tab_gone on invalid or missing tabId', async () => {
   );
 });
 
-test('takeSnapshot - throws out_of_scope when tab is outside Tarka group', async () => {
+test('takeSnapshot - throws out_of_scope when tab is outside Tark group', async () => {
   const prevChrome = (globalThis as any).chrome;
   (globalThis as any).chrome = {
     tabs: {
@@ -21,7 +21,7 @@ test('takeSnapshot - throws out_of_scope when tab is outside Tarka group', async
   try {
     await assert.rejects(
       async () => takeSnapshot(101, {}, { isTabInScope: async () => false }),
-      (err: any) => err instanceof SnapshotError && /outside this session's Tarka group/.test(err.message)
+      (err: any) => err instanceof SnapshotError && /outside this session's Tark group/.test(err.message)
     );
   } finally {
     (globalThis as any).chrome = prevChrome;
@@ -40,7 +40,7 @@ test('takeSnapshot - throws restricted when tab is on a restricted URL', async (
   try {
     await assert.rejects(
       async () => takeSnapshot(101, {}, { isTabInScope: async () => true }),
-      (err: any) => err instanceof SnapshotError && /Tarka cannot read/.test(err.message)
+      (err: any) => err instanceof SnapshotError && /Tark cannot read/.test(err.message)
     );
   } finally {
     (globalThis as any).chrome = prevChrome;
