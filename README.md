@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="public/icons/icon128.png" width="128" height="128" alt="Tarka icon: a copper geometric six-pointed star with a center dot">
+  <img src="public/icons/icon128.png" width="128" height="128" alt="Tark icon: a copper geometric six-pointed star with a center dot">
 </p>
 
-<h1 align="center">Tarka</h1>
+<h1 align="center">Tark</h1>
 
 <p align="center">
   <b>An open-source AI browser agent built directly into Chrome's Side Panel.</b><br>
@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/preetdhanani/Tarka_browser_agent/releases"><b>Releases</b></a> ·
+  <a href="https://github.com/preetdhanani/tark_browser_agent/releases"><b>Releases</b></a> ·
   <a href="SECURITY.md">Security Policy</a> ·
   <a href="DEVELOPMENT.md">Architecture</a> ·
   <a href="CONTRIBUTING.md">Contributing</a>
@@ -28,14 +28,14 @@
 <br>
 
 <p align="center">
-  <img src="assets/images/tarka-hero-workflow.png" alt="Tarka navigating microsoft/playwright v1.65.1 releases on GitHub inside Chrome and summarizing release highlights in a Markdown table using nvidia/nemotron-3.5-super-vl-120b-a12b" width="100%">
+  <img src="assets/images/Tark-hero-workflow.png" alt="Tark navigating microsoft/playwright v1.65.1 releases on GitHub inside Chrome and summarizing release highlights in a Markdown table using nvidia/nemotron-3.5-super-vl-120b-a12b" width="100%">
   <br>
   <sub>Navigating live GitHub releases (<code>microsoft/playwright</code>) and summarizing the top highlights into a clean table using <code>nvidia/nemotron-3.5-super-vl-120b-a12b</code>.</sub>
 </p>
 
 > [!NOTE]
 > **Your browser, your keys, your confirmation.**
-> Tarka runs inside your normal Chrome window rather than a cloud container.
+> Tark runs inside your normal Chrome window rather than a cloud container.
 > Passwords, card numbers, and one-time codes are never exposed to the model, risky actions wait for your click, and everything stays in local browser storage.
 
 <p align="center">
@@ -58,7 +58,7 @@
 <td width="33%" valign="top">
 
 ### Real Browser
-Tarka operates inside Chrome's native Side Panel on the tabs you open.
+Tark operates inside Chrome's native Side Panel on the tabs you open.
 It dispatches real mouse and keyboard events through `chrome.debugger` instead of brittle synthetic clicks, and reads compressed viewport elements rather than raw HTML.
 
 </td>
@@ -72,7 +72,7 @@ Masked fields are redacted and blocked, payments and cross-origin submits pause 
 <td width="33%" valign="top">
 
 ### Your Model
-Run offline with Ollama, connect to NVIDIA NIM, Google Gemini, Anthropic Claude, OpenAI, or OpenRouter, or point Tarka at any OpenAI- or Anthropic-compatible endpoint.
+Run offline with Ollama, connect to NVIDIA NIM, Google Gemini, Anthropic Claude, OpenAI, or OpenRouter, or point Tark at any OpenAI- or Anthropic-compatible endpoint.
 Session history, keys, and redacted logs never leave your browser storage except in calls to the model you pick.
 
 </td>
@@ -83,13 +83,13 @@ Session history, keys, and redacted logs never leave your browser storage except
 
 ## Work inside real web apps
 
-Tarka navigates live pages, dismisses overlapping banners, fills and runs interactive editors, and extracts structured records into downloadable files (JSON, CSV, and Markdown tables).
+Tark navigates live pages, dismisses overlapping banners, fills and runs interactive editors, and extracts structured records into downloadable files (JSON, CSV, and Markdown tables).
 During execution, you can inspect the step plan, pause or stop a run at any time, and review exact model call and token counts when the task completes.
 
 <table>
 <tr>
-<td width="50%"><img src="assets/images/tarka-live-research.png" alt="Tarka Side Panel summarizing the Active LTS Node.js v26.13.1 Lithium release from nodejs.org using nvidia/nemotron-3.5-super-vl-120b-a12b"></td>
-<td width="50%"><img src="assets/images/tarka-json-export.png" alt="Tarka Side Panel after extracting active Python release series from python.org/downloads/ with a downloadable releases.json file card and table"></td>
+<td width="50%"><img src="assets/images/Tark-live-research.png" alt="Tark Side Panel summarizing the Active LTS Node.js v26.13.1 Lithium release from nodejs.org using nvidia/nemotron-3.5-super-vl-120b-a12b"></td>
+<td width="50%"><img src="assets/images/Tark-json-export.png" alt="Tark Side Panel after extracting active Python release series from python.org/downloads/ with a downloadable releases.json file card and table"></td>
 </tr>
 <tr>
 <td align="center"><sub>Open release pages on live sites and summarize key details cleanly.</sub></td>
@@ -101,13 +101,13 @@ During execution, you can inspect the step plan, pause or stop a run at any time
 
 ## Manage long sessions
 
-Tarka supports long-context models up to **1M tokens** (`1,000,000` tokens), reading context limits automatically from provider metadata or per-model overrides in Settings (for example `200K` or `1M`).
+Tark supports long-context models up to **1M tokens** (`1,000,000` tokens), reading context limits automatically from provider metadata or per-model overrides in Settings (for example `200K` or `1M`).
 The composer displays a live usage ring with warnings at `70%` and `90%`, and lets you compact earlier turns into a structured summary whenever a conversation grows.
 
 <table>
 <tr>
-<td width="50%"><img src="assets/images/tarka-context-card.png" alt="Context meter popover showing token usage against the configured context window and a Compact chat button"></td>
-<td width="50%"><img src="assets/images/tarka-chat-compacted.png" alt="Chat compacted divider with an expandable summary of the prior turn including goal, answer, sites used, and files"></td>
+<td width="50%"><img src="assets/images/Tark-context-card.png" alt="Context meter popover showing token usage against the configured context window and a Compact chat button"></td>
+<td width="50%"><img src="assets/images/Tark-chat-compacted.png" alt="Chat compacted divider with an expandable summary of the prior turn including goal, answer, sites used, and files"></td>
 </tr>
 <tr>
 <td align="center"><sub>Context meter popover with live token estimate and one-click compaction.</sub></td>
@@ -115,7 +115,7 @@ The composer displays a live usage ring with warnings at `70%` and `90%`, and le
 </tr>
 </table>
 
-Behind the scenes, Tarka also compacts older tool outputs in fixed historical blocks so LLM providers keep prompt prefix KV-cache hits intact, and retains only the most recent `2` screenshots (`KEPT_PICTURES = 2`) in the active model history.
+Behind the scenes, Tark also compacts older tool outputs in fixed historical blocks so LLM providers keep prompt prefix KV-cache hits intact, and retains only the most recent `2` screenshots (`KEPT_PICTURES = 2`) in the active model history.
 
 ---
 
@@ -131,7 +131,7 @@ Read the full threat model and disclosure process in [SECURITY.md](SECURITY.md).
 - **Sensitive-field redaction and refusal:** Password, payment-card, and one-time-code fields are classified on every read (`[REDACTED: populated]`), blocked from `click` and `type`, and never fallback to synthetic DOM clicks.
 - **Fail-closed screenshot masking:** Masked fields and unreadable cross-origin frames are covered before any screenshot capture, and the image is thrown away if the covers do not verifiably hold.
 - **Action-bound confirmations:** Checkout, purchase, destructive controls, forms with masked fields, and cross-origin form submits pause with a confirmation card bound to the exact tool, arguments, tab, origin, and element ID.
-- **Pre-press TOCTOU re-verification:** Right before every mouse press, Tarka asks the page to verify the target coordinates and compares the tab origin, aborting if content shifted or navigated underneath.
+- **Pre-press TOCTOU re-verification:** Right before every mouse press, Tark asks the page to verify the target coordinates and compares the tab origin, aborting if content shifted or navigated underneath.
 - **CAPTCHA and login handoff:** Bot-check and "verify you are human" elements are never clicked or typed into; the run stops and leaves the page for you.
 - **Network and page boundaries:** Background `fetch_url` blocks loopback, private, link-local, and cloud-metadata addresses and follows no redirects (`redirect: 'manual'`); `chrome://`, `file:`, `chrome-extension://`, and Web Store pages are refused outright; key-bearing custom endpoints over plain HTTP require loopback or explicit opt-in; no `User-Agent` spoofing.
 - **Zero remote code and redacted logs:** Built under strict MV3 CSP with build-time zero-`eval` / `Function` checking (`scripts/evalscan.mjs`), with all logs redacted before saving in `chrome.storage.local`.
@@ -140,7 +140,7 @@ Read the full threat model and disclosure process in [SECURITY.md](SECURITY.md).
 <td width="45%" valign="top">
 
 <p align="center">
-  <img src="assets/images/tarka-logs-inspector.png" alt="Developer Logs tab in light mode showing structured agent step and model call JSON entries with Copy JSON and Download buttons" width="100%">
+  <img src="assets/images/Tark-logs-inspector.png" alt="Developer Logs tab in light mode showing structured agent step and model call JSON entries with Copy JSON and Download buttons" width="100%">
   <br>
   <sub>Developer Run Log with filter tabs and structured JSON inspection (sensitive fields redacted).</sub>
 </p>
@@ -157,8 +157,8 @@ Switch providers at any time in **Settings** (`OpenRouter`, `Google Gemini`, `Ol
 
 <table>
 <tr>
-<td width="50%"><img src="assets/images/tarka-settings.png" alt="Tarka Settings tab in light mode showing Developer mode toggle, NVIDIA NIM provider, Base API URL, API key field, Fetch Models button, 1M context window input, step limits, and effort controls"></td>
-<td width="50%"><img src="assets/images/tarka-custom-api.png" alt="Custom model API modal populated for Local vLLM showing Provider ID, Display name, live endpoint preview URLs, OpenAI Chat Completions and Anthropic Messages protocol selector, model list, and Save/Cancel actions"></td>
+<td width="50%"><img src="assets/images/Tark-settings.png" alt="Tark Settings tab in light mode showing Developer mode toggle, NVIDIA NIM provider, Base API URL, API key field, Fetch Models button, 1M context window input, step limits, and effort controls"></td>
+<td width="50%"><img src="assets/images/Tark-custom-api.png" alt="Custom model API modal populated for Local vLLM showing Provider ID, Display name, live endpoint preview URLs, OpenAI Chat Completions and Anthropic Messages protocol selector, model list, and Save/Cancel actions"></td>
 </tr>
 <tr>
 <td align="center"><sub>Settings tab: local or cloud providers, context window up to 1M+, and step limits.</sub></td>
@@ -170,7 +170,7 @@ Switch providers at any time in **Settings** (`OpenRouter`, `Google Gemini`, `Ol
 
 ## How it's built
 
-Tarka executes an explicit Model Context Protocol (MCP) perception-action loop between Chrome's background service worker and isolated-world content scripts:
+Tark executes an explicit Model Context Protocol (MCP) perception-action loop between Chrome's background service worker and isolated-world content scripts:
 
 ```text
   1. Observe     DOMCompressor extracts viewport-ordered controls & page text;
@@ -211,8 +211,8 @@ For module boundaries and deeper architecture notes, see [DEVELOPMENT.md](DEVELO
 1. **Clone and install dependencies:**
 
    ```bash
-   git clone https://github.com/preetdhanani/Tarka_browser_agent.git
-   cd Tarka_browser_agent
+   git clone https://github.com/preetdhanani/Tark_browser_agent.git
+   cd Tark_browser_agent
    npm ci
    ```
 
@@ -225,12 +225,12 @@ For module boundaries and deeper architecture notes, see [DEVELOPMENT.md](DEVELO
 3. **Load into Google Chrome:**
    - Open `chrome://extensions` and enable **Developer mode**.
    - Click **Load unpacked** and choose the generated `dist/` folder.
-   - Open a normal `https://` web page, click the Tarka toolbar icon to open the Side Panel, pick a provider and model in **Settings**, and enter a task.
+   - Open a normal `https://` web page, click the Tark toolbar icon to open the Side Panel, pick a provider and model in **Settings**, and enter a task.
 
 ### First-run notes
 
-- **Open a normal webpage first:** Tarka cannot automate `chrome://` settings tabs, the Chrome Web Store, or an empty New Tab page.
-- **Yellow debugging banner:** During an active run, Chrome displays `"Tarka AI Browser Agent started debugging this browser"` because Tarka sends real mouse and keyboard events via `chrome.debugger`; clicking **Cancel** stops and detaches the agent.
+- **Open a normal webpage first:** Tark cannot automate `chrome://` settings tabs, the Chrome Web Store, or an empty New Tab page.
+- **Yellow debugging banner:** During an active run, Chrome displays `"Tark AI Browser Agent started debugging this browser"` because Tark sends real mouse and keyboard events via `chrome.debugger`; clicking **Cancel** stops and detaches the agent.
 - **Model capabilities:** Use a model with reliable tool calling, plus vision support if you want screenshot-based coordinate clicks (such as `nvidia/nemotron-3.5-super-vl-120b-a12b`, Gemini, Claude, GPT-4o, or Qwen-VL).
 - **Using Ollama?** Ollama blocks Chrome extensions with HTTP 403 unless allowed via `OLLAMA_ORIGINS`:
 
@@ -238,7 +238,7 @@ For module boundaries and deeper architecture notes, see [DEVELOPMENT.md](DEVELO
   OLLAMA_ORIGINS="chrome-extension://*" ollama serve
   ```
 
-You can also download a prebuilt zip from [GitHub Releases](https://github.com/preetdhanani/Tarka_browser_agent/releases) when published, or build `dist/` from source above in under a minute.
+You can also download a prebuilt zip from [GitHub Releases](https://github.com/preetdhanani/Tark_browser_agent/releases) when published, or build `dist/` from source above in under a minute.
 
 ---
 
@@ -255,4 +255,4 @@ Before opening a pull request, read:
 
 ## License
 
-Tarka AI Browser Agent is open-source software licensed under the [MIT License](LICENSE).
+Tark AI Browser Agent is open-source software licensed under the [MIT License](LICENSE).
