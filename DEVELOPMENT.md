@@ -38,7 +38,7 @@ With nothing committed, `-dirty` is the same for every build, so the time is wha
 
 ### CI
 `.github/workflows/ci.yml` runs on every push to `main` or `dev` and on every pull request into them, on Node 22.x.
-It runs `npm ci`, `npm run check`, `npm run typecheck`, `npm test`, `npm run check:tests`, `npm run build`, `npm run evalscan` and `npm run zip`.
+It runs `npm ci`, `npm run check`, `npm run typecheck`, `npm run quality`, `npm run build`, `npm run evalscan`, `npm run zip`, `npm test`, and `npm run check:tests`.
 On a push, the Node 22.x run uploads the zip as the `tark-chrome-extension` artifact.
 Flaky tests are fixed, never retried.
 

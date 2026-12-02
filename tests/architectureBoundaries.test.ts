@@ -307,14 +307,24 @@ test('the packager refuses to ship a harness file, and the guard is wired', asyn
   expect(collectHarnessLeak(['fixtures/credentials.html']), ['fixtures/credentials.html']);
 });
 
+function isEnabledEnv(value: string | undefined): boolean {
+  if (!value) return false;
+  const normalized = value.trim().toLowerCase();
+  return normalized !== '' && normalized !== '0' && normalized !== 'false';
+}
+
 test('the built extension and the shipped zip hold no harness file', async () => {
   const { collectHarnessLeak } = (await import(pathToFileURL(join(ROOT, 'scripts', 'zip.mjs')).href)) as unknown as {
     collectHarnessLeak: (names: string[]) => string[];
   };
+  const requireArtifacts = isEnabledEnv(process.env.CI) || isEnabledEnv(process.env.TARK_VERIFY);
   // The real artifact, not just the guard: dist/ is what `npm run zip` turns into the store upload.
-  // The same shape as `dist/content files agree with contentFiles.ts`: skipped when not built yet.
+  // Skipped only in standalone `npm test` when not built yet; `npm run verify` and CI build first and require it.
   const dist = join(ROOT, 'dist');
-  if (!existsSync(dist)) return;
+  if (!existsSync(dist)) {
+    if (requireArtifacts) assert.fail('dist/ must exist during verify and CI (run npm run build before npm test)');
+    return;
+  }
   const built = allFilesUnder(dist);
   assert.ok(built.length >= 8, `dist/ has only ${built.length} files, which is not a built extension`);
   assert.ok(built.includes('manifest.json'), 'dist/ has no manifest.json');
@@ -322,7 +332,10 @@ test('the built extension and the shipped zip hold no harness file', async () =>
 
   // And the zip itself: the entry names live in its central directory.
   const zipPath = join(ROOT, 'tark-chrome-extension.zip');
-  if (!existsSync(zipPath)) return;
+  if (!existsSync(zipPath)) {
+    if (requireArtifacts) assert.fail('tark-chrome-extension.zip must exist during verify and CI (run npm run zip before npm test)');
+    return;
+  }
   const zip = readFileSync(zipPath);
   // The entry names live in the central directory, reached through the end-of-central-directory
   // record at the tail. Its signature is the four bytes "PK\x05\x06" in that order: a zip stores
@@ -342,9 +355,9 @@ test('the built extension and the shipped zip hold no harness file', async () =>
 });
 
 test('the harness ban is wired where it cannot be skipped', () => {
-  // The unit checks above return early when nothing is built, which is every fresh CI checkout.
-  // So the same rule is also asserted by the build itself and by the packager, and this asserts
-  // that those two still ask for it. Same style as the CI-wiring asserts in `noLegacy.test.ts`.
+  // The unit checks above return early only when run standalone without a build, so the same rule is
+  // also asserted by the build itself and by the packager, and verify/CI build before running tests.
+  // Same style as the CI-wiring asserts in `noLegacy.test.ts`.
   const build = readFileSync(join(ROOT, 'scripts', 'build.mjs'), 'utf8');
   assert.match(build, /import \{ collectHarnessLeak \} from '\.\/zip\.mjs';/, 'the build must use the one ban list, not its own copy');
   assert.match(build, /\['no harness file in dist\/', checkNoHarnessFiles\]/, 'the build self-check must register the guard');

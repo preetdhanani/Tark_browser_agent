@@ -43,14 +43,6 @@ jobs:
       - name: Check the quality floors against the code
         run: npm run quality
 
-      - name: Execute Automated QA Test Suite
-        run: npm test
-
-      # The floor is what stops a refactor from deleting a hundred tests quietly. It only does
-      # that job if it runs on every push, so it runs here and not only on a developer's machine.
-      - name: Check the test count against the floor
-        run: npm run check:tests
-
       - name: Build Extension into dist/
         run: npm run build
 
@@ -59,6 +51,14 @@ jobs:
 
       - name: Zip dist/ for the Chrome Web Store
         run: npm run zip
+
+      - name: Execute Automated QA Test Suite
+        run: npm test
+
+      # The floor is what stops a refactor from deleting a hundred tests quietly. It only does
+      # that job if it runs on every push, so it runs here and not only on a developer's machine.
+      - name: Check the test count against the floor
+        run: npm run check:tests
 
       - name: Upload Extension Build Artifact
         if: github.event_name == 'push'

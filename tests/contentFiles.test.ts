@@ -39,9 +39,22 @@ test('vite.config.mjs CONTENT_ENTRIES outputs agree with contentFiles.ts lists',
   assert.deepEqual(outputs.sort(), expected.sort());
 });
 
+function isEnabledEnv(value: string | undefined): boolean {
+  if (!value) return false;
+  const normalized = value.trim().toLowerCase();
+  return normalized !== '' && normalized !== '0' && normalized !== 'false';
+}
+
 test('dist/content files agree with contentFiles.ts when dist/content exists', () => {
-  const distContent = path.join(ROOT, 'dist', 'content');
-  if (!fs.existsSync(distContent)) return;
+  const distDir = path.join(ROOT, 'dist');
+  const distContent = path.join(distDir, 'content');
+  if (!fs.existsSync(distDir)) {
+    if (isEnabledEnv(process.env.CI) || isEnabledEnv(process.env.TARK_VERIFY)) {
+      assert.fail('dist/ must exist during verify and CI (run npm run build before npm test)');
+    }
+    return;
+  }
+  assert.ok(fs.existsSync(distContent), 'dist/ exists, so dist/content/ must exist too');
 
   const filesOnDisk = fs.readdirSync(distContent)
     .filter((f) => f.endsWith('.js') && !f.endsWith('.map'))
