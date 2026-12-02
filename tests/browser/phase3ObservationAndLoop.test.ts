@@ -503,3 +503,179 @@ test('ProgressTracker detects A-B-A-B oscillation without breaking advancing rea
 
   assert.match(repeatHint('hover', 2), /Hovering there revealed nothing new/);
 });
+
+test('VERIFY_CLICK_POINT and RESOLVE_ELEMENT_POINT pierce non-role floating tooltips onto submit controls while blocking dropdowns and wrappers', async () => {
+  const submitBtn: any = {
+    nodeType: 1,
+    tagName: 'BUTTON',
+    id: 'submit-btn',
+    type: 'submit',
+    innerText: 'Submit',
+    contains: () => false,
+    closest: (sel: string) => (sel.includes('button') ? submitBtn : null),
+    getAttribute: (k: string) => (k === 'type' ? 'submit' : null),
+    getBoundingClientRect: () => ({ left: 100, top: 100, width: 80, height: 30, right: 180, bottom: 130 }),
+  };
+  const dataTip: any = {
+    nodeType: 1,
+    tagName: 'DIV',
+    id: 'hover-hint',
+    className: 'floating-box',
+    innerText: 'Ctrl+Enter to submit',
+    parentElement: null,
+    contains: () => false,
+    closest: (sel: string) => (sel.includes('[data-tooltip]') ? dataTip : null),
+    querySelector: () => null,
+    getAttribute: (k: string) => (k === 'data-tooltip' ? 'true' : k === 'class' ? 'floating-box' : null),
+  };
+  const classTipChild: any = {
+    nodeType: 1,
+    tagName: 'SPAN',
+    className: '',
+    innerText: 'Submit solution',
+    getAttribute: () => null,
+    closest: () => null,
+    querySelector: () => null,
+  };
+  const classTipBox: any = {
+    nodeType: 1,
+    tagName: 'DIV',
+    id: '',
+    className: 'tooltip-content',
+    innerText: 'Submit solution',
+    style: { position: 'absolute' },
+    parentElement: null,
+    closest: () => null,
+    querySelector: () => null,
+    getAttribute: (k: string) => (k === 'class' ? 'tooltip-content' : null),
+  };
+  classTipChild.parentElement = classTipBox;
+  const radixMenuItem: any = { nodeType: 1, tagName: 'DIV', getAttribute: (k: string) => (k === 'role' ? 'menuitem' : null) };
+  const radixPopover: any = {
+    nodeType: 1,
+    tagName: 'DIV',
+    id: 'menu-pop',
+    className: '',
+    innerText: 'Option 1',
+    parentElement: null,
+    closest: (sel: string) => (sel.includes('[data-radix-popper-content-wrapper]') ? radixPopover : null),
+    querySelector: (sel: string) => (sel.includes('[role="menuitem"]') ? radixMenuItem : null),
+    getAttribute: (k: string) => (k === 'data-radix-popper-content-wrapper' ? '' : null),
+  };
+  const wrapperTrigger: any = {
+    nodeType: 1,
+    tagName: 'DIV',
+    id: '',
+    className: 'has-tooltip',
+    innerText: 'Trigger',
+    style: { position: 'relative' },
+    parentElement: null,
+    closest: () => null,
+    querySelector: () => null,
+    getAttribute: (k: string) => (k === 'role' ? 'button' : k === 'class' ? 'has-tooltip' : null),
+  };
+
+  let hitNode: any = dataTip;
+  let stackNodes: any[] = [dataTip, submitBtn];
+  const fix = setupContentFixture({
+    getElement: (id: any) => (id === 1 ? submitBtn : null),
+    elementFromPoint: () => hitNode,
+    elementsFromPoint: () => stackNodes,
+    getComputedStyle: (el: any) => ({
+      pointerEvents: 'auto',
+      display: 'block',
+      visibility: 'visible',
+      opacity: '1',
+      position: el?.style?.position || 'fixed',
+    }),
+  });
+
+  const resData = await fix.dispatch('VERIFY_CLICK_POINT', { x: 120, y: 110, element_id: 1 });
+  assert.equal(resData.withinTarget, true, 'data-tooltip overlay should pierce to target submit button');
+  assert.equal(resData.hitTag, 'button');
+
+  const resolveData = await fix.dispatch('RESOLVE_ELEMENT_POINT', { element_id: 1 });
+  assert.equal(resolveData.success, true, 'RESOLVE_ELEMENT_POINT must also pierce non-blocking tooltip');
+
+  hitNode = classTipChild;
+  stackNodes = [classTipChild, classTipBox, submitBtn];
+  const resClass = await fix.dispatch('VERIFY_CLICK_POINT', { x: 120, y: 110, element_id: 1 });
+  assert.equal(resClass.withinTarget, true, 'floating .tooltip-content child should pierce to submit button');
+
+  hitNode = radixPopover;
+  stackNodes = [radixPopover, submitBtn];
+  const resMenu = await fix.dispatch('VERIFY_CLICK_POINT', { x: 120, y: 110, element_id: 1 });
+  assert.equal(resMenu.withinTarget, false, 'interactive radix menu popover must never be pierced');
+
+  hitNode = wrapperTrigger;
+  stackNodes = [wrapperTrigger, submitBtn];
+  const resWrapper = await fix.dispatch('VERIFY_CLICK_POINT', { x: 120, y: 110, element_id: 1 });
+  assert.equal(resWrapper.withinTarget, false, 'has-tooltip interactive button wrapper must never be pierced');
+});
+
+test('visibleTextLines supplemental portal pass appends late alert/dialog text after body cap without duplicating early alerts', async () => {
+  const mkRect = () => ({ left: 10, top: 10, right: 200, bottom: 30, width: 190, height: 20 });
+  const textNodes: any[] = [];
+  for (let i = 0; i < 1205; i++) {
+    const p: any = { nodeType: 1, tagName: 'P', getAttribute: () => null, closest: () => null, contains: () => false, getBoundingClientRect: mkRect };
+    textNodes.push({ nodeType: 3, nodeValue: `Line ${i}`, parentElement: p });
+  }
+  const lateAlertText = { nodeType: 3, nodeValue: 'Accepted submission 100%', parentElement: null as any };
+  const lateAlert: any = {
+    nodeType: 1,
+    tagName: 'DIV',
+    id: 'late-alert',
+    getAttribute: (k: string) => (k === 'role' ? 'alert' : null),
+    closest: () => null,
+    contains: (n: any) => n === lateAlertText,
+    getBoundingClientRect: mkRect,
+  };
+  lateAlertText.parentElement = lateAlert;
+  let mainBodyNodes: any[] = [...textNodes];
+  let overlayNodes: any[] = [];
+
+  let listener: any = null;
+  class FakeMO { observe() {} disconnect() {} }
+  const makeWalker = (nodes: any[]) => {
+    let idx = 0;
+    return { nextNode: () => (idx < nodes.length ? nodes[idx++] : null) };
+  };
+  const doc: any = {
+    title: 'Cap Test',
+    documentElement: { nodeType: 1 },
+    body: { nodeType: 1, innerText: 'x', contains: () => true },
+    activeElement: null,
+    elementFromPoint: () => null,
+    querySelectorAll: (sel: string) => (sel.includes('[role="alert"]') ? overlayNodes : []),
+    createTreeWalker: (root: any) => makeWalker(root === lateAlert ? [lateAlertText] : mainBodyNodes),
+    createRange: () => ({ selectNodeContents: () => {}, getBoundingClientRect: mkRect }),
+    getElementById: () => null,
+  };
+  const win: any = {
+    location: { href: 'https://example.test/' },
+    scrollX: 0,
+    scrollY: 0,
+    innerWidth: 1280,
+    innerHeight: 800,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    getComputedStyle: () => ({ pointerEvents: 'auto', display: 'block', visibility: 'visible', opacity: '1' }),
+    domCompressor: { getElement: () => null, extractPageText: () => 'x' },
+  };
+  const origMO = (globalThis as any).MutationObserver;
+  (globalThis as any).MutationObserver = FakeMO;
+  try {
+    new Function('window', 'document', 'chrome', CONTENT_SRC)(win, doc, {
+      runtime: { onMessage: { addListener: (fn: any) => { listener = fn; } } },
+    });
+  } finally {
+    if (origMO === undefined) delete (globalThis as any).MutationObserver;
+    else (globalThis as any).MutationObserver = origMO;
+  }
+
+  await new Promise((resolve) => listener({ action: 'EFFECT_PROBE_BEGIN' }, {}, resolve));
+  mainBodyNodes = [...textNodes, lateAlert, lateAlertText];
+  overlayNodes = [lateAlert];
+  const end: any = await new Promise((resolve) => listener({ action: 'EFFECT_PROBE_END' }, {}, resolve));
+  assert.ok(end.detail.added.includes('Accepted submission 100%'), `late alert must survive MAX_LINES cap, got: ${end.detail.added}`);
+});

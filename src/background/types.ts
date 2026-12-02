@@ -187,7 +187,8 @@ export type OrchestratorOutcome =
   | { kind: 'aborted'; node: 'plan' | 'reflect' };
 
 export type HistoryEntry =
-  | { type: 'user_goal'; turn: number; prompt: string; timestamp: string; isNewRun: true }
+  | { type: 'user_goal'; turn: number; prompt: string; timestamp: string; isNewRun: true;
+      imageId?: string; imageWidth?: number; imageHeight?: number }
   | { type: 'step_start'; step: number; url: string; pageTitle: string; elementCount: number;
       siteId?: string; mode?: PolicyMode }
   | { type: 'agent_response'; step: number; thought: string; action: Record<string, unknown> | null;

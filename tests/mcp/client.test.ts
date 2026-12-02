@@ -14,7 +14,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Logger } from '../../src/shared/logger.ts';
 
-import { PLAN_FIRST_TEXT, TarkMCPClient } from '../../src/background/mcp/client.ts';
+import { PLAN_FIRST_TEXT, TarkMCPClient, systemPromptText } from '../../src/background/mcp/client.ts';
 import { REFLECTION_TEXT, REPEAT_HINT_PREFIX } from '../../src/background/mcp/progress.ts';
 import type { RunRecorder } from '../../src/background/mcp/client.ts';
 import { cdp } from '../../src/background/browser/cdp.ts';
@@ -1124,4 +1124,41 @@ test('tool name normalization strips accidental prefixes even at step limit, tex
   const finish = rowsOfType(rec.history, 'finish')[0];
   assert.equal(finish.outcome, 'done');
   assert.equal(finish.answer, 'Item 42 costs 99 USD.');
+});
+
+test('effortForRound keeps medium from dropping to low, keeps full effort on pageChanged/reflect/stall, and systemPromptText labels STARTING CONTEXT', async (t) => {
+  clearEffortCache();
+  const med = withClient(t, {
+    replies: [
+      toolCall('read_page', {}),
+      toolCall('get_page_elements', {}),
+      toolCall('finish', { outcome: 'done', answer: 'done' })
+    ]
+  });
+  await med.client.startTask('Check item', { effort: 'medium' });
+  assert.deepEqual(med.requests.map((r) => r.body?.reasoning?.effort), ['medium', 'medium', 'medium'], 'medium never downgrades to low');
+
+  const reflectRun = withClient(t, {
+    replies: [
+      toolCall('click', { element_id: 99 }, 'c1'),
+      toolCall('click', { x: 1, y: 1 }, 'c2'),
+      toolCall('click', { x: 2, y: 2 }, 'c3'),
+      toolCall('click', { x: 3, y: 3 }, 'c4'),
+      toolCall('finish', { outcome: 'done', answer: 'done' }, 'c5')
+    ]
+  });
+  await reflectRun.client.startTask('Recover from stuck clicks', { effort: 'high' });
+  const effs = reflectRun.requests.map((r) => r.body?.reasoning?.effort);
+  assert.equal(effs[effs.length - 1], 'high', 'reflection round triggers full chosen effort on the next call');
+
+  const prompt = systemPromptText({
+    instructions: '',
+    tabId: 101,
+    url: PAGE_URL,
+    title: 'Items',
+    autoApprovePlan: true,
+    research: true,
+    space: 'pixels'
+  });
+  assert.match(prompt, /^STARTING CONTEXT \(see \[Run state\] at the end/m);
 });

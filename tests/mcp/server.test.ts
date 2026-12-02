@@ -1068,3 +1068,158 @@ test('navigate, go_back, go_forward, switch_tab, and small UI clicks attach fres
   void fc;
   void site;
 });
+
+test('pinScreenshot keeps the opening image across > PICTURE_KEEP subsequent screenshots without looping', async (t) => {
+  const { server } = withPage(t);
+  let seq = 0;
+  server.setScreenshotDeps(() => ({
+    isTabInScope: async () => true,
+    sendCommand: async () => {
+      seq += 1;
+      return { data: jpegBase64(800, 600) };
+    },
+    page: {
+      tabUrl: async () => PAGE_URL,
+      probe: async () => ({ width: 800, height: 600, devicePixelRatio: 1, scrollX: 0, scrollY: seq * 10, scale: 1 }),
+      signature: async () => ({ interactiveHash: `i-${seq}`, textHash: `t-${seq}` }),
+      hideUi: async () => true,
+      showUi: async () => {}
+    }
+  }));
+
+  const first = await server.callTool('take_screenshot', {});
+  const pinnedId = first.image!.imageId;
+  server.pinScreenshot(pinnedId);
+
+  const laterIds: string[] = [];
+  for (let i = 0; i < 12; i++) {
+    const shot = await server.callTool('take_screenshot', {});
+    laterIds.push(shot.image!.imageId);
+  }
+
+  assert.ok(server.getScreenshot(pinnedId), 'pinned opening screenshot survives eviction');
+  assert.ok(server.getScreenshot(laterIds[laterIds.length - 1]), 'newest screenshot is kept');
+  assert.equal(server.getScreenshot(laterIds[0]), null, 'oldest unpinned screenshots are evicted within PICTURE_KEEP + 1');
+});
+
+test('wait on a background tab falls back to pagePreview text when updated, handles child tabs, takeScreenshot sets image tabId/url, and non-submit type suppresses auto-screenshot', async (t) => {
+  // 1. Background tab wait with vision enabled still reports text preview on DOM update
+  {
+    let currentHash = 'bg-1';
+    const { fc, server } = withProbe(t, effect({ textChanged: false, textHash: 'bg-1' }));
+    const baseRuntime = (server as any).runtime;
+    server.setRuntime({
+      ...baseRuntime,
+      browser: {
+        ...baseRuntime.browser,
+        tabInfo: async (id: number) => ({ id, url: PAGE_URL, title: 'Background Tab', windowId: 1, groupId: 1, status: 'complete', active: false })
+      }
+    });
+    fc.chrome.tabs.sendMessage = ((_tabId: number, msg: any, _opts: any, cb: any) => {
+      if (msg.action === 'EFFECT_PROBE_END') {
+        cb({ success: true, effect: 'none', detail: effect({ textChanged: false, textHash: currentHash }) });
+        return;
+      }
+      if (msg.action === 'GET_DOM_SNAPSHOT') {
+        cb({ success: true, data: { url: PAGE_URL, title: 'Items', pageText: 'Submission Result Accepted', elementsText: '', refs: [] }, docId: 'd1' });
+        return;
+      }
+      if (msg.action === 'EFFECT_PROBE_BEGIN') {
+        cb({ success: true, baseline: { url: PAGE_URL, focus: null } });
+        return;
+      }
+      cb({ success: true, point: { x: 10, y: 10 }, what: 'button "Run"', withinTarget: true });
+    }) as any;
+    await server.callTool('click', { element_id: 1 });
+    currentHash = 'bg-2';
+    const res = await server.callTool('wait', { amount: 1 });
+    assert.equal(res.image, undefined);
+    assert.match(textOf(res), /tab \[101\] is in the background, so no screenshot was captured/);
+    assert.match(textOf(res), /The page updated since your last view:\nSubmission Result Accepted/);
+  }
+
+  // 2. wait consumes child tab opened asynchronously
+  {
+    const childFc = fakeChrome({
+      tabs: {
+        list: [
+          { id: 101, url: PAGE_URL, title: 'Main', windowId: 1, groupId: 1, active: true },
+          { id: 202, url: DETAIL_URL, title: 'Child Result', windowId: 1, groupId: 1, active: false }
+        ]
+      },
+      tabGroups: true,
+      dom: {
+        101: {
+          EFFECT_PROBE_BEGIN: () => ({ success: true, baseline: { url: PAGE_URL, focus: null } }),
+          EFFECT_PROBE_END: () => ({ success: true, effect: 'none', detail: effect({ textChanged: false }) }),
+        },
+        202: {
+          GET_DOM_SNAPSHOT: () => ({ success: true, docId: 'd2', data: { url: DETAIL_URL, title: 'Child Result', pageText: 'Child arrival text', elementsText: '', refs: [] } }),
+        }
+      }
+    });
+    const restoreChild = childFc.install();
+    try {
+      const baseRuntime = makeRuntime(101);
+      const server = new TarkMCPServer();
+      let activeTab = 101;
+      let childConsumed = false;
+      server.setRuntime({
+        ...baseRuntime,
+        tabs: { get activeTabId() { return activeTab; }, set activeTabId(v) { activeTab = v ?? 101; }, ownerTabId: 101 },
+        consumeChildTab: () => {
+          if (childConsumed) return null;
+          childConsumed = true;
+          return { tabId: 202, ready: Promise.resolve(202) };
+        },
+        browser: {
+          ...baseRuntime.browser,
+          tabInfo: async (id: number) => ({
+            id,
+            url: id === 202 ? DETAIL_URL : PAGE_URL,
+            title: id === 202 ? 'Child Result' : 'Main',
+            windowId: 1,
+            groupId: 1,
+            status: 'complete',
+            active: true
+          }),
+          waitForTabComplete: async () => {},
+          waitDomQuiet: async () => {},
+          isTabInScope: async () => true
+        }
+      });
+      const res = await server.callTool('wait', { amount: 1 });
+      assert.equal(activeTab, 202);
+      assert.match(textOf(res), /Opened new tab \[202\].*NOW ON: Child Result/s);
+    } finally {
+      restoreChild();
+    }
+  }
+
+  // 3. takeScreenshot populates image.tabId and image.url
+  {
+    const { server } = withPage(t);
+    server.setScreenshotDeps(screenshotStub());
+    const shot = await server.callTool('take_screenshot', {});
+    assert.equal(shot.image?.tabId, 101);
+    assert.equal(shot.image?.url, PAGE_URL);
+  }
+
+  // 4. Non-submit type does not auto-attach screenshot on text delta, whereas submit:true does
+  {
+    const { fc, server } = withProbe(t, effect({ textChanged: true, added: 'long typed content '.repeat(4), changedChars: 80, textHash: 'typed-1' }));
+    fc.chrome.tabs.sendMessage = ((_tabId: number, msg: any, _opts: any, cb: any) => {
+      if (msg.action === 'EFFECT_PROBE_END') {
+        cb({ success: true, effect: 'value_set', detail: effect({ textChanged: true, added: 'long typed content '.repeat(4), changedChars: 80, textHash: 'typed-1' }) });
+        return;
+      }
+      cb({ success: true, what: 'textarea "Editor"', point: { x: 10, y: 10 }, withinTarget: true });
+    }) as any;
+    server.setScreenshotDeps(screenshotStub());
+    const plainType = await server.callTool('type', { text: 'print(123)' });
+    assert.equal(plainType.image, undefined, 'non-submit type must not evict older screenshots');
+
+    const submitType = await server.callTool('type', { text: 'query', submit: true });
+    assert.ok(submitType.image, 'submit:true type still attaches a screenshot when the view changes');
+  }
+});

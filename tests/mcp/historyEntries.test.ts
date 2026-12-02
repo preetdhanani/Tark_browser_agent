@@ -92,6 +92,13 @@ test('the rows carry the fields the panel reads', () => {
   assert.equal(goal.prompt, 'Find the price');
   assert.equal(goal.isNewRun, true);
   assert.equal(typeof goal.timestamp, 'string');
+  assert.equal('imageId' in goal, false);
+
+  const goalWithShot = userGoalEntry(2, 'Look first', { imageId: 'shot-open-1', imageWidth: 1280, imageHeight: 720 }) as any;
+  assert.equal(goalWithShot.imageId, 'shot-open-1');
+  assert.equal(goalWithShot.imageWidth, 1280);
+  assert.equal(goalWithShot.imageHeight, 720);
+  assert.doesNotMatch(JSON.stringify(goalWithShot), /base64|data/);
 
   const response = agentResponseEntry(2, 'thinking', { action: 'click', element_id: 4 }, '{"raw":true}');
   assert.equal(response.type, 'agent_response');

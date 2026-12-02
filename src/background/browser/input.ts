@@ -1533,6 +1533,15 @@ export class InputDispatcher {
               el.dispatchEvent(ev);
               if (ev.defaultPrevented === true) {
                 for (let i = 0; i < 10; i++) await Promise.resolve();
+                if (typeof page.setTimeout === 'function') {
+                  try {
+                    await new Promise<void>((resolve) => {
+                      page.setTimeout(resolve, 25);
+                    });
+                  } catch (_) {
+                    void 0;
+                  }
+                }
                 return true;
               }
               return false;

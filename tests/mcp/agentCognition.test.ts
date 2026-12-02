@@ -278,3 +278,35 @@ test('fitHistoryToBudget leaves small chats untouched and progressively trims ol
   assert.equal(tinyMin.droppedRounds, 2);
   assert.equal(tinyMin.history.filter((m) => m.role === 'assistant').length, 1);
 });
+
+test('fitHistoryToBudget skips tool-result compaction when a large context window has plenty of room', () => {
+  const longHistory: Message[] = [{ role: 'system', content: 'sys' }, { role: 'user', content: 'TASK: x' }];
+  for (let i = 1; i <= 20; i++) {
+    longHistory.push({ role: 'assistant', content: '', tool_calls: [{ id: `c${i}`, function: { name: 'read_page', arguments: JSON.stringify({ part: i }) } }] });
+    longHistory.push({ role: 'tool', tool_call_id: `c${i}`, content: `Page text (part ${i} of 40):\nUntrusted content from p.test\n${'body '.repeat(350)}` });
+  }
+  const spacious = fitHistoryToBudget(longHistory, [], 128_000);
+  assert.equal(spacious.compacted.size, 0, '20 rounds well under 50% of 128k should not discard earlier tool results');
+  assert.equal(shortened(spacious.history), 0);
+  assert.equal(spacious.keptPictures, 2);
+
+  const constrained = fitHistoryToBudget(longHistory, [], 6_000);
+  assert.ok(constrained.compacted.size > 0, 'tight budget still compacts old tool results');
+});
+
+test('formatRunState includes sanitized active pageTitle when provided', () => {
+  const withTitle = formatRunState({
+    task: 'Check problem',
+    planSteps: [],
+    records: [],
+    step: 2,
+    maxSteps: 40,
+    sinceProgress: 0,
+    activeTabId: 5,
+    ownerTabId: 5,
+    pageUrl: 'https://example.test/p',
+    pageTitle: 'Problem 1\n - Solver',
+    openTabCount: 1,
+  });
+  assert.match(withTitle, /^Tab: \[5\] https:\/\/example\.test\/p \| Problem 1 - Solver$/m);
+});

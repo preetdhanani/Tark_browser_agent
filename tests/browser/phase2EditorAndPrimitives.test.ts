@@ -198,6 +198,19 @@ test('handleType multi-line uses MAIN-world executeScript paste when handled, fa
     assert.equal(dispatched[0].clipboardData.items[0].getAsFile(), null);
     assert.equal(mockClipboard.read, origReadFn);
     assert.equal(mockClipboard.readText, origReadTextFn);
+
+    let delayedClipboardRead = '';
+    shadowInput.dispatchEvent = (ev: any) => {
+      ev.preventDefault();
+      setTimeout(() => {
+        void (globalThis as any).navigator.clipboard.readText().then((t: string) => { delayedClipboardRead = t; });
+      }, 5);
+      return false;
+    };
+    const asyncOk = await mainCall.func('async\npaste');
+    assert.equal(asyncOk, true);
+    assert.equal(delayedClipboardRead, 'async\npaste', 'clipboard.readText mock must stay active across async paste macrotask');
+    assert.equal(mockClipboard.readText, origReadTextFn, 'clipboard.readText must be restored afterwards');
   } finally {
     if (origDoc === undefined) delete (globalThis as any).document;
     else (globalThis as any).document = origDoc;

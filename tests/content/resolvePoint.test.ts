@@ -49,11 +49,19 @@ function loadCompressor(interactiveEls: any[], attachedSet: Set<any>) {
   const env = createEnv(interactiveEls, attachedSet);
   const compressor = new DOMCompressor();
   return {
-    getSnapshot: () =>
+    getSnapshot: (options?: { maxElements?: number }) =>
       withGlobals(
         { window: env.fakeWindow, document: env.fakeDocument, Node: env.fakeNode, CSS: env.fakeCSS },
-        () => compressor.getSnapshot()
+        () => compressor.getSnapshot(options)
       ),
+    findElements: (query: string) =>
+      withGlobals(
+        { window: env.fakeWindow, document: env.fakeDocument, Node: env.fakeNode, CSS: env.fakeCSS },
+        () => compressor.findElements(query)
+      ),
+    get counter() {
+      return compressor.counter;
+    },
     get docId() {
       return compressor.docId;
     },
@@ -234,4 +242,40 @@ test('an unrelated overlay is still a cover', () => {
   const target: any = { tagName: 'BUTTON', parentNode: null, getRootNode: () => ({}), contains: (n: any) => n === target, closest: () => null };
   const overlay: any = { tagName: 'DIV', parentNode: null, getRootNode: () => ({}), contains: (n: any) => n === overlay, closest: () => null, style: {} };
   assert.equal(liveIsAcceptedHit(target, overlay), false);
+});
+
+test('DOMCompressor preserves existing element IDs across snapshots, prunes detached elements, and reuses IDs in findElements', () => {
+  const btnA = makeButton('first');
+  const btnB = makeButton('second');
+  btnB.innerText = 'Second action';
+  const attached = new Set<any>([btnA, btnB]);
+  const els = [btnA, btnB];
+  const compressor = loadCompressor(els, attached);
+
+  const snap1 = compressor.getSnapshot();
+  const idA1 = snap1.elements.find((e: any) => e.locator.attrs.id === 'first')?.id;
+  const idB1 = snap1.elements.find((e: any) => e.locator.attrs.id === 'second')?.id;
+  assert.ok(idA1 && idB1 && idA1 !== idB1);
+
+  els.unshift(makeButton('prepended'));
+  attached.add(els[0]);
+  const snap2 = compressor.getSnapshot();
+  const idA2 = snap2.elements.find((e: any) => e.locator.attrs.id === 'first')?.id;
+  const idB2 = snap2.elements.find((e: any) => e.locator.attrs.id === 'second')?.id;
+  const idNew = snap2.elements.find((e: any) => e.locator.attrs.id === 'prepended')?.id;
+  assert.equal(idA2, idA1, 'existing element must keep its original ID even when new elements appear before it');
+  assert.equal(idB2, idB1);
+  assert.ok(idNew && idNew !== idA1 && idNew !== idB1);
+
+  const docId = compressor.docId;
+  attached.delete(btnA);
+  els.splice(els.indexOf(btnA), 1);
+  compressor.getSnapshot({ maxElements: 2 });
+  assert.equal(compressor.resolveElementWithStatus(idA1, docId).success, false, 'detached element ID must be pruned');
+  assert.equal(compressor.resolveElementWithStatus(idB1, docId).element, btnB, 'attached earlier ID outside maxElements stays resolvable');
+
+  const counterBeforeFind = compressor.counter;
+  const found = compressor.findElements('Second action');
+  assert.equal(found.matches[0]?.id, idB1, 'findElements must reuse the element existing ID');
+  assert.equal(compressor.counter, counterBeforeFind, 'findElements must not mutate counter');
 });

@@ -48,6 +48,17 @@ test('the last picture of a turn is its captured page', () => {
   assert.deepEqual(lastShotOf(turn), { imageId: 'shot-2', width: 1000, height: 500 });
   const [none] = buildTurns([{ type: 'user_goal', turn: 1, prompt: 'x' }, { type: 'agent_response', step: 1, action: { action: 'read_page' } }]);
   assert.equal(lastShotOf(none), null);
+  const [openingOnly] = buildTurns([
+    { type: 'user_goal', turn: 1, prompt: 'x', imageId: 'shot-open', imageWidth: 1280, imageHeight: 720 },
+    { type: 'agent_response', step: 1, action: { action: 'read_page' } }
+  ]);
+  assert.deepEqual(lastShotOf(openingOnly), { imageId: 'shot-open', width: 1280, height: 720 });
+  const [openingAndLater] = buildTurns([
+    { type: 'user_goal', turn: 1, prompt: 'x', imageId: 'shot-open', imageWidth: 1280, imageHeight: 720 },
+    { type: 'agent_response', step: 1, action: { action: 'take_screenshot' } },
+    { type: 'execution_result', step: 1, success: true, message: 'Captured', imageId: 'shot-later', imageWidth: 800, imageHeight: 600 }
+  ]);
+  assert.deepEqual(lastShotOf(openingAndLater), { imageId: 'shot-later', width: 800, height: 600 });
 });
 
 test('a collapsed group shows the captured page as a thumbnail in its head, named in its label', () => {

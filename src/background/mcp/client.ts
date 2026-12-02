@@ -193,7 +193,7 @@ export function pictureBlocks(pictures: ImageContent[], space: CoordinateSpace =
   for (const picture of pictures) {
     blocks.push({
       type: 'text',
-      text: pictureCaption(space, picture.imageWidth, picture.imageHeight)
+      text: pictureCaption(space, picture.imageWidth, picture.imageHeight, { tabId: picture.tabId, url: picture.url })
     });
     blocks.push({
       type: 'image_url',
@@ -374,8 +374,15 @@ export function fitHistoryToBudget(
   windowTokens?: number
 ): { history: Message[]; compacted: Set<string>; droppedRounds: number; keptPictures: number } {
   const pic2 = trimPictures(history, KEPT_PICTURES);
+  const hasWindow = typeof windowTokens === 'number' && Number.isFinite(windowTokens) && windowTokens > 0;
+  if (hasWindow) {
+    const softBudget = Math.max(4096, Math.floor(windowTokens * 0.5));
+    if (estimatePromptTokens(pic2, tools) <= softBudget) {
+      return { history: pic2, compacted: new Set<string>(), droppedRounds: 0, keptPictures: KEPT_PICTURES };
+    }
+  }
   const base = compactToolResults(pic2);
-  if (!(typeof windowTokens === 'number' && Number.isFinite(windowTokens) && windowTokens > 0)) {
+  if (!hasWindow) {
     return { history: base.history, compacted: base.compacted, droppedRounds: 0, keptPictures: KEPT_PICTURES };
   }
   const budget = Math.max(4096, Math.floor(windowTokens * 0.75));
@@ -529,6 +536,7 @@ export function formatRunState({
   activeTabId = null,
   ownerTabId = null,
   pageUrl = '',
+  pageTitle = '',
   openTabCount = 0
 }: {
   task: string;
@@ -542,6 +550,7 @@ export function formatRunState({
   activeTabId?: number | null;
   ownerTabId?: number | null;
   pageUrl?: string;
+  pageTitle?: string;
   openTabCount?: number;
 }): string {
   const plan = planSteps.length
@@ -553,8 +562,9 @@ export function formatRunState({
     : 'nothing saved with save_data yet';
   const restored = restoredFrom !== null && records.length ? `; restored from turn ${restoredFrom}` : '';
   const goal = task.length > 300 ? `${task.slice(0, 299)}…` : task;
+  const cleanTitle = String(pageTitle || '').replace(/\s+/g, ' ').trim().slice(0, 100);
   const tabLine = activeTabId !== null
-    ? `Tab: [${activeTabId}]${pageUrl ? ` ${pageUrl}` : ''}${openTabCount > 1 ? ` (${openTabCount} tabs in group; main: [${ownerTabId ?? activeTabId}])` : ''}`
+    ? `Tab: [${activeTabId}]${pageUrl ? ` ${pageUrl}` : ''}${cleanTitle ? ` | ${cleanTitle}` : ''}${openTabCount > 1 ? ` (${openTabCount} tabs in group; main: [${ownerTabId ?? activeTabId}])` : ''}`
     : '';
   return [
     `${RUN_STATE_PREFIX} Goal: ${goal}`,
@@ -584,15 +594,15 @@ export function systemPromptText(p: SystemPromptInput): string {
   const userRules = p.instructions ? `USER INSTRUCTIONS (from Settings, follow them):\n${p.instructions}\n\n` : '';
   return `${userRules}You are Tark, an AI browser agent controlling Chrome tabs in a Tark tab group.
 
-CURRENT CONTEXT:
+STARTING CONTEXT (see [Run state] at the end for the current active tab, URL, and title):
 - Active tab: ${p.tabId ?? ''}
 - Page URL: ${p.url}
 - Page title: ${p.title}
 
 RULES (MANDATORY):
-1. PLAN FIRST for multi-step tasks: Call update_plan with your plan before ANY other tool.
-   - Simple tasks (summarize, single click, single extract): skip planning, act directly
-   - Complex tasks (multi-site, multi-step, conditional): MUST call update_plan first
+1. PLAN FIRST: Inspect the attached opening screenshot and page context first, then call update_plan with a concise plan grounded in what is visible on screen before ANY other tool for all interactive, multi-step, search/filter, or open-ended tasks.
+   - Only trivial single-step reads, one direct click, or chat-memory answers from earlier turns may skip planning
+   - Complex, open-ended, or multi-step tasks: MUST call update_plan first
 ${p.autoApprovePlan ? '' : '   - MANUAL APPROVAL IS ON: call update_plan before any other tool even for a simple task; the user must approve the plan before you act.'}
 
 2. ALWAYS CALL A TOOL BEFORE RESPONDING WITH TEXT (turn_answer_start rule).
@@ -611,9 +621,11 @@ ${p.autoApprovePlan ? '' : '   - MANUAL APPROVAL IS ON: call update_plan before 
    - If action needed: call click/type/scroll/open_tab/navigate, then continue
    - TABS: When you are working on a page (editor, form, scroll position, results list) and need
      to check another page, call open_tab instead of navigate so the main tab stays open and
-     untouched. Use list_tabs and switch_tab to move between tabs in your group without reloading
-     them, and close_tab to close temporary tabs you opened when done (unless the user asked to
-     keep them open). Never try to close the main tab
+     untouched. Keep at most 1 main tab + 1 temporary working tab for repeated or multi-item tasks:
+     reuse that temporary tab with navigate (or close it with close_tab before opening the next)
+     instead of opening a new tab for every item. Use list_tabs and switch_tab to move between tabs
+     in your group without reloading them, and close_tab to close temporary tabs when done (unless
+     the user asked to keep them open). Never try to close the main tab
    - open_tab, navigate, and a click or a type that opens a new page, return the start of the page's
      text with the result. Read it before calling read_page for that page
    - scroll moves the page or the app's main panel and says how far it moved; use default
@@ -625,6 +637,14 @@ ${p.autoApprovePlan ? '' : '   - MANUAL APPROVAL IS ON: call update_plan before 
      through items one by one, act on the first matching item right away instead of scrolling the
      whole list first, and save findings right away with save_data because older screenshots are
      trimmed
+   - Never assume all items in a list are locked, disabled, or unavailable solely from a repeated
+     small icon or badge (an icon can belong to a separate column such as metrics or favorites):
+     always test or open at least one candidate item via click or open_tab to verify before
+     concluding nothing is accessible
+   - After clicking a control that opens a dropdown, filter panel, menu, or dialog, call
+     get_page_elements or find to get the new element IDs inside it (or click a visible option by
+     coordinates from the attached screenshot) - never click the same trigger button again
+     expecting it to select an option inside
    - To search, type the query with submit=true (it presses Enter) instead of clicking a search button
 
 5. SAFETY:
@@ -743,6 +763,8 @@ export class TarkMCPClient {
 
   private roundHadFailure = false;
 
+  private roundNeedsFullEffort = false;
+
   private planApprovalResolve: ((approved: boolean) => void) | null = null;
 
   private progress = new ProgressTracker();
@@ -781,6 +803,7 @@ export class TarkMCPClient {
     this.isRunning = true;
     this.effort = normalizeEffort(effort);
     this.roundHadFailure = false;
+    this.roundNeedsFullEffort = false;
     this.messageHistory = [];
     this.step = 0;
     this.sawPicture = false;
@@ -836,7 +859,10 @@ export class TarkMCPClient {
     if (tabId && !this.server.isVisionUnavailable()) {
       try {
         const shot = await this.callTool('take_screenshot', {});
-        if (shot.image && !shot.isError) opening = shot.image;
+        if (shot.image && !shot.isError) {
+          opening = shot.image;
+          this.server.pinScreenshot(opening.imageId);
+        }
       } catch (_) {
         // Chrome cannot capture restricted pages.
       }
@@ -845,11 +871,16 @@ export class TarkMCPClient {
     // Provider APIs require alternating message roles.
     const chain = chainBlock(this.runner.history);
     this.hadEarlierTurn = Boolean(chain);
+    const openingNote = opening
+      ? (chain
+          ? '\n\nOpening screenshot of the current screen is attached. Inspect it before planning or acting on the page.'
+          : '\n\nOpening screenshot of the current screen is attached. Inspect it carefully first before making your plan and choosing your first action.')
+      : '';
     this.messageHistory.push(
       { role: 'system', content: this.buildSystemPrompt() },
       {
         role: 'user',
-        content: `${chain ? `${chain}\n\n` : ''}TASK: ${userPrompt}\n\nCURRENT PAGE: ${this.currentPageTitle}\n${this.currentPageUrl}\n\nPage preview:\n${previewText.slice(0, 2000) || '(empty)'}`
+        content: `${chain ? `${chain}\n\n` : ''}TASK: ${userPrompt}\n\nCURRENT PAGE: ${this.currentPageTitle}\n${this.currentPageUrl}\n\nPage preview:\n${previewText.slice(0, 2000) || '(empty)'}${openingNote}`
       }
     );
     if (opening) {
@@ -859,7 +890,7 @@ export class TarkMCPClient {
 
     if (!this.isRunning) return;
     const turn = nextTurnNumber(this.runner.history);
-    this.runner.recordEntry(userGoalEntry(turn, userPrompt));
+    this.runner.recordEntry(userGoalEntry(turn, userPrompt, opening));
   }
 
   private buildSystemPrompt(): string {
@@ -925,6 +956,8 @@ export class TarkMCPClient {
         if (calls && calls.length > 0) {
           this.messageHistory.push({ role: 'assistant', content: '', tool_calls: calls, ...(response.reasoningDetails ? { reasoning_details: response.reasoningDetails } : {}) });
           this.roundHadFailure = false;
+          this.roundNeedsFullEffort = false;
+          let needsFull = false;
           const results: Message[] = [];
           const pictures: ImageContent[] = [];
           let interrupted = false;
@@ -953,6 +986,7 @@ export class TarkMCPClient {
             if (outcome.consumedReasoning) roundReasoning = '';
             if (outcome.done) return;
             if (!outcome.failed) hadToolSuccess = true;
+            if (outcome.pageChanged || outcome.reflect || (outcome.stall && outcome.stall > 0)) needsFull = true;
             results.push({ role: 'tool', tool_call_id: toolCall.id, content: outcome.content });
             if (outcome.image) pictures.push(outcome.image);
             if (outcome.interrupted) interrupted = true;
@@ -961,6 +995,7 @@ export class TarkMCPClient {
             if (outcome.stall && outcome.stall > stall) stall = outcome.stall;
           }
           if (hadToolSuccess) this.textNudged = false;
+          this.roundNeedsFullEffort = needsFull;
 
           // Provider APIs validate tool-call pairing.
           if (pictures.length > 0) results.push({ role: 'user', content: pictureBlocks(pictures, this.coordinateSpace) });
@@ -982,6 +1017,7 @@ export class TarkMCPClient {
 
           if (!atLimit && (this.step > 0 || this.hadEarlierTurn) && !this.textNudged) {
             this.textNudged = true;
+            this.roundNeedsFullEffort = true;
             this.messageHistory.push({ role: 'user', content: TEXT_ANSWER_TEXT });
             Logger.event('agent', 'Agent', 'The model answered in text after its steps: asked it to finish with an outcome', { step: this.step, note: TEXT_ANSWER_TEXT });
             continue;
@@ -1002,8 +1038,9 @@ export class TarkMCPClient {
   }
 
   private effortForRound(settings: any, atLimit: boolean): EffortLevel {
-    const full = this.modelCalls === 0 || atLimit || this.roundHadFailure;
+    const full = this.modelCalls === 0 || atLimit || this.roundHadFailure || this.roundNeedsFullEffort;
     if (full || settings?.effortAdaptive === false) return this.effort;
+    if (this.effort !== 'high' && this.effort !== 'max') return this.effort;
     return oneLevelLower(this.effort);
   }
 
@@ -1127,6 +1164,7 @@ export class TarkMCPClient {
       activeTabId,
       ownerTabId: this.runtime.tabs.ownerTabId,
       pageUrl: this.currentPageUrl,
+      pageTitle: this.currentPageTitle,
       openTabCount: this.runtime.tabs.sessionTabs?.size ?? 1
     });
   }

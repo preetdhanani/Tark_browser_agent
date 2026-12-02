@@ -2401,6 +2401,7 @@ function buildTurns(history) {
       cur = {
         turn: item.turn || turns.filter((t) => !t.compacted).length + 1,
         goal: item.prompt,
+        openingShot: item.imageId ? { imageId: String(item.imageId), width: Number(item.imageWidth) || 0, height: Number(item.imageHeight) || 0 } : null,
         entries: [],
         answer: null,
         audit: null,
@@ -3244,7 +3245,7 @@ function lastShotOf(turn) {
     const o = turn.entries[i].outcome;
     if (o && o.imageId) return { imageId: String(o.imageId), width: Number(o.imageWidth) || 0, height: Number(o.imageHeight) || 0 };
   }
-  return null;
+  return turn.openingShot || null;
 }
 
 

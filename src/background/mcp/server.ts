@@ -2,6 +2,7 @@ import { takeSnapshot } from '../browser/snapshot.ts';
 import { TOP_FRAME, readFrameTexts } from '../browser/frames.ts';
 import { executeAction, LOAD_COMPLETE_MAX_MS, SETTLE_QUIET_MAX_MS, tabGoneText } from '../browser/execute.ts';
 import { describeRestrictedUrl } from '../browser/tabs.ts';
+import { MAX_GROUP_TABS } from '../browser/tabSession.ts';
 import { cdp } from '../browser/cdp.ts';
 import { captureScreenshot, ScreenshotError, chromePagePort, type ScreenshotDeps } from '../browser/screenshot.ts';
 import { checkFrame, imageToViewport, isInsideFrame, makeFrame, outOfFrameMessage, type CoordinateFrame } from '../browser/screenshotFrame.ts';
@@ -31,6 +32,8 @@ export interface ImageContent {
   imageId: string;
   imageWidth: number;
   imageHeight: number;
+  tabId?: number;
+  url?: string;
 }
 
 export interface CallToolResult {
@@ -336,6 +339,7 @@ export class TarkMCPServer {
   private screenshotDeps: ((tabId: number) => ScreenshotDeps) | null = null;
   private mintedImages = 0;
   private images = new Map<string, { data: string; mediaType: string; tabId: number }>();
+  private pinnedImageId: string | null = null;
 
   setRuntime(runtime: RunRuntime) {
     this.runtime = runtime;
@@ -352,6 +356,26 @@ export class TarkMCPServer {
   getScreenshot(imageId: string): { data: string; mediaType: string } | null {
     const held = this.images.get(String(imageId || ''));
     return held ? { data: held.data, mediaType: held.mediaType } : null;
+  }
+
+  pinScreenshot(imageId: string): void {
+    this.pinnedImageId = imageId ? String(imageId) : null;
+    this.pruneImages();
+  }
+
+  private pruneImages(): void {
+    const limit = this.pinnedImageId && this.images.has(this.pinnedImageId) ? PICTURE_KEEP + 1 : PICTURE_KEEP;
+    while (this.images.size > limit) {
+      let victim: string | undefined;
+      for (const id of this.images.keys()) {
+        if (id !== this.pinnedImageId) {
+          victim = id;
+          break;
+        }
+      }
+      if (victim === undefined) break;
+      this.images.delete(victim);
+    }
   }
 
   setVisionUnavailable(): void {
@@ -540,42 +564,53 @@ export class TarkMCPServer {
     this.lastObservedTextHash.delete(tabId);
   }
 
+  private async handlePendingChildTab(
+    tabId: number,
+    rt: RunRuntime,
+    message: string
+  ): Promise<ToolOutcome | null> {
+    const child = rt.consumeChildTab?.() ?? null;
+    if (!child) return null;
+    const childTabId = await Promise.race([
+      child.ready.catch(() => null),
+      rt.clock.sleep(1500).then(() => null)
+    ]);
+    if (!childTabId || childTabId === tabId) return null;
+    await rt.browser.waitForTabComplete(childTabId, LOAD_COMPLETE_MAX_MS, { requireNonBlankUrl: true }).catch(() => undefined);
+    await rt.browser.waitDomQuiet(childTabId, 300, SETTLE_QUIET_MAX_MS).catch(() => undefined);
+    const childInfo = await rt.browser.tabInfo(childTabId).catch(() => null);
+    if (!childInfo || !(await this.tabInScope(childTabId, rt))) return null;
+    rt.tabs.activeTabId = childTabId;
+    const arrived = await this.arrivedPageText(childTabId, rt);
+    const title = cleanTabText(childInfo.title) || 'Untitled';
+    const url = cleanTabText(childInfo.url || '');
+    const dialogs = this.dialogNote(tabId);
+    const openCount = rt.tabs.sessionTabs?.size ?? 0;
+    const sprawlNote = openCount >= 3
+      ? `\nNote: ${openCount} tabs are now open in this Tark group. Close finished temporary tabs with close_tab, or reuse one temporary tab with navigate.`
+      : '';
+    const out: ToolOutcome = {
+      text: `${message}\nOpened new tab [${childTabId}] (${title}, ${url}) and switched active tab to [${childTabId}] (previous tab [${tabId}] is still open).${arrived}${dialogs}${sprawlNote}\n${OBSERVATION_PREFIX} switched to new tab [${childTabId}] (${url})`
+    };
+    return await this.attachFreshScreenshot(childTabId, out, '\nA fresh screenshot of this tab is attached.', this.backgroundTabNote(childTabId));
+  }
+
   private async afterInteractiveAction(
     tabId: number,
     rt: RunRuntime,
     message: string,
     exec: ExecResult | undefined,
-    noNavNote = ''
+    noNavNote = '',
+    attachScreenshot = true
   ): Promise<ToolOutcome> {
-    const child = rt.consumeChildTab?.() ?? null;
-    if (child) {
-      const childTabId = await Promise.race([
-        child.ready.catch(() => null),
-        rt.clock.sleep(1500).then(() => null)
-      ]);
-      if (childTabId && childTabId !== tabId) {
-        await rt.browser.waitForTabComplete(childTabId, LOAD_COMPLETE_MAX_MS, { requireNonBlankUrl: true }).catch(() => undefined);
-        await rt.browser.waitDomQuiet(childTabId, 300, SETTLE_QUIET_MAX_MS).catch(() => undefined);
-        const childInfo = await rt.browser.tabInfo(childTabId).catch(() => null);
-        if (childInfo && await this.tabInScope(childTabId, rt)) {
-          rt.tabs.activeTabId = childTabId;
-          const arrived = await this.arrivedPageText(childTabId, rt);
-          const title = cleanTabText(childInfo.title) || 'Untitled';
-          const url = cleanTabText(childInfo.url || '');
-          const dialogs = this.dialogNote(tabId);
-          const out: ToolOutcome = {
-            text: `${message}\nOpened new tab [${childTabId}] (${title}, ${url}) and switched active tab to [${childTabId}] (previous tab [${tabId}] is still open).${arrived}${dialogs}\n${OBSERVATION_PREFIX} switched to new tab [${childTabId}] (${url})`
-          };
-          return await this.attachFreshScreenshot(childTabId, out, '\nA fresh screenshot of this tab is attached.');
-        }
-      }
-    }
+    const childOut = await this.handlePendingChildTab(tabId, rt, message);
+    if (childOut) return childOut;
     if (exec?.effect === 'url_changed') {
       this.clearPageCache(tabId);
       const arrived = await this.arrivedPageText(tabId, rt);
-      return await this.observed(tabId, `${message}${arrived}`, exec);
+      return await this.observed(tabId, `${message}${arrived}`, exec, true);
     }
-    return await this.observed(tabId, `${message}${noNavNote}`, exec);
+    return await this.observed(tabId, `${message}${noNavNote}`, exec, attachScreenshot);
   }
 
   private async executeTool(name: string, args: any, tabId: number, availableTools?: string[]): Promise<ToolOutcome> {
@@ -725,7 +760,9 @@ export class TarkMCPServer {
           tabId,
           rt,
           `${how} ${where}${modeNote}${args.submit ? ' and pressed Enter' : ''}${args.reason ? `: ${args.reason}` : ''}${readBack}`,
-          outcome.exec
+          outcome.exec,
+          '',
+          Boolean(args.submit)
         );
       }
 
@@ -780,7 +817,7 @@ export class TarkMCPServer {
         const out: ToolOutcome = {
           text: `Navigated to ${args.url}${args.reason ? `: ${args.reason}` : ''}${this.dialogNote(tabId)}${await this.arrivedPageText(tabId, rt)}`
         };
-        return await this.attachFreshScreenshot(tabId, out, '\nA fresh screenshot of this page is attached.');
+        return await this.attachFreshScreenshot(tabId, out, '\nA fresh screenshot of this page is attached.', this.backgroundTabNote(tabId));
       }
 
       case 'open_tab': {
@@ -791,16 +828,35 @@ export class TarkMCPServer {
         }
         const opened = await rt.browser.openTab(String(args?.url ?? ''));
         if (!opened.ok) return { text: `Error: ${opened.error}`, isError: true };
+        if (opened.reused) {
+          const reusedUrl = cleanTabText(opened.tab.url);
+          if (opened.tab.id === tabId) {
+            return { text: `Did not move: tab [${tabId}] is already on ${reusedUrl}.` };
+          }
+          this.lastShotKey.delete(opened.tab.id);
+          const arrived = await this.arrivedPageText(opened.tab.id, rt);
+          const mainNote = opened.tab.id === rt.ownerTabId
+            ? '(this is the main tab)'
+            : `(main tab [${rt.ownerTabId}] stays open)`;
+          const out: ToolOutcome = {
+            text: `Tab [${opened.tab.id}] already has ${reusedUrl} open. Switched active tab to [${opened.tab.id}] instead of opening a duplicate tab ${mainNote}.${args?.reason ? ` Reason: ${args.reason}` : ''}${arrived}`
+          };
+          return await this.attachFreshScreenshot(opened.tab.id, out, '\nA fresh screenshot of this tab is attached.', this.backgroundTabNote(opened.tab.id));
+        }
         const newTabId = opened.tab.id;
         await rt.browser.waitForTabComplete(newTabId, LOAD_COMPLETE_MAX_MS, { requireNonBlankUrl: true }).catch(() => undefined);
         await rt.browser.waitDomQuiet(newTabId, 300, SETTLE_QUIET_MAX_MS).catch(() => undefined);
         const liveInfo = await rt.browser.tabInfo(newTabId).catch(() => null);
         const liveUrl = liveInfo?.url || opened.tab.url;
         const arrived = await this.arrivedPageText(newTabId, rt);
+        const openCount = opened.openCount ?? rt.tabs.sessionTabs?.size ?? 0;
+        const sprawlNote = openCount >= 3
+          ? `\nNote: ${openCount} tabs are now open in this Tark group (limit ${MAX_GROUP_TABS}). For repeated items, reuse a temporary tab with navigate or close finished tabs with close_tab.`
+          : '';
         const out: ToolOutcome = {
-          text: `Opened new tab [${newTabId}] at ${liveUrl} (main tab [${rt.ownerTabId}] stays open and untouched). Active tab is now [${newTabId}].${args?.reason ? ` Reason: ${args.reason}` : ''}${arrived}`
+          text: `Opened new tab [${newTabId}] at ${liveUrl} (main tab [${rt.ownerTabId}] stays open and untouched). Active tab is now [${newTabId}].${args?.reason ? ` Reason: ${args.reason}` : ''}${sprawlNote}${arrived}`
         };
-        return await this.attachFreshScreenshot(newTabId, out, '\nA fresh screenshot of this tab is attached.');
+        return await this.attachFreshScreenshot(newTabId, out, '\nA fresh screenshot of this tab is attached.', this.backgroundTabNote(newTabId));
       }
 
       case 'list_tabs': {
@@ -841,7 +897,7 @@ export class TarkMCPServer {
         const out: ToolOutcome = {
           text: `Switched active tab to [${targetId}] (${cleanTabText(switched.tab.title) || 'Untitled'}, ${cleanTabText(switched.tab.url)}). The tab was not reloaded.${args?.reason ? ` Reason: ${args.reason}` : ''}${preview}`
         };
-        return await this.attachFreshScreenshot(targetId, out, '\nA fresh screenshot of this tab is attached.');
+        return await this.attachFreshScreenshot(targetId, out, '\nA fresh screenshot of this tab is attached.', this.backgroundTabNote(targetId));
       }
 
       case 'close_tab': {
@@ -859,6 +915,14 @@ export class TarkMCPServer {
         const nextLine = closed.nextTab
           ? ` Active tab is now [${closed.nextTab.id}] (${cleanTabText(closed.nextTab.title) || 'Untitled'}, ${cleanTabText(closed.nextTab.url)}).`
           : '';
+        if (closed.nextTab && (targetId === tabId || closed.nextTab.id !== tabId)) {
+          this.lastShotKey.delete(closed.nextTab.id);
+          const preview = await this.arrivedPageText(closed.nextTab.id, rt);
+          const out: ToolOutcome = {
+            text: `Closed tab [${targetId}].${nextLine}${args?.reason ? ` Reason: ${args.reason}` : ''}${preview}`
+          };
+          return await this.attachFreshScreenshot(closed.nextTab.id, out, '\nA fresh screenshot of this tab is attached.', this.backgroundTabNote(closed.nextTab.id));
+        }
         return {
           text: `Closed tab [${targetId}].${nextLine}${args?.reason ? ` Reason: ${args.reason}` : ''}`
         };
@@ -872,6 +936,8 @@ export class TarkMCPServer {
         if (!outcome.ok) return outcome.result;
         const waited = outcome.exec?.message || 'Waited';
         const base = `${waited}${args.reason ? `: ${args.reason}` : ''}`;
+        const childOut = await this.handlePendingChildTab(tabId, rt, base);
+        if (childOut) return childOut;
         const urlChanged = outcome.exec?.effect === 'url_changed';
         let out: ToolOutcome;
         if (urlChanged) {
@@ -888,30 +954,31 @@ export class TarkMCPServer {
         const obsHashNow = detail?.textHash;
         const textChangedBeforeWait = Boolean(prevObsHash && obsHashNow && prevObsHash !== obsHashNow);
         if (obsHashNow) this.lastObservedTextHash.set(tabId, obsHashNow);
-        if (!this.visionUnavailable && !out.image) {
-          let shouldShot = urlChanged || textChangedDuringWait || textChangedBeforeWait;
-          if (!shouldShot && (prevFrame || prevShotKey)) {
-            const live = await this.readLiveState(tabId, rt, this.screenshotDepsFor(tabId)).catch(() => null);
-            if (live) {
-              const liveShotKey = this.shotKeyOf(live.url, live);
-              if (prevShotKey && liveShotKey && liveShotKey !== prevShotKey) {
-                shouldShot = true;
-              } else if (prevFrame && (
-                prevFrame.url !== live.url
-                || Math.abs(prevFrame.scrollX - live.scrollX) > 2
-                || Math.abs(prevFrame.scrollY - live.scrollY) > 2
-                || (prevFrame.sig?.textHash && live.sig?.textHash && prevFrame.sig.textHash !== live.sig.textHash)
-                || (prevFrame.sig?.interactiveHash && live.sig?.interactiveHash && prevFrame.sig.interactiveHash !== live.sig.interactiveHash)
-              )) {
-                shouldShot = true;
-              }
+        let shouldUpdate = urlChanged || textChangedDuringWait || textChangedBeforeWait;
+        if (!this.visionUnavailable && !out.image && !shouldUpdate && (prevFrame || prevShotKey)) {
+          const live = await this.readLiveState(tabId, rt, this.screenshotDepsFor(tabId)).catch(() => null);
+          if (live) {
+            const liveShotKey = this.shotKeyOf(live.url, live);
+            if (prevShotKey && liveShotKey && liveShotKey !== prevShotKey) {
+              shouldUpdate = true;
+            } else if (prevFrame && (
+              prevFrame.url !== live.url
+              || Math.abs(prevFrame.scrollX - live.scrollX) > 2
+              || Math.abs(prevFrame.scrollY - live.scrollY) > 2
+              || (prevFrame.sig?.textHash && live.sig?.textHash && prevFrame.sig.textHash !== live.sig.textHash)
+              || (prevFrame.sig?.interactiveHash && live.sig?.interactiveHash && prevFrame.sig.interactiveHash !== live.sig.interactiveHash)
+            )) {
+              shouldUpdate = true;
             }
           }
-          if (shouldShot) {
-            out = await this.attachFreshScreenshot(tabId, out, '\nThe page updated since your last view: a fresh screenshot is attached.');
-          }
-        } else if (this.visionUnavailable && !urlChanged && textChangedBeforeWait) {
-          const preview = await this.pagePreview().catch(() => '');
+        }
+        const bgNote = this.backgroundTabNote(tabId);
+        if (!this.visionUnavailable && !out.image && shouldUpdate) {
+          out = await this.attachFreshScreenshot(tabId, out, '\nThe page updated since your last view: a fresh screenshot is attached.', bgNote);
+        }
+        const skippedForBackground = out.text.includes(bgNote);
+        if (!out.image && !urlChanged && ((this.visionUnavailable && textChangedBeforeWait) || (skippedForBackground && shouldUpdate))) {
+          const preview = await this.pagePreview(tabId).catch(() => '');
           if (preview && !preview.startsWith('Error:')) {
             out.text += `\nThe page updated since your last view:\n${preview.slice(0, 1500)}`;
           }
@@ -934,7 +1001,7 @@ export class TarkMCPServer {
         const out: ToolOutcome = {
           text: `${how}${args?.reason ? `: ${args.reason}` : ''}${this.dialogNote(tabId)}${await this.arrivedPageText(tabId, rt)}`
         };
-        return await this.attachFreshScreenshot(tabId, out, '\nA fresh screenshot of this page is attached.');
+        return await this.attachFreshScreenshot(tabId, out, '\nA fresh screenshot of this page is attached.', this.backgroundTabNote(tabId));
       }
 
       case 'finish': {
@@ -1041,11 +1108,7 @@ export class TarkMCPServer {
       this.mintedImages += 1;
       const imageId = `shot-${Date.now().toString(36)}-${this.mintedImages}`;
       this.images.set(imageId, { data: shot.base64, mediaType: shot.mediaType, tabId });
-      while (this.images.size > PICTURE_KEEP) {
-        const oldest = this.images.keys().next().value;
-        if (oldest === undefined) break;
-        this.images.delete(oldest);
-      }
+      this.pruneImages();
       const how = this.coordinateSpace === 'per-mille'
         ? 'To click on it, give x and y on a 0-1000 scale of this picture.'
         : 'Coordinates you read off this picture are pixels in this picture.';
@@ -1057,7 +1120,9 @@ export class TarkMCPServer {
           mediaType: shot.mediaType,
           imageId,
           imageWidth: shot.imageWidth,
-          imageHeight: shot.imageHeight
+          imageHeight: shot.imageHeight,
+          tabId,
+          ...(tempFrame.url ? { url: tempFrame.url } : {})
         }
       };
     } catch (err: any) {
@@ -1208,10 +1273,17 @@ export class TarkMCPServer {
       .join('');
   }
 
-  private async attachFreshScreenshot(tabId: number, result: ToolOutcome, note: string): Promise<ToolOutcome> {
+  private backgroundTabNote(tabId: number): string {
+    return `\nNote: tab [${tabId}] is in the background, so no screenshot was captured; rely on the page text, get_page_elements, or find (earlier screenshots in this chat may be from a different tab).`;
+  }
+
+  private async attachFreshScreenshot(tabId: number, result: ToolOutcome, note: string, backgroundNote = ''): Promise<ToolOutcome> {
     if (this.visionUnavailable || result.image) return result;
     const info = await this.runtime?.browser.tabInfo(tabId).catch(() => null);
-    if (info?.active === false) return result;
+    if (info?.active === false) {
+      if (backgroundNote) result.text += backgroundNote;
+      return result;
+    }
     const shot = await this.takeScreenshot(tabId);
     if (shot.image && !shot.isError && !shot.text.startsWith(SAME_PICTURE_NOTE)) {
       result.image = shot.image;
@@ -1306,9 +1378,9 @@ export class TarkMCPServer {
   private docIds = new Map<number, string>();
 
 
-  async pagePreview(): Promise<string> {
+  async pagePreview(targetTabId?: number): Promise<string> {
     const rt = this.runtime;
-    const tabId = rt ? rt.tabs.activeTabId ?? rt.tabs.ownerTabId : null;
+    const tabId = targetTabId ?? (rt ? rt.tabs.activeTabId ?? rt.tabs.ownerTabId : null);
     if (!rt || !tabId) return '';
     try {
       const snapshot = await takeSnapshot(tabId, { showBadges: false, maxElements: 0 }, {

@@ -372,10 +372,12 @@ export class AgentRunner {
         return await isTabInScope(this.groupContext(), tabId);
       },
       openTab: async (url: string) => {
+        const existingTabs = await browser.listTabs();
         const result = await openGroupTab({
           url,
           anchorTabId: this._activeTabId,
           ownerTabId: this.ownerTabId,
+          existingTabs,
           ensureGroup: (id, winId) => this.ensureTarkGroup(id, winId)
         });
         if (!result.ok) return result;

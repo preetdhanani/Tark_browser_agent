@@ -175,7 +175,7 @@ export const TARK_TOOLS: ToolDef[] = [
   },
   {
     name: 'open_tab',
-    description: 'Open a URL in a new background tab inside Tark\'s tab group and make it your active tab, WITHOUT overwriting or reloading the current tab. Use this whenever you need to check another page while keeping your main working tab (editor, form, scroll position, open menus) intact. Must be full https:// or http:// URL. Returns the new tab ID and the start of its page text.',
+    description: 'Open a URL in a new background tab inside Tark\'s tab group and make it your active tab, WITHOUT overwriting or reloading the current tab. Use this whenever you need to check another page while keeping your main working tab (editor, form, scroll position, open menus) intact. For repeated items, reuse one temporary tab with navigate or close finished tabs with close_tab; opening an already-open URL switches to that tab instead of duplicating it. Must be full https:// or http:// URL. Returns the new tab ID and the start of its page text.',
     inputSchema: {
       type: 'object',
       properties: {

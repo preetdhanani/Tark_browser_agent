@@ -47,5 +47,7 @@ test('the click tool and the picture caption ask for the scale the model points 
   assert.ok(perMille.inputSchema.properties.element_id, 'element ids are still offered');
   assert.match(pictureCaption('per-mille', 1372, 858), /1372x858.*0-1000/);
   assert.match(pictureCaption('pixels', 1372, 858), /pixels in this picture/);
+  const tabLabeled = pictureCaption('pixels', 1200, 800, { tabId: 42, url: 'https://a.test/path\ninjected' });
+  assert.match(tabLabeled, /^Here is the picture of tab \[42\] \(https:\/\/a\.test\/path injected\) \(1200x800\)\./);
   assert.match(coordinateWords('per-mille').example, /click \{x: \d+, y: \d+\}/);
 });

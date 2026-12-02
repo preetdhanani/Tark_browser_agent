@@ -267,3 +267,28 @@ test('the full extraction for read_page is the whole page text, with no cap and 
   assert.ok(full.includes(`Block ${letters(199)} `));
   assert.doesNotMatch(full, /truncated/);
 });
+
+test('visible dialog and alert portals outside <main> are surfaced while hidden dialogs and inline role=status bars stay excluded', () => {
+  const blocks = Array.from({ length: 180 }, (_, i) => el('div', { top: i * 100, height: 80 }, el('span', {}, `Main row ${letters(i)} with filler words for height.`)));
+  const visibleModal = el('div', { attrs: { role: 'dialog', 'aria-modal': 'true' } }, el('h2', {}, 'Submission Accepted'), el('p', {}, 'Runtime: 4 ms'));
+  const hiddenModal = el('div', { attrs: { role: 'dialog', hidden: '' } }, el('p', {}, 'Hidden mobile drawer text'));
+  const ariaHiddenAlert = el('div', { attrs: { role: 'alert', 'aria-hidden': 'true' } }, el('p', {}, 'Screenreader hidden announcement'));
+  const inlineStatus = el('span', { attrs: { role: 'status' } }, 'Kernel | Idle | uptime 42');
+  const body = el('body', {},
+    el('main', {}, ...blocks),
+    visibleModal,
+    hiddenModal,
+    ariaHiddenAlert,
+    inlineStatus);
+
+  const winTop = { ...fakeWindow({ scrollY: 0, innerHeight: 800 }), getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1', position: 'static' }) };
+  const topText = extract(body, winTop);
+  assert.match(topText, /^Submission Accepted\nRuntime: 4 ms/);
+  assert.doesNotMatch(topText, /Hidden mobile drawer text/);
+  assert.doesNotMatch(topText, /Screenreader hidden announcement/);
+  assert.doesNotMatch(topText, /Kernel \| Idle/);
+
+  const winScrolled = { ...fakeWindow({ scrollY: 6000, innerHeight: 800 }), getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1', position: 'static' }) };
+  const scrolledText = extract(body, winScrolled);
+  assert.match(scrolledText, /^Submission Accepted\nRuntime: 4 ms/, 'portal overlay still appears when scrolled');
+});

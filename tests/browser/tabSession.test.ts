@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { openGroupTab, listGroupTabs, closeGroupTab } from '../../src/background/browser/tabSession.ts';
+import { openGroupTab, listGroupTabs, closeGroupTab, MAX_GROUP_TABS } from '../../src/background/browser/tabSession.ts';
 import { AgentRunner } from '../../src/background/runner/AgentRunner.ts';
 import { runtimeRegistry } from '../../src/background/runner/runtimeRegistry.ts';
 import { TarkMCPServer } from '../../src/background/mcp/server.ts';
@@ -276,4 +276,138 @@ test('formatRunState, mapToolToAction, and describeStep support multi-tab tools'
   assert.match(describeStep('list_tabs', {}), /Listing open tabs/);
   assert.match(describeStep('switch_tab', { tab_id: 101 }), /Switching to tab \[101\]/);
   assert.match(describeStep('close_tab', { tab_id: 102 }), /Closing tab \[102\]/);
+});
+
+test('openGroupTab deduplicates already-open URLs preferring the active tab and enforces MAX_GROUP_TABS', async (t) => {
+  const fc = fakeChrome({
+    tabs: {
+      list: [
+        { id: 101, url: 'https://main.test/', title: 'Main', windowId: 1, groupId: 7, active: true },
+        { id: 102, url: 'https://lookup.test/', title: 'Lookup 1', windowId: 1, groupId: 7, active: false },
+        { id: 103, url: 'https://lookup.test', title: 'Lookup 2', windowId: 1, groupId: 7, active: false },
+      ]
+    },
+    tabGroups: { list: [{ id: 7, title: 'Tark', color: 'orange', windowId: 1 }] },
+  });
+  const restore = fc.install();
+  t.after(restore);
+
+  const existing = [
+    { id: 101, url: 'https://main.test/', title: 'Main', isActive: false, isMain: true },
+    { id: 102, url: 'https://lookup.test/', title: 'Lookup 1', isActive: false, isMain: false },
+    { id: 103, url: 'https://lookup.test', title: 'Lookup 2', isActive: true, isMain: false },
+  ];
+
+  const dedup = await openGroupTab({
+    url: 'https://lookup.test/',
+    anchorTabId: 103,
+    ownerTabId: 101,
+    existingTabs: existing,
+    ensureGroup: async () => 7,
+  });
+  assert.equal(dedup.ok, true);
+  if (dedup.ok) {
+    assert.equal(dedup.reused, true);
+    assert.equal(dedup.tab.id, 103, 'prefers the active matching tab over earlier index');
+  }
+  assert.equal(fc.tabs.list().length, 3, 'no duplicate tab created');
+
+  const fullTabs = Array.from({ length: MAX_GROUP_TABS }, (_, i) => ({
+    id: 200 + i,
+    url: `https://page${i}.test/`,
+    title: `Page ${i}`,
+    isActive: i === 0,
+    isMain: i === 0,
+  }));
+  const blocked = await openGroupTab({
+    url: 'https://extra.test/',
+    anchorTabId: 200,
+    ownerTabId: 200,
+    existingTabs: fullTabs,
+    ensureGroup: async () => 7,
+  });
+  assert.equal(blocked.ok, false);
+  if (!blocked.ok) {
+    assert.match(blocked.error, /limit/i);
+    assert.match(blocked.error, /\[201\]/);
+  }
+
+  const freed = await openGroupTab({
+    url: 'https://extra.test/',
+    anchorTabId: 101,
+    ownerTabId: 101,
+    existingTabs: fullTabs.slice(0, MAX_GROUP_TABS - 1),
+    ensureGroup: async (id) => {
+      await fc.chrome.tabs.group({ tabIds: [101, id] });
+      return 7;
+    },
+  });
+  assert.equal(freed.ok, true);
+  if (freed.ok) assert.notEqual(freed.reused, true);
+});
+
+test('TarkMCPServer open_tab dedup, backgroundTabNote on background tabs, and close_tab preview work cleanly', async (t) => {
+  const MAIN_URL = 'https://work.test/editor';
+  const WORKER_URL = 'https://worker.test/item/1';
+  const NEXT_URL = 'https://worker.test/item/2';
+  const fc = fakeChrome({
+    storage: true,
+    tabs: { list: [{ id: 101, url: MAIN_URL, title: 'Editor', windowId: 1, active: true }] },
+    tabGroups: true,
+    dom: true,
+  });
+  const restore = fc.install();
+  t.after(async () => { await cdp.detachAll(); restore(); });
+
+  const site = fakeDom({
+    pages: [
+      { url: MAIN_URL, title: 'Editor', text: ['Main editor text'] },
+      { url: WORKER_URL, title: 'Item 1', text: ['Item 1 text'] },
+      { url: NEXT_URL, title: 'Item 2', text: ['Item 2 text'] },
+    ],
+  });
+  site.attach(fc as any, 101);
+  fc.chrome.tabs.onCreated.addListener((tab: { id?: number }) => {
+    if (typeof tab.id === 'number') site.attach(fc as any, tab.id);
+  });
+
+  const runner = new AgentRunner(101, 1);
+  await runner.restorePromise;
+  await runner.ensureTarkGroup(101, 1);
+  const rt = runtimeRegistry.get(runner.threadId)!;
+
+  const server = new TarkMCPServer();
+  server.setRuntime(rt);
+
+  const opened = await server.callTool('open_tab', { url: WORKER_URL, reason: 'open worker' });
+  assert.equal(opened.isError, undefined, opened.text);
+  const workerId = runner.activeTabId!;
+  assert.match(opened.text, /Item 1 text/);
+  assert.match(opened.text, /in the background, so no screenshot was captured/);
+
+  const sameTabOpen = await server.callTool('open_tab', { url: 'https://worker.test/item/1', reason: 'open again' });
+  assert.equal(sameTabOpen.isError, undefined);
+  assert.match(sameTabOpen.text, new RegExp(`^Did not move: tab \\[${workerId}\\] is already on`));
+
+  const navBg = await server.callTool('navigate', { url: NEXT_URL, reason: 'reuse worker tab' });
+  assert.equal(navBg.isError, undefined, navBg.text);
+  assert.match(navBg.text, /Item 2 text/);
+  assert.match(navBg.text, /in the background, so no screenshot was captured/);
+
+  const reuseMain = await server.callTool('open_tab', { url: MAIN_URL, reason: 'go to main' });
+  assert.equal(reuseMain.isError, undefined, reuseMain.text);
+  assert.equal(runner.activeTabId, 101);
+  assert.match(reuseMain.text, /Tab \[101\] already has/);
+  assert.match(reuseMain.text, /this is the main tab/);
+  assert.match(reuseMain.text, /Main editor text/);
+
+  const switchToBg = await server.callTool('switch_tab', { tab_id: workerId, reason: 'back to worker' });
+  assert.equal(switchToBg.isError, undefined, switchToBg.text);
+  assert.match(switchToBg.text, /in the background, so no screenshot was captured/);
+
+  const closedActive = await server.callTool('close_tab', { reason: 'done with worker' });
+  assert.equal(closedActive.isError, undefined, closedActive.text);
+  assert.equal(runner.activeTabId, 101);
+  assert.match(closedActive.text, /NOW ON:/);
+  assert.match(closedActive.text, /Main editor text/);
 });

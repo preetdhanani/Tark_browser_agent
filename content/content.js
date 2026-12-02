@@ -146,14 +146,90 @@
   }
 
 
+  const TOOLTIP_INTERACTIVE_TAGS = new Set(['A', 'BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'IFRAME']);
+  const TOOLTIP_INTERACTIVE_ROLES = new Set([
+    'button', 'link', 'menuitem', 'menuitemcheckbox', 'menuitemradio',
+    'option', 'tab', 'checkbox', 'radio', 'switch', 'textbox', 'combobox', 'listbox', 'menu'
+  ]);
+  const TOOLTIP_INTERACTIVE_DESC_SEL = 'a[href], button, input, select, textarea, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="option"], [role="tab"], [role="checkbox"], [role="radio"], [role="switch"], [role="listbox"], [role="menu"], [tabindex]:not([tabindex="-1"]), [contenteditable]';
+  const TOOLTIP_DIALOG_SEL = '[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog';
+  const TOOLTIP_WRAPPER_RE = /(?:^|[\s_-])(?:has|with)[_-]?tooltip|tooltip[_-]?(?:trigger|wrapper|provider|anchor|target|host|container)/i;
+  const TOOLTIP_TOKEN_RE = /(?:^|[\s_-])(?:tooltip|tippy)(?:$|[\s_-])/i;
+
+  function classStringOf(node) {
+    if (!node) return '';
+    if (typeof node.getAttribute === 'function') {
+      const cls = node.getAttribute('class');
+      if (typeof cls === 'string') return cls;
+    }
+    if (typeof node.className === 'string') return node.className;
+    if (node.className && typeof node.className.baseVal === 'string') return node.className.baseVal;
+    return '';
+  }
+
+  function isInteractiveSelf(node) {
+    if (!node || node.nodeType !== 1) return false;
+    const tag = String(node.tagName || '').toUpperCase();
+    if (TOOLTIP_INTERACTIVE_TAGS.has(tag)) return true;
+    if (isMaskedField(node)) return true;
+    const role = typeof node.getAttribute === 'function' ? String(node.getAttribute('role') || '').trim().toLowerCase() : '';
+    return Boolean(role && TOOLTIP_INTERACTIVE_ROLES.has(role));
+  }
+
   function isNonBlockingTooltip(el) {
-    if (!el || typeof el.closest !== 'function') return false;
-    const tip = el.closest('[role="tooltip"]');
+    if (!el || typeof el.closest !== 'function' || isInteractiveSelf(el)) return false;
+    let tip = el.closest('[role="tooltip"]');
+    let matchedByClass = false;
+    if (!tip) {
+      tip = el.closest('[data-tooltip], [data-tippy-root], [data-radix-popper-content-wrapper], [data-floating-ui-portal]');
+    }
+    if (!tip) {
+      let cur = el;
+      for (let d = 0; cur && d < 4 && cur !== document.body && cur !== document.documentElement; d++) {
+        const tokens = `${cur.id || ''} ${classStringOf(cur)}`;
+        if (TOOLTIP_TOKEN_RE.test(tokens) && !TOOLTIP_WRAPPER_RE.test(tokens)) {
+          tip = cur;
+          matchedByClass = true;
+          break;
+        }
+        cur = cur.parentElement;
+      }
+    }
     if (!tip) return false;
-    if (typeof tip.querySelector === 'function' && tip.querySelector('a[href], button, input, select, textarea, [role="button"], [role="link"]')) {
-      return false;
+    if (isInteractiveSelf(tip)) return false;
+    if (typeof tip.closest === 'function' && tip.closest(TOOLTIP_DIALOG_SEL)) return false;
+    if (typeof tip.querySelector === 'function' && tip.querySelector(TOOLTIP_INTERACTIVE_DESC_SEL)) return false;
+    if (matchedByClass && typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+      let style = null;
+      try { style = window.getComputedStyle(tip); } catch (_) { style = null; }
+      const pos = style && style.position;
+      if (pos === 'static' || pos === 'relative' || pos === 'sticky') return false;
     }
     return true;
+  }
+
+  function pierceNonBlockingHit(x, y, initialHit) {
+    let hit = initialHit;
+    const initialFacts = securityFactsOf(initialHit);
+    const canPierce = Boolean(
+      initialHit
+      && !isMaskedField(initialHit)
+      && !initialFacts.isSubmitControl
+      && initialHit.tagName !== 'IFRAME'
+      && (isTarkUiNode(initialHit) || isPointerEventsNone(initialHit) || isNonBlockingTooltip(initialHit))
+    );
+    if (canPierce && typeof document.elementsFromPoint === 'function') {
+      let stack = [];
+      try { stack = document.elementsFromPoint(x, y) || []; } catch (_) { stack = []; }
+      for (let i = 0; i < stack.length; i++) {
+        const cand = descendShadowPoint(stack[i], x, y);
+        if (!cand) continue;
+        if (isTarkUiNode(cand) || isPointerEventsNone(cand) || isNonBlockingTooltip(cand)) continue;
+        hit = cand;
+        break;
+      }
+    }
+    return hit;
   }
 
   function isAcceptedHit(target, hit) {
@@ -625,19 +701,52 @@
     const vw = window.innerWidth || 0;
     const vh = window.innerHeight || 0;
     const shown = new Map();
+    const seenTextNodes = new Set();
     const range = typeof document.createRange === 'function' ? document.createRange() : null;
     const roots = [document.body];
     const seenRoots = new Set([document.body]);
-    const MAX_EL_NODES = 1500;
+    const MAX_EL_NODES = 3000;
+    const VISIBLE_MAX_TEXT_NODES = 12000;
+    const VISIBLE_MAX_LINES = 1200;
     let textCount = 0;
     let elCount = 0;
-    for (let rIdx = 0; rIdx < roots.length && lines.length < MAX_LINES && textCount < MAX_TEXT_NODES; rIdx++) {
+
+    function pushVisibleTextNode(node, parent) {
+      const text = node.nodeValue;
+      if (!text || !text.trim()) return;
+      seenTextNodes.add(node);
+      textCount++;
+      let visible = shown.get(parent);
+      if (visible === undefined) {
+        const tag = parent.tagName;
+        visible = tag !== 'SCRIPT' && tag !== 'STYLE' && tag !== 'NOSCRIPT' && tag !== 'TEMPLATE' && !isTarkUiNode(parent);
+        if (visible && typeof window.getComputedStyle === 'function') {
+          try {
+            const style = window.getComputedStyle(parent);
+            visible = !style || (style.visibility !== 'hidden' && style.display !== 'none' && parseFloat(style.opacity) !== 0);
+          } catch (_) { visible = true; }
+        }
+        shown.set(parent, visible);
+      }
+      if (!visible) return;
+      let rect = null;
+      try {
+        if (range) { range.selectNodeContents(node); rect = range.getBoundingClientRect(); } else rect = parent.getBoundingClientRect();
+      } catch (_) { rect = null; }
+      if (!rect || rect.width <= 0 || rect.height <= 0 || rect.bottom <= 0 || rect.right <= 0 || rect.top >= vh || rect.left >= vw) return;
+      for (const part of text.split('\n')) {
+        const line = part.replace(/\s+/g, ' ').trim();
+        if (line) lines.push(line.slice(0, LINE_MAX_CHARS));
+      }
+    }
+
+    for (let rIdx = 0; rIdx < roots.length && lines.length < VISIBLE_MAX_LINES && textCount < VISIBLE_MAX_TEXT_NODES; rIdx++) {
       const root = roots[rIdx];
       let walker = null;
       try { walker = document.createTreeWalker(root, 5); } catch (_) { walker = null; }
       if (!walker) continue;
       let node;
-      while ((node = walker.nextNode()) && lines.length < MAX_LINES && textCount < MAX_TEXT_NODES) {
+      while ((node = walker.nextNode()) && lines.length < VISIBLE_MAX_LINES && textCount < VISIBLE_MAX_TEXT_NODES) {
         if (node.nodeType === 1) {
           elCount++;
           if (elCount > MAX_EL_NODES) continue;
@@ -651,32 +760,32 @@
           continue;
         }
         if (node.nodeType !== 3) continue;
-        textCount++;
-        const text = node.nodeValue;
-        if (!text || !text.trim()) continue;
         const parent = node.parentElement || (node.parentNode && node.parentNode.host) || null;
         if (!parent) continue;
-        let visible = shown.get(parent);
-        if (visible === undefined) {
-          const tag = parent.tagName;
-          visible = tag !== 'SCRIPT' && tag !== 'STYLE' && tag !== 'NOSCRIPT' && tag !== 'TEMPLATE' && !isTarkUiNode(parent);
-          if (visible && typeof window.getComputedStyle === 'function') {
-            try {
-              const style = window.getComputedStyle(parent);
-              visible = !style || (style.visibility !== 'hidden' && style.display !== 'none' && parseFloat(style.opacity) !== 0);
-            } catch (_) { visible = true; }
-          }
-          shown.set(parent, visible);
-        }
-        if (!visible) continue;
-        let rect = null;
-        try {
-          if (range) { range.selectNodeContents(node); rect = range.getBoundingClientRect(); } else rect = parent.getBoundingClientRect();
-        } catch (_) { rect = null; }
-        if (!rect || rect.width <= 0 || rect.height <= 0 || rect.bottom <= 0 || rect.right <= 0 || rect.top >= vh || rect.left >= vw) continue;
-        for (const part of text.split('\n')) {
-          const line = part.replace(/\s+/g, ' ').trim();
-          if (line) lines.push(line.slice(0, LINE_MAX_CHARS));
+        pushVisibleTextNode(node, parent);
+      }
+    }
+
+    if ((lines.length >= VISIBLE_MAX_LINES || textCount >= VISIBLE_MAX_TEXT_NODES || elCount >= MAX_EL_NODES) && typeof document.querySelectorAll === 'function') {
+      const lineCap = lines.length + 120;
+      const topOverlays = [];
+      let matched = [];
+      try {
+        matched = Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open], [role="alert"], [role="status"]'));
+      } catch (_) { matched = []; }
+      for (let i = 0; i < matched.length && lines.length < lineCap; i++) {
+        const ov = matched[i];
+        if (!ov || isTarkUiNode(ov)) continue;
+        if (topOverlays.some((p) => typeof p.contains === 'function' && p.contains(ov))) continue;
+        topOverlays.push(ov);
+        let ow = null;
+        try { ow = document.createTreeWalker(ov, 5); } catch (_) { ow = null; }
+        if (!ow) continue;
+        let onode;
+        while ((onode = ow.nextNode()) && lines.length < lineCap) {
+          if (onode.nodeType !== 3 || seenTextNodes.has(onode)) continue;
+          const oparent = onode.parentElement || (onode.parentNode && onode.parentNode.host) || ov;
+          if (oparent) pushVisibleTextNode(onode, oparent);
         }
       }
     }
@@ -845,7 +954,8 @@
             const x = Math.round(rect.left + rect.width / 2);
             const y = Math.round(rect.top + rect.height / 2);
 
-            const hit = deepElementFromPoint(x, y);
+            const initialHit = deepElementFromPoint(x, y);
+            const hit = initialHit && !isAcceptedHit(el, initialHit) ? pierceNonBlockingHit(x, y, initialHit) : initialHit;
 
             if (hit && !isAcceptedHit(el, hit)) {
               const obscuredBy = describeElement(hit);
@@ -1127,26 +1237,8 @@
         const x = Number(payload && payload.x);
         const y = Number(payload && payload.y);
         const initialHit = deepElementFromPoint(x, y);
-        let hit = initialHit;
         const initialFacts = securityFactsOf(initialHit);
-        const canPierce = Boolean(
-          initialHit
-          && !isMaskedField(initialHit)
-          && !initialFacts.isSubmitControl
-          && initialHit.tagName !== 'IFRAME'
-          && (isTarkUiNode(initialHit) || isPointerEventsNone(initialHit) || isNonBlockingTooltip(initialHit))
-        );
-        if (canPierce && typeof document.elementsFromPoint === 'function') {
-          let stack = [];
-          try { stack = document.elementsFromPoint(x, y) || []; } catch (_) { stack = []; }
-          for (let i = 0; i < stack.length; i++) {
-            const cand = descendShadowPoint(stack[i], x, y);
-            if (!cand) continue;
-            if (isTarkUiNode(cand) || isPointerEventsNone(cand) || isNonBlockingTooltip(cand)) continue;
-            hit = cand;
-            break;
-          }
-        }
+        const hit = pierceNonBlockingHit(x, y, initialHit);
         const resolvedFacts = securityFactsOf(hit);
         const facts = hit && initialHit && hit !== initialHit ? {
           tag: resolvedFacts.tag,

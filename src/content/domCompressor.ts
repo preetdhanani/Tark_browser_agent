@@ -240,6 +240,8 @@ export class DOMCompressor {
   elements?: FormattedElement[];
   elementInfo: Record<string | number, ElementInfoRecord>;
   foundElements: Map<number, WeakRef<Element> | Element>;
+  elementIds: WeakMap<Element, number>;
+  nextId: number;
 
   constructor() {
     this.elementMap = new Map();
@@ -247,6 +249,16 @@ export class DOMCompressor {
     this.docId = this.generateDocId();
     this.elementInfo = {};
     this.foundElements = new Map();
+    this.elementIds = new WeakMap();
+    this.nextId = 0;
+  }
+
+  private assignElementId(el: Element): number {
+    const existing = this.elementIds.get(el);
+    if (existing !== undefined) return existing;
+    this.nextId = Math.max(this.nextId, this.counter, ...this.elementMap.keys(), ...this.foundElements.keys()) + 1;
+    this.elementIds.set(el, this.nextId);
+    return this.nextId;
   }
 
   generateDocId(): string {
@@ -289,9 +301,14 @@ export class DOMCompressor {
       };
     }
 
-    this.elementMap.clear();
     this.elementInfo = {};
-    this.counter = 0;
+    for (const [id, ref] of [...this.elementMap.entries()]) {
+      const existingEl = ref instanceof WeakRef ? ref.deref() : ref;
+      if (!existingEl || !isAttached(existingEl, doc)) {
+        this.elementMap.delete(id);
+        this.foundElements.delete(id);
+      }
+    }
 
     const interactiveElements = this.findInteractiveElements();
     const ordered = orderByViewport(interactiveElements, win);
@@ -301,8 +318,8 @@ export class DOMCompressor {
     const formattedElements: FormattedElement[] = [];
 
     for (const el of listed) {
-      this.counter++;
-      const id = this.counter;
+      const id = this.assignElementId(el);
+      if (id > this.counter) this.counter = id;
       if (typeof WeakRef !== 'undefined') {
         this.elementMap.set(id, new WeakRef(el));
       } else {
@@ -320,8 +337,10 @@ export class DOMCompressor {
       ? [...elementLines, omittedElementsNote(omittedCount)].join('\n')
       : elementLines.join('\n');
 
+    const windowRefs = formattedElements.map((e) => e.id);
+    const windowRefSet = new Set(windowRefs);
     for (const id of [...this.foundElements.keys()]) {
-      if (id <= this.counter) {
+      if (windowRefSet.has(id)) {
         this.foundElements.delete(id);
         continue;
       }
@@ -335,8 +354,7 @@ export class DOMCompressor {
       this.getElementSummary(el, id);
     }
 
-    const windowRefs = formattedElements.map((e) => e.id);
-    const refs = [...windowRefs, ...this.foundElements.keys()];
+    const refs = Array.from(new Set([...windowRefs, ...this.elementMap.keys()]));
 
     return {
       title,
@@ -438,10 +456,8 @@ export class DOMCompressor {
     const foundCount = ranked.length;
     const top = ranked.slice(0, FIND_MAX_MATCHES);
 
-    let nextId = Math.max(this.counter, ...this.foundElements.keys(), 0);
     const matches: FindElementMatch[] = top.map(({ item, score }) => {
-      nextId++;
-      const id = nextId;
+      const id = this.assignElementId(item);
       const entry: WeakRef<Element> | Element = typeof WeakRef !== 'undefined' ? new WeakRef(item) : item;
       this.elementMap.set(id, entry);
       const summary = this.getElementSummary(item, id);

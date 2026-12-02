@@ -7,11 +7,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  diffPolarity,
+  mergeScrollInterval,
+  observationClause,
   ProgressTracker,
   REFLECTION_THRESHOLD,
   REFLECTION_WINDOW,
   REPEAT_HINT_PREFIX,
   repeatHint,
+  SCROLL_STREAK_LIMIT,
   stepKey
 } from '../../src/background/mcp/progress.ts';
 import { observationLine, SAME_PICTURE_NOTE, SAME_TEXT_NOTE } from '../../src/background/mcp/server.ts';
@@ -255,4 +259,180 @@ test('repeated toggle clicks and tab switches do not clear visited scroll histor
   t.record('click', { element_id: 42 }, 'Clicked element [42]\nObservation: text in view changed\nThe view changed a lot: a fresh screenshot of it is attached.', ctx);
   const nextPageScroll = t.record('scroll', { direction: 'down' }, 'Scrolled the panel down 200px, now at 200 of 3000px.', ctx);
   assert.equal(nextPageScroll.hint, null);
+});
+
+test('diffPolarity, observationClause, and mergeScrollInterval handle observation lines and overlapping spans', () => {
+  const openRes = 'Clicked element [141]: open filter\nObservation: focus moved to "1"; text in view changed (+"Status Difficulty Topics"); scroll unchanged; url unchanged\nThe view changed: a fresh screenshot of it is attached.';
+  const closeRes = 'Clicked element [141]: close filter\nObservation: focus still on "1"; text in view changed (-"Status Difficulty Topics"); scroll unchanged; url unchanged';
+  const bothRes = 'Clicked element [141]\nObservation: text in view changed (+"New" -"Old"); scroll unchanged; url unchanged';
+  const focusHyphenRes = 'Clicked element [141]\nObservation: focus moved to "Status - filter"; text in view changed (+"Open"); scroll unchanged; url unchanged';
+
+  assert.match(observationClause(openRes), /^Observation: focus moved to/);
+  assert.equal(diffPolarity(openRes), 'add');
+  assert.equal(diffPolarity(closeRes), 'remove');
+  assert.equal(diffPolarity(bothRes), 'both');
+  assert.equal(diffPolarity(focusHyphenRes), 'add');
+  assert.equal(diffPolarity('Clicked element [141]\nObservation: nothing in view changed'), 'none');
+
+  assert.deepEqual(mergeScrollInterval([[0, 1000]], [900, 1900]), [[0, 1900]]);
+  assert.deepEqual(mergeScrollInterval([[0, 500], [1000, 1500]], [400, 1100]), [[0, 1500]]);
+  assert.deepEqual(mergeScrollInterval([[0, 500]], [2000, 2000]), [[0, 500], [2000, 2000]]);
+});
+
+test('same-element toggle loop triggers Hint (toggle loop) even with varying reason, find in between, and preserves visitedScrolls', () => {
+  const t = new ProgressTracker();
+  const ctx = { url: 'https://list.test/', tabId: 1 };
+
+  const open1 = 'Clicked element [141]: first click\nObservation: focus moved to "1"; text in view changed (+"Status Difficulty Topics"); scroll unchanged; url unchanged';
+  const close1 = 'Clicked element [141]: second click\nObservation: focus still on "1"; text in view changed (-"Status Difficulty Topics"); scroll unchanged; url unchanged';
+  const open2 = 'Clicked element [141]: third click\nObservation: focus moved to "1"; text in view changed (+"Status Difficulty Topics"); scroll unchanged; url unchanged';
+  const close2 = 'Clicked element [141]: fourth click\nObservation: focus still on "1"; text in view changed (-"Status Difficulty Topics"); scroll unchanged; url unchanged';
+
+  assert.equal(t.record('click', { element_id: 141, reason: 'open' }, open1, ctx).hint, null);
+  t.record('scroll', { direction: 'down', pages: 3 }, 'Scrolled the page down 1914px, now at 1914 of 10000px.', ctx);
+  t.record('scroll', { direction: 'down', pages: 3 }, 'Scrolled the page down 1914px, now at 3828 of 10000px.', ctx);
+
+  assert.equal(t.record('click', { element_id: 141, reason: 'close' }, close1, ctx).hint, null);
+  assert.equal(t.stepsSinceProgress, 0);
+
+  // An intervening find must not clear the toggle state
+  t.record('find', { query: 'Status' }, 'No element on this page matches "Status".', ctx);
+
+  const third = t.record('click', { element_id: 141, reason: 'open again' }, open2, ctx);
+  assert.match(third.hint || '', /Hint \(toggle loop\)/);
+  assert.doesNotMatch(third.hint || '', /changed nothing/);
+  assert.ok(t.stepsSinceProgress >= 2);
+
+  const fourth = t.record('click', { element_id: 141, reason: 'close again' }, close2, ctx);
+  assert.match(fourth.hint || '', /Hint \(toggle loop\)/);
+
+  // visitedScrolls must still be intact after a toggle loop
+  t.record('scroll', { direction: 'down', pages: 2 }, 'Scrolled the page down 1276px, now at 1276 of 10000px.', ctx);
+  const rev = t.record('scroll', { direction: 'down', pages: 2 }, 'Scrolled the page down 1276px, now at 2552 of 10000px.', ctx);
+  assert.match(rev.hint || '', /Hint \(repeated scroll\)/);
+});
+
+test('toggle loop does not false-trigger on major pagination or identical save/add clicks', () => {
+  const t = new ProgressTracker();
+  const ctx = { url: 'https://list.test/', tabId: 1 };
+
+  for (let i = 0; i < 4; i++) {
+    const pageClick = 'Clicked element [42]\nObservation: text in view changed (+"Row 1")\nThe view changed a lot: a fresh screenshot of it is attached.';
+    const note = t.record('click', { element_id: 42 }, pageClick, ctx);
+    assert.doesNotMatch(note.hint || '', /Hint \(toggle loop\)/);
+  }
+
+  const u = new ProgressTracker();
+  for (let i = 0; i < 4; i++) {
+    const addClick = 'Clicked element [5]\nObservation: text in view changed (+"Added item"); scroll unchanged; url unchanged';
+    const note = u.record('click', { element_id: 5 }, addClick, ctx);
+    assert.doesNotMatch(note.hint || '', /Hint \(toggle loop\)/);
+  }
+});
+
+test('interval-based scroll revisit catches mixed step sizes, leaves bottom jumps as point-only, and allows small final scrolls', () => {
+  const t = new ProgressTracker();
+  const ctx = { url: 'https://list.test/', tabId: 1 };
+
+  t.record('scroll', { direction: 'down', pages: 3 }, 'Scrolled the page down 1914px, now at 1914 of 27000px.', ctx);
+  t.record('scroll', { direction: 'down', pages: 3 }, 'Scrolled the page down 1914px, now at 3828 of 27000px.', ctx);
+  t.record('scroll', { direction: 'top' }, 'Scrolled the page up 3828px, now at 0 of 27000px, the top.', ctx);
+  assert.equal(t.stepsSinceProgress, 1);
+
+  // Mixed step size (1276px) landing inside [0, 3828] is caught as a revisit immediately
+  const mixed = t.record('scroll', { direction: 'down', pages: 2 }, 'Scrolled the page down 1276px, now at 1276 of 27000px.', ctx);
+  assert.match(mixed.hint || '', /Hint \(repeated scroll\)/);
+  assert.equal(t.stepsSinceProgress, 2);
+
+  // A direct bottom jump records only the bottom endpoint, not the skipped middle [0..26000]
+  const j = new ProgressTracker();
+  j.record('scroll', { direction: 'bottom' }, 'Scrolled the page down 26000px, now at 26000 of 26000px, the bottom.', ctx);
+  const mid = j.record('scroll', { direction: 'up', pages: 5 }, 'Scrolled the page up 3000px, now at 10000 of 26000px.', ctx);
+  assert.equal(mid.hint, null);
+  assert.equal(j.stepsSinceProgress, 0);
+
+  // Small 40px scroll to the bottom must NOT false-trigger revisit
+  const s = new ProgressTracker();
+  s.record('scroll', { direction: 'down', pages: 5 }, 'Scrolled the page down 2950px, now at 2950 of 2990px.', ctx);
+  const lastBit = s.record('scroll', { direction: 'down', pages: 1 }, 'Scrolled the page down 40px, now at 2990 of 2990px, the bottom.', ctx);
+  assert.equal(lastBit.hint, null);
+  assert.equal(s.stepsSinceProgress, 0);
+});
+
+test('long forward scroll streak warns at limit without misreporting did not move, and resets on find/open_tab/cross-tab save_data', () => {
+  const t = new ProgressTracker();
+  const ctx = { url: 'https://list.test/', tabId: 1 };
+
+  for (let i = 1; i < SCROLL_STREAK_LIMIT; i++) {
+    const note = t.record('scroll', { direction: 'down', pages: 3 }, `Scrolled the page down 2000px, now at ${i * 2000} of 50000px.`, ctx);
+    assert.equal(note.hint, null);
+    assert.equal(t.stepsSinceProgress, 0);
+  }
+  const sixth = t.record('scroll', { direction: 'down', pages: 3 }, `Scrolled the page down 2000px, now at ${SCROLL_STREAK_LIMIT * 2000} of 50000px.`, ctx);
+  assert.match(sixth.hint || '', /Hint \(long scroll\)/);
+  assert.doesNotMatch(sixth.hint || '', /did not move/);
+  assert.equal(t.stepsSinceProgress, 1);
+
+  // find or save_data on another tab resets forwardScrollStreak for tab 1
+  t.record('save_data', { records: [{ id: 1 }] }, 'Saved 1 new record (1 in total).', { url: 'https://list.test/item/1', tabId: 2, taskProgress: true });
+  const afterSave = t.record('scroll', { direction: 'down', pages: 3 }, 'Scrolled the page down 2000px, now at 14000 of 50000px.', ctx);
+  assert.equal(afterSave.hint, null);
+  assert.equal(t.stepsSinceProgress, 0);
+});
+
+test('press_key Escape and Tab without major view change do not wipe visitedScrolls or forwardScrollStreak', () => {
+  const t = new ProgressTracker();
+  const ctx = { url: 'https://list.test/', tabId: 1 };
+
+  t.record('scroll', { direction: 'down', pages: 3 }, 'Scrolled the page down 2000px, now at 2000 of 20000px.', ctx);
+  t.record('scroll', { direction: 'down', pages: 3 }, 'Scrolled the page down 2000px, now at 4000 of 20000px.', ctx);
+  t.record('press_key', { key: 'Escape' }, 'Pressed Escape\nObservation: text in view changed (-"Modal"); scroll unchanged; url unchanged', ctx);
+  t.record('press_key', { key: 'Tab' }, 'Pressed Tab\nObservation: focus moved to "Next"; scroll unchanged; url unchanged', ctx);
+
+  t.record('scroll', { direction: 'up', pages: 2 }, 'Scrolled the page up 1500px, now at 2500 of 20000px.', ctx);
+  const rev = t.record('scroll', { direction: 'up', pages: 2 }, 'Scrolled the page up 1500px, now at 1000 of 20000px.', ctx);
+  assert.match(rev.hint || '', /Hint \(repeated scroll\)/);
+});
+
+test('open_tab counts as progress once per URL, but duplicate/reused/already-open URLs do not reset stall or scroll streak and trigger repeatHint', () => {
+  const t = new ProgressTracker();
+  const listCtx = { url: 'https://list.test/', tabId: 1 };
+
+  for (let i = 1; i < SCROLL_STREAK_LIMIT - 1; i++) {
+    t.record('scroll', { direction: 'down', pages: 3 }, `Scrolled the page down 2000px, now at ${i * 2000} of 50000px.`, listCtx);
+  }
+  const freshOpen = t.record('open_tab', { url: 'https://x.test' }, 'Opened new tab [2] at https://x.test/ (main tab [1] stays open). Active tab is now [2].', { url: 'https://x.test/final', tabId: 2 });
+  assert.equal(freshOpen.hint, null);
+  assert.equal(t.stepsSinceProgress, 0);
+
+  const dupSameUrl = t.record('open_tab', { url: 'https://x.test/' }, 'Tab [2] already has https://x.test/ open. Switched active tab to [2] instead of opening a duplicate tab.', { url: 'https://x.test/', tabId: 2 });
+  assert.match(dupSameUrl.hint || '', /Hint \(repeated step\):.*open_tab/);
+  assert.equal(t.stepsSinceProgress, 1, 'reusing already-open URL must not reset stepsSinceProgress');
+
+  const didNotMove = t.record('open_tab', { url: 'https://x.test/' }, 'Did not move: tab [2] is already on https://x.test/.', { url: 'https://x.test/', tabId: 2 });
+  assert.match(didNotMove.hint || '', /Hint \(repeated step\):.*open_tab/);
+  assert.equal(t.stepsSinceProgress, 2);
+
+  t.record('close_tab', { tab_id: 2 }, 'Closed tab [2]. Active tab is now [1].', listCtx);
+  const reopenRedirected = t.record('open_tab', { url: 'https://x.test/final' }, 'Opened new tab [3] at https://x.test/final.', { url: 'https://x.test/final', tabId: 3 });
+  assert.match(reopenRedirected.hint || '', /Hint \(repeated step\):.*open_tab/);
+  assert.ok(t.stepsSinceProgress >= 1, 'reopening a previously visited redirected URL must not reset stall counter');
+});
+
+test('first-time get_page_elements and take_screenshot per (tab, url) reset stepsSinceProgress once, while repeats still increment', () => {
+  const t = new ProgressTracker();
+  const ctx = { url: 'https://app.test/view', tabId: 1 };
+  t.record('wait', { amount: 1 }, 'Waited 1s', ctx);
+  t.record('wait', { amount: 1 }, 'Waited 1s', ctx);
+  assert.equal(t.stepsSinceProgress, 2);
+
+  t.record('get_page_elements', {}, '[1] button "Submit"', ctx);
+  assert.equal(t.stepsSinceProgress, 0, 'first element list on a URL resets stall');
+  t.record('get_page_elements', {}, '[1] button "Submit" (v2)', ctx);
+  assert.equal(t.stepsSinceProgress, 1, 'second element list on same URL counts toward stall');
+
+  t.record('take_screenshot', {}, 'Captured the visible page (800x600, image/png).', ctx);
+  assert.equal(t.stepsSinceProgress, 0, 'first fresh screenshot on a URL resets stall');
+  t.record('take_screenshot', {}, 'Same picture as your last screenshot. Captured the visible page (800x600, image/png).', ctx);
+  assert.equal(t.stepsSinceProgress, 1, 'repeat screenshot counts toward stall');
 });

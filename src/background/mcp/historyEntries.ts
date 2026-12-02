@@ -100,8 +100,18 @@ export function summarizeToolResult(text: string): string {
   return t.length <= RESULT_SUMMARY_MAX ? t : `${t.slice(0, RESULT_SUMMARY_MAX - 1)}…`;
 }
 
-export function userGoalEntry(turn: number, prompt: string): HistoryEntry {
-  return { type: 'user_goal', turn, prompt, timestamp: new Date().toLocaleTimeString(), isNewRun: true };
+export function userGoalEntry(
+  turn: number,
+  prompt: string,
+  image?: { imageId: string; imageWidth: number; imageHeight: number }
+): HistoryEntry {
+  const entry: HistoryEntry = { type: 'user_goal', turn, prompt, timestamp: new Date().toLocaleTimeString(), isNewRun: true };
+  if (image) {
+    entry.imageId = image.imageId;
+    entry.imageWidth = image.imageWidth;
+    entry.imageHeight = image.imageHeight;
+  }
+  return entry;
 }
 
 export function agentResponseEntry(

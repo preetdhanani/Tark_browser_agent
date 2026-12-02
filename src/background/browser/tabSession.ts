@@ -9,8 +9,20 @@ export interface TabSummary {
   isMain: boolean;
 }
 
+export const MAX_GROUP_TABS = 4;
+
+export function normalizeTabUrl(raw: string): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  try {
+    return new URL(trimmed).href;
+  } catch {
+    return trimmed;
+  }
+}
+
 export type OpenTabResult =
-  | { ok: true; tab: TabSummary }
+  | { ok: true; tab: TabSummary; reused?: boolean; openCount?: number }
   | { ok: false; error: string };
 
 export type SwitchTabResult =
@@ -74,6 +86,7 @@ export async function openGroupTab(opts: {
   url: string;
   anchorTabId: number | null;
   ownerTabId: number;
+  existingTabs?: TabSummary[];
   ensureGroup: (tabId: number, windowId?: number) => Promise<number | null>;
 }): Promise<OpenTabResult> {
   const rawUrl = String(opts.url || '').trim();
@@ -81,6 +94,30 @@ export async function openGroupTab(opts: {
   if (restricted) return { ok: false, error: restricted };
   const policy = checkWebUrl(rawUrl);
   if (!policy.ok) return { ok: false, error: `Open tab target refused: ${policy.error}` };
+
+  if (Array.isArray(opts.existingTabs)) {
+    const wanted = normalizeTabUrl(rawUrl);
+    const existing = opts.existingTabs.find((t) => t.isActive && normalizeTabUrl(t.url) === wanted)
+      ?? opts.existingTabs.find((t) => normalizeTabUrl(t.url) === wanted);
+    if (existing) {
+      return {
+        ok: true,
+        reused: true,
+        openCount: opts.existingTabs.length,
+        tab: { ...existing, isActive: true }
+      };
+    }
+    if (opts.existingTabs.length >= MAX_GROUP_TABS) {
+      const temps = opts.existingTabs
+        .filter((t) => !t.isMain)
+        .map((t) => `[${t.id}] ${String(t.url || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 120)}`)
+        .join(', ');
+      return {
+        ok: false,
+        error: `Tab limit reached (${opts.existingTabs.length} of ${MAX_GROUP_TABS} tabs open in this Tark group). Reuse an existing temporary tab with switch_tab + navigate, or close finished tabs with close_tab first.${temps ? ` Open temporary tabs: ${temps}.` : ''}`
+      };
+    }
+  }
 
   const anchor = opts.anchorTabId ? await getTab(opts.anchorTabId) : await getTab(opts.ownerTabId);
   const createProps: chrome.tabs.CreateProperties = { url: rawUrl, active: false };
@@ -100,6 +137,7 @@ export async function openGroupTab(opts: {
 
   return {
     ok: true,
+    openCount: (opts.existingTabs?.length ?? 1) + 1,
     tab: {
       id: created.id,
       url: created.url || created.pendingUrl || rawUrl,

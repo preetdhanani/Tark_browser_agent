@@ -49,8 +49,19 @@ export function coordinateWords(space: CoordinateSpace): { x: string; y: string;
   };
 }
 
-export function pictureCaption(space: CoordinateSpace, width: number, height: number): string {
+export function pictureCaption(
+  space: CoordinateSpace,
+  width: number,
+  height: number,
+  meta?: { tabId?: number; url?: string }
+): string {
+  const cleanUrl = meta?.url ? String(meta.url).replace(/[\r\n]+/g, ' ').trim().slice(0, 200) : '';
+  const where = meta?.tabId !== undefined
+    ? ` of tab [${meta.tabId}]${cleanUrl ? ` (${cleanUrl})` : ''}`
+    : cleanUrl
+      ? ` of ${cleanUrl}`
+      : ' of the page';
   return space === 'per-mille'
-    ? `Here is the picture of the page (${width}x${height}). To click on it, give x and y on a 0-1000 scale of the picture.`
-    : `Here is the picture of the page (${width}x${height}). Coordinates you read off it are pixels in this picture.`;
+    ? `Here is the picture${where} (${width}x${height}). To click on it, give x and y on a 0-1000 scale of the picture.`
+    : `Here is the picture${where} (${width}x${height}). Coordinates you read off it are pixels in this picture.`;
 }

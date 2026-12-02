@@ -578,3 +578,24 @@ test('auto: the prompt carries no always rule, so a normal run is not forced to 
   // The general rule is still there: auto means "when the text is not enough", not "never".
   assert.match(prompt, /SEEING THE PAGE/);
 });
+
+test('beginTurn attaches the opening screenshot to user_goal without bytes, pins it, and instructs inspecting it first', async (t) => {
+  const { client, requests, rec } = withClient(t, {
+    replies: [toolCall('finish', { outcome: 'done', answer: 'done' })]
+  });
+  await client.startTask('Inspect the page and plan');
+
+  const goalRow = rec.history.find((r) => r.type === 'user_goal') as any;
+  assert.ok(goalRow, 'user_goal row exists');
+  assert.equal(typeof goalRow.imageId, 'string');
+  assert.equal(goalRow.imageWidth, 1280);
+  assert.equal(goalRow.imageHeight, 720);
+  assert.doesNotMatch(JSON.stringify(goalRow), /base64,|"data"/, 'no bytes in user_goal row');
+  assert.ok(await client.getScreenshot(goalRow.imageId), 'opening screenshot is stored and retrievable');
+
+  const firstUser = messagesOf(requests[0]).find((m) => m.role === 'user');
+  const firstUserText = Array.isArray(firstUser.content)
+    ? firstUser.content.filter((b: any) => b.type === 'text').map((b: any) => b.text).join('\n')
+    : String(firstUser.content);
+  assert.match(firstUserText, /Opening screenshot of the current screen is attached/);
+});

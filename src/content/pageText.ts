@@ -27,6 +27,8 @@ export function finishPageText(text: string, cap = PAGE_TEXT_CAP): string {
 export const PAGE_TEXT_EMPTY_MARKER = '[no readable text on this page]';
 export const PAGE_TEXT_MIN_CHARS = 10;
 export const CONTENT_SELECTORS = ['main', '[role="main"]', 'article', '#readme', '.markdown-body'];
+const PORTAL_SELECTORS = '[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open], [role="alert"], [role="status"]';
+const PORTAL_TEXT_CAP = 1500;
 const WINDOW_ABOVE = 200;
 const WINDOW_BELOW = 1500;
 const WINDOW_MAX_DEPTH = 12;
@@ -119,6 +121,96 @@ export function visibleText(el: Element): string {
   return normalizePageText(raw);
 }
 
+function isDescendantOf(node: Element, ancestor: Element): boolean {
+  if (typeof ancestor.contains === 'function') return ancestor.contains(node);
+  let cur: Node | null = node;
+  for (let depth = 0; cur && depth < 128; depth++) {
+    if (cur === ancestor) return true;
+    cur = cur.parentElement ?? cur.parentNode;
+  }
+  return false;
+}
+
+function isTarkOverlay(el: Element): boolean {
+  const id = el.id || '';
+  if (id.startsWith('tark-')) return true;
+  if (typeof el.getAttribute === 'function') {
+    if (el.getAttribute('data-tark-ui') === '1') return true;
+    const cls = el.getAttribute('class') || '';
+    if (/(?:^|\s)tark-/.test(cls)) return true;
+  }
+  return false;
+}
+
+function isVisibleOverlay(el: Element, win: Window | null | undefined, doc: Document): boolean {
+  let cur: Element | null = el;
+  for (let depth = 0; cur && depth < 64; depth++) {
+    if (typeof cur.getAttribute === 'function') {
+      if (cur.getAttribute('hidden') !== null) return false;
+      if (cur.getAttribute('aria-hidden') === 'true') return false;
+      const inline = cur.getAttribute('style') || '';
+      if (/display\s*:\s*none|visibility\s*:\s*hidden/i.test(inline)) return false;
+    }
+    if (win && typeof win.getComputedStyle === 'function') {
+      try {
+        const st = win.getComputedStyle(cur);
+        if (st && (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) === 0)) return false;
+      } catch {
+        void 0;
+      }
+    }
+    if (cur === doc.body || cur === doc.documentElement) break;
+    cur = cur.parentElement;
+  }
+  if (typeof el.getBoundingClientRect === 'function') {
+    try {
+      const rect = el.getBoundingClientRect();
+      if (!rect || rect.width <= 2 || rect.height <= 2) return false;
+    } catch {
+      void 0;
+    }
+  }
+  const role = typeof el.getAttribute === 'function' ? (el.getAttribute('role') || '').toLowerCase() : '';
+  const isDialogOrAlert = role === 'dialog'
+    || role === 'alertdialog'
+    || role === 'alert'
+    || el.getAttribute?.('aria-modal') === 'true'
+    || (el.tagName || '').toUpperCase() === 'DIALOG';
+  if (role === 'status' && !isDialogOrAlert) {
+    if (!win || typeof win.getComputedStyle !== 'function') return false;
+    try {
+      const st = win.getComputedStyle(el);
+      if (!st || (st.position !== 'fixed' && st.position !== 'absolute')) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+function portalOverlayText(doc: Document, win: Window | null | undefined, container: Element): string {
+  if (!doc.body || container === doc.body || typeof doc.querySelectorAll !== 'function') return '';
+  let matches: Element[] = [];
+  try {
+    matches = Array.from(doc.querySelectorAll(PORTAL_SELECTORS));
+  } catch {
+    return '';
+  }
+  const candidates = matches.filter((el) => !isDescendantOf(el, container) && !isTarkOverlay(el) && isVisibleOverlay(el, win, doc));
+  const kept = candidates.filter((el) => !candidates.some((other) => other !== el && isDescendantOf(el, other)));
+  if (kept.length === 0) return '';
+  const parts: string[] = [];
+  const seen = new Set<string>();
+  for (const el of kept) {
+    const text = visibleText(el);
+    if (!text || seen.has(text)) continue;
+    seen.add(text);
+    parts.push(text);
+  }
+  const joined = parts.join('\n');
+  return joined.length > PORTAL_TEXT_CAP ? joined.slice(0, PORTAL_TEXT_CAP) : joined;
+}
+
 function chooseContainer(doc: Document): { container: Element; text: string } | null {
   for (const selector of CONTENT_SELECTORS) {
     let best: { container: Element; text: string } | null = null;
@@ -209,7 +301,9 @@ function extractText(doc: Document, win: Window, full: boolean): string {
     const chosen = chooseContainer(doc);
     if (!chosen) return PAGE_TEXT_EMPTY_MARKER;
 
-    const whole = collapsePageText(chosen.text);
+    const overlay = portalOverlayText(doc, win, chosen.container);
+    const combined = overlay ? `${overlay}\n\n${chosen.text}` : chosen.text;
+    const whole = collapsePageText(combined);
     if (full) return markIfEmpty(whole.text);
     let finished = capPageText(whole.text, PAGE_TEXT_CAP, whole.total);
     const scrollY = win ? win.scrollY : 0;
@@ -217,7 +311,7 @@ function extractText(doc: Document, win: Window, full: boolean): string {
     if (scrollY > 200 && whole.text.length > PAGE_TEXT_CAP) {
       const near = windowedText(chosen.container, vHeight);
       if (near.length >= PAGE_TEXT_MIN_CHARS) {
-        const narrowed = collapsePageText(near);
+        const narrowed = collapsePageText(overlay ? `${overlay}\n\n${near}` : near);
         finished = capPageText(narrowed.text, PAGE_TEXT_CAP, Math.max(whole.total, narrowed.total), PAGE_TEXT_WINDOW_HINT);
       }
     }
