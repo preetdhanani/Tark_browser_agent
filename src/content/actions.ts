@@ -49,13 +49,16 @@ export function describeElement(el: Element | null): string {
   const kind = computeFieldKind(el, tag, tag === 'input' ? String((el as HTMLInputElement).type || '') : '');
   const masked = !!kind && MASKED_FIELD_KINDS.has(kind);
   const rawValue = typeof anyEl.value === 'string' ? anyEl.value : '';
-  const valueSlot = masked ? (rawValue ? REDACTED_MARKER : '') : pick(rawValue);
+  const nonEmptyHolder = masked && tag !== 'input' && tag !== 'textarea'
+    ? pick(anyEl.innerText || anyEl.textContent).length > 0
+    : false;
+  const valueSlot = masked ? (rawValue || nonEmptyHolder ? REDACTED_MARKER : '') : pick(rawValue);
   const candidates = [
     pick(typeof el.getAttribute === 'function' ? el.getAttribute('aria-label') : null),
     pick(typeof el.getAttribute === 'function' ? el.getAttribute('alt') : null),
     pick(typeof el.getAttribute === 'function' ? el.getAttribute('title') : null),
     pick(typeof el.getAttribute === 'function' ? el.getAttribute('placeholder') : null),
-    pick(anyEl.innerText || anyEl.textContent),
+    masked ? '' : pick(anyEl.innerText || anyEl.textContent),
     pick(typeof el.getAttribute === 'function' ? el.getAttribute('name') : null),
     valueSlot
   ];
@@ -325,11 +328,12 @@ export function doType(
   }
 
   const typeLabel = context.describeElement(el);
+  const len = String(text).length;
   return {
     success: true,
     label: typeLabel,
     submitted: !!submit,
-    message: `Typed "${text}" into element [${elementId}]${typeLabel ? ` ("${typeLabel}")` : ''}`
+    message: `Typed ${len} ${len === 1 ? 'character' : 'characters'} into element [${elementId}]${typeLabel ? ` ("${typeLabel}")` : ''}`
   };
 }
 
@@ -410,7 +414,9 @@ export async function execute(
         what = 'Page text';
         links = [...collectLinks(readRootOf(doc), base), ...frameLinks(actionPayload.frames)];
       }
-      const part = pageTextPart(source.text, partNumber);
+      const rawMax = Number(actionPayload.max_chars);
+      const maxChars = Number.isFinite(rawMax) && rawMax > 0 ? Math.min(24000, Math.max(500, Math.floor(rawMax))) : undefined;
+      const part = pageTextPart(source.text, partNumber, 'read_page', maxChars);
       if (partNumber > part.count) {
         return { success: false, error: `${what} has only ${part.count} part${part.count === 1 ? '' : 's'}, so there is no part ${partNumber}. Read part 1 to ${part.count}.` };
       }
@@ -436,7 +442,7 @@ export async function execute(
       return { success: true, message: formatFindMessage(found), result };
     }
     case 'wait': {
-      const waitSec = Math.min(5, Math.max(1, amount ?? seconds ?? 1));
+      const waitSec = Math.min(30, Math.max(1, amount ?? seconds ?? 1));
       await new Promise((r) => setTimeout(r, waitSec * 1000));
       return { success: true, message: `Waited ${waitSec}s` };
     }

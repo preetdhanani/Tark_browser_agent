@@ -377,7 +377,12 @@ export function contextWindowKey(provider: string, model: string): string {
 }
 
 const KNOWN_MODEL_WINDOWS: Array<[RegExp, number]> = [
-  [/nemotron[-_.]?3\.5/i, 1_000_000]
+  [/nemotron[-_.]?3\.5/i, 1_000_000],
+  [/^claude-(?:3(?:\.5|\.7)|sonnet-4|opus-4|haiku-4|4)/i, 200_000],
+  [/^gemini-(?:2\.0|2\.5|1\.5)/i, 1_048_576],
+  [/^gpt-4\.1/i, 1_047_576],
+  [/^(?:gpt-4o|o1|o3|o4)/i, 128_000],
+  [/deepseek-(?:r1|v3|chat|reasoner)/i, 128_000]
 ];
 
 function knownModelWindow(model: string): number | null {
@@ -422,4 +427,4 @@ export async function getEffectiveContextWindow(settings: LlmSettings): Promise<
   return { tokens: DEFAULT_CONTEXT_WINDOW, source: 'default' };
 }
 
-export const DEFAULT_CONTEXT_WINDOW = 262144;
+export const DEFAULT_CONTEXT_WINDOW = 128000;

@@ -6,6 +6,7 @@ import { partialResultEntry } from './mcp/historyEntries.ts';
 import { callProvider, fetchAvailableModels, getFallbackModels } from './llm/index.ts';
 import { resolveEffortSupport } from './llm/effort.ts';
 import { getEffectiveContextWindow, DEFAULT_CONTEXT_WINDOW } from './llm/models.ts';
+import { timeoutMsOf } from './llm/settings.ts';
 import { BUILTIN_PROVIDER_IDS } from '../shared/storage.ts';
 import { Logger } from '../shared/logger.ts';
 import { BUILD_STAMP } from '../shared/build.ts';
@@ -161,6 +162,7 @@ function endSessionForClosedTab(tabId: number): void {
   }
 
   const ended = session.engine.endRun('stopped', partialResultEntry(TAB_CLOSED_TEXT, 'stopped'));
+  session.engine.dispose();
   if (!ended) void session.engine.detachAllTabs();
   AgentRunner.forgetSession(session.engine.sessionId);
   Logger.debug('Background', `[SESSION_CLOSED] Tab [${tabId}] closed. Its session and persisted state are gone.`);
@@ -604,7 +606,8 @@ function routeMessage(
   }
 
   if (action === 'TEST_PROVIDER') {
-    const probeSignal = typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(20000) : undefined;
+    const probeTimeoutMs = timeoutMsOf(payload || {});
+    const probeSignal = typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(probeTimeoutMs) : undefined;
     const startedAt = Date.now();
     callProvider(
       payload?.provider,
@@ -687,6 +690,11 @@ function routeMessage(
 
       getActiveTab(session, targetTabId)
         .then((tab) => {
+          if (sessions.get(targetTabId) !== session || runner.isDisposed()) {
+            runner.releaseTaskClaim();
+            sendResponse({ success: false, error: 'Session closed before task could start.' });
+            return;
+          }
           if (!tab || typeof tab.id !== 'number') {
             runner.releaseTaskClaim();
             throw new Error('No automatable tab found. Tark cannot script Chrome\'s internal pages (chrome://…) - open a normal website such as https://google.com and try again.');

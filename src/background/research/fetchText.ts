@@ -11,6 +11,8 @@ export interface FetchDeps {
   timeoutMs?: number;
   maxBytes?: number;
   redirects?: 'refuse' | 'follow';
+  sameOriginRedirects?: boolean;
+  toolName?: string;
   signal?: AbortSignal;
 }
 
@@ -100,9 +102,28 @@ export async function fetchCapped(url: string, deps: FetchDeps = {}, accept = '*
     });
     if (!followRedirects && response.type === 'opaqueredirect') {
       await response.body?.cancel().catch(() => {});
+      if (deps.toolName === 'web_search') {
+        throw new FetchFailure(`${url} answered a redirect, and web_search does not follow redirects. Set the final direct URL in Settings > Research, or try again.`);
+      }
       throw new FetchFailure(`${url} answered a redirect, and fetch_url does not follow redirects: the worker only calls addresses it has checked. Open the address in the tab with navigate, or find the direct address of the document and fetch that.`);
     }
     const finalUrl = response.url || url;
+    if (followRedirects && finalUrl !== url) {
+      if (deps.sameOriginRedirects) {
+        let same = false;
+        try { same = new URL(finalUrl).origin === new URL(url).origin; } catch { same = false; }
+        if (!same) {
+          await response.body?.cancel().catch(() => {});
+          throw new FetchFailure(`${url} redirected to a different origin (${finalUrl}), which is refused.`);
+        }
+      } else {
+        const checkedFinal = checkWorkerFetchUrl(finalUrl);
+        if (!checkedFinal.ok) {
+          await response.body?.cancel().catch(() => {});
+          throw new FetchFailure(`${url} redirected to an address that is refused: ${checkedFinal.error}`);
+        }
+      }
+    }
     const contentType = response.headers.get('content-type') || '';
     const { bytes, truncated } = await readCapped(response, maxBytes);
     const sniff = bytes.subarray(0, Math.min(bytes.length, 4096));
@@ -243,6 +264,7 @@ export async function fetchUrl(args: { url?: unknown; part?: unknown; query?: un
     return { text: `Error: this text has only ${paged.count} part${paged.count === 1 ? '' : 's'}, so there is no part ${part}. Read part 1 to ${paged.count}.`, isError: true, label };
   }
   const cut = fetched.truncated ? ` The document is longer than ${sizeText(fetched.bytes)}; only that much was read.` : '';
-  const head = `Fetched ${finalUrl} (HTTP ${fetched.status}, ${type}, ${sizeText(fetched.bytes)}).${cut}${title ? `\nTitle: ${title}` : ''}${matchNote}\nText (${paged.note}):`;
+  const safeTitle = title ? wrapUntrusted(sourceOf(finalUrl), title.replace(/\s+/g, ' ').trim()) : '';
+  const head = `Fetched ${finalUrl} (HTTP ${fetched.status}, ${type}, ${sizeText(fetched.bytes)}).${cut}${safeTitle ? `\nTitle:\n${safeTitle}` : ''}${matchNote}\nText (${paged.note}):`;
   return { text: `${head}\n${wrapUntrusted(sourceOf(finalUrl), paged.text || '(no text)')}`, label };
 }

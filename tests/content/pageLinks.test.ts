@@ -44,7 +44,7 @@ test('the block lists the links of the part, with label, context and address', (
 });
 
 test('a link is listed only in the part whose text holds it', () => {
-  const filler = Array.from({ length: 40 }, (_, i) => el('p', {}, `${'x'.repeat(90)} ${i}`));
+  const filler = Array.from({ length: 110 }, (_, i) => el('p', {}, `${'x'.repeat(90)} ${i}`));
   const body = el('body', {},
     el('p', {}, el('a', { attrs: { href: '/first' } }, 'First link')),
     ...filler,
@@ -117,7 +117,7 @@ test('a user name, a password and the value of a secret parameter never leave th
 });
 
 test('the k-th link with the same words is placed where those words appear the k-th time', () => {
-  const filler = Array.from({ length: 40 }, (_, i) => el('p', {}, `${'y'.repeat(90)} ${i}`));
+  const filler = Array.from({ length: 110 }, (_, i) => el('p', {}, `${'y'.repeat(90)} ${i}`));
   const body = el('body', {},
     el('p', {}, el('a', { attrs: { href: '/a' } }, 'Pricing')),
     ...filler,

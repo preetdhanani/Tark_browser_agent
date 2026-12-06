@@ -1,5 +1,6 @@
 import { takeSnapshot } from '../browser/snapshot.ts';
-import { TOP_FRAME, readFrameTexts } from '../browser/frames.ts';
+import { TOP_FRAME, FRAME_ANSWER_MS, chromeFramePort, frameIdAtPath, readFrameTextsDetailed, type FramePort } from '../browser/frames.ts';
+import { raceTimeout } from '../timing.ts';
 import { executeAction, LOAD_COMPLETE_MAX_MS, SETTLE_QUIET_MAX_MS, tabGoneText } from '../browser/execute.ts';
 import { describeRestrictedUrl } from '../browser/tabs.ts';
 import { MAX_GROUP_TABS } from '../browser/tabSession.ts';
@@ -8,11 +9,11 @@ import { captureScreenshot, ScreenshotError, chromePagePort, type ScreenshotDeps
 import { checkFrame, imageToViewport, isInsideFrame, makeFrame, outOfFrameMessage, type CoordinateFrame } from '../browser/screenshotFrame.ts';
 import { Logger } from '../../shared/logger.ts';
 import { toPicturePixels, type CoordinateSpace } from '../llm/coordinates.ts';
-import { resolveKey } from '../browser/input.ts';
+import { frameSubmitRefusal, isSpaceActivationControl, resolveKey } from '../browser/input.ts';
 import type { ExecResult, RunRuntime } from '../runner/runtimeRegistry.ts';
 import type { EffectDetail } from '../types.ts';
 import { RESEARCH_TOOL_NAMES, TOOL_MAP, TOOL_NAMES } from './tools.ts';
-import { sourceOf, wrapUntrusted } from './untrusted.ts';
+import { sourceOf, untrustedTitle, wrapUntrusted } from './untrusted.ts';
 import { finishOutcomeOf, type FinishOutcome } from './historyEntries.ts';
 import { webSearch } from '../research/search.ts';
 import { fetchUrl } from '../research/fetchText.ts';
@@ -92,6 +93,7 @@ export function finishTableOf(table: unknown): { columns: string[]; rows: string
 export interface ElementSecurity {
   tag?: string;
   type?: string;
+  role?: string;
   fieldKind?: string;
   isSubmitControl?: boolean;
   formTarget?: { formActionHost?: string; formMethod?: 'get' };
@@ -99,6 +101,31 @@ export interface ElementSecurity {
   formSubmitLabel?: string;
   label?: string;
   text?: string;
+}
+
+interface FocusSecurityResponse extends ElementSecurity {
+  success?: boolean;
+  hasFocus?: boolean;
+}
+
+interface PointFrameRouteResponse {
+  path?: string;
+  offset?: { left?: number; top?: number };
+  point?: { x: number; y: number };
+}
+
+interface PointMessageResponse {
+  success?: boolean;
+  error?: string;
+  what?: string;
+  interactive?: boolean;
+  fieldKind?: string;
+  isSubmitControl?: boolean;
+  formTarget?: { formActionHost?: string; formMethod?: 'get' };
+  formHasMaskedField?: boolean;
+  frame?: PointFrameRouteResponse;
+  frameUnresolvable?: boolean;
+  snapped?: { x?: number; y?: number; distance?: number; what?: string };
 }
 
 export interface SensitiveActionDecision {
@@ -109,7 +136,7 @@ export interface SensitiveActionDecision {
 const GATE_REASON = 'This action can submit a form, start a payment or change account data. Tark asks you before it acts.';
 
 export function sensitiveActionDecision(input: {
-  tool: 'click' | 'type';
+  tool: 'click' | 'type' | 'press_key';
   sec: ElementSecurity | null | undefined;
   label?: string;
   submitting?: boolean;
@@ -121,23 +148,24 @@ export function sensitiveActionDecision(input: {
   }
   const name = `${input.label || ''} ${sec?.label || ''} ${sec?.text || ''}`.trim();
   const summaryTarget = sec?.label || sec?.text || input.label || 'the element';
+  const verb = input.tool === 'type' ? 'Type into' : input.tool === 'press_key' ? 'Press key on' : 'Click';
   const confirm = (variant: 'purchase' | 'submit', actionSummary: string): SensitiveActionDecision =>
     ({ confirm: { variant, actionSummary, reason: GATE_REASON } });
   if (input.requiresApproval) {
-    return confirm('submit', `${input.tool === 'type' ? 'Type into' : 'Click'} ${summaryTarget}`);
+    return confirm('submit', `${verb} ${summaryTarget}`);
   }
   if (HIGH_RISK_ACTION_PATTERN.test(name)) {
     const money = /\b(pay|purchase|buy now|checkout|place order|submit order|transfer)\b/i.test(name);
-    return confirm(money ? 'purchase' : 'submit', `${input.tool === 'type' ? 'Type into' : 'Click'} ${summaryTarget}`);
+    return confirm(money ? 'purchase' : 'submit', `${verb} ${summaryTarget}`);
   }
-  const submitting = input.tool === 'type' && input.submitting === true;
+  const submitting = (input.tool === 'type' || input.tool === 'press_key') && input.submitting === true;
   const submitLabel = String(sec?.formSubmitLabel || '');
   const implicitSubmitIsHighRisk = submitting && Boolean(submitLabel) && HIGH_RISK_ACTION_PATTERN.test(submitLabel);
   const riskyForm = Boolean(sec?.isSubmitControl || submitting)
     && Boolean(sec && (sec.formHasMaskedField || sec.formTarget?.formActionHost || implicitSubmitIsHighRisk));
   if (riskyForm) {
     const money = implicitSubmitIsHighRisk && /\b(pay|purchase|buy now|checkout|place order|submit order|transfer)\b/i.test(submitLabel);
-    return confirm(money ? 'purchase' : 'submit', `${submitting ? 'Type into' : 'Click'} ${summaryTarget}${submitting ? ' and submit the form' : ''}`);
+    return confirm(money ? 'purchase' : 'submit', `${verb} ${summaryTarget}${submitting ? ' and submit the form' : ''}`);
   }
   return {};
 }
@@ -337,12 +365,17 @@ export class TarkMCPServer {
   private frames = new Map<number, CoordinateFrame>();
   private visionUnavailable = false;
   private screenshotDeps: ((tabId: number) => ScreenshotDeps) | null = null;
+  private framePort: FramePort = chromeFramePort();
   private mintedImages = 0;
   private images = new Map<string, { data: string; mediaType: string; tabId: number }>();
   private pinnedImageId: string | null = null;
 
   setRuntime(runtime: RunRuntime) {
     this.runtime = runtime;
+  }
+
+  setFramePort(port: FramePort | null) {
+    this.framePort = port ?? chromeFramePort();
   }
 
   setScreenshotDeps(factory: ((tabId: number) => ScreenshotDeps) | null) {
@@ -450,6 +483,26 @@ export class TarkMCPServer {
       return this.runtime?.isOriginApproved?.(origin) === true;
     } catch (_) {
       return false;
+    }
+  }
+
+  async focusSecurity(tabId: number): Promise<ElementSecurity | null> {
+    if (typeof chrome === 'undefined' || !chrome.tabs?.sendMessage) return null;
+    try {
+      const response = await raceTimeout<FocusSecurityResponse | null>(
+        3000,
+        undefined,
+        (finish) => {
+          chrome.tabs.sendMessage(tabId, { action: 'FOCUS_SECURITY' }, TOP_FRAME, (resp: FocusSecurityResponse | undefined) => {
+            finish(chrome.runtime?.lastError ? null : resp ?? null);
+          });
+        },
+        () => new Error('timeout')
+      );
+      if (!response || response.success !== true || response.hasFocus === false) return null;
+      return response;
+    } catch (_) {
+      return null;
     }
   }
 
@@ -576,21 +629,21 @@ export class TarkMCPServer {
       rt.clock.sleep(1500).then(() => null)
     ]);
     if (!childTabId || childTabId === tabId) return null;
-    await rt.browser.waitForTabComplete(childTabId, LOAD_COMPLETE_MAX_MS, { requireNonBlankUrl: true }).catch(() => undefined);
+    await rt.browser.waitForTabComplete(childTabId, LOAD_COMPLETE_MAX_MS, { requireNonBlankUrl: true, signal: rt.control.stepSignal?.() }).catch(() => undefined);
     await rt.browser.waitDomQuiet(childTabId, 300, SETTLE_QUIET_MAX_MS).catch(() => undefined);
     const childInfo = await rt.browser.tabInfo(childTabId).catch(() => null);
     if (!childInfo || !(await this.tabInScope(childTabId, rt))) return null;
     rt.tabs.activeTabId = childTabId;
     const arrived = await this.arrivedPageText(childTabId, rt);
-    const title = cleanTabText(childInfo.title) || 'Untitled';
     const url = cleanTabText(childInfo.url || '');
+    const title = untrustedTitle(url, cleanTabText(childInfo.title) || 'Untitled');
     const dialogs = this.dialogNote(tabId);
     const openCount = rt.tabs.sessionTabs?.size ?? 0;
     const sprawlNote = openCount >= 3
       ? `\nNote: ${openCount} tabs are now open in this Tark group. Close finished temporary tabs with close_tab, or reuse one temporary tab with navigate.`
       : '';
     const out: ToolOutcome = {
-      text: `${message}\nOpened new tab [${childTabId}] (${title}, ${url}) and switched active tab to [${childTabId}] (previous tab [${tabId}] is still open).${arrived}${dialogs}${sprawlNote}\n${OBSERVATION_PREFIX} switched to new tab [${childTabId}] (${url})`
+      text: `${message}\nOpened new tab [${childTabId}] (${url}) and switched active tab to [${childTabId}] (previous tab [${tabId}] is still open).\nTitle:\n${title}${arrived}${dialogs}${sprawlNote}\n${OBSERVATION_PREFIX} switched to new tab [${childTabId}] (${url})`
     };
     return await this.attachFreshScreenshot(childTabId, out, '\nA fresh screenshot of this tab is attached.', this.backgroundTabNote(childTabId));
   }
@@ -624,14 +677,20 @@ export class TarkMCPServer {
         const part = readPagePart(args?.part);
         if (part === null) return { text: `Error: part must be a whole number from 1 up, got ${JSON.stringify(args?.part)}.`, isError: true };
         const hasId = args?.element_id !== undefined && args?.element_id !== null;
-        const frames = hasId ? [] : await readFrameTexts(tabId).catch(() => []);
-        const outcome = await this.run(tabId, { action: 'read_page', part, ...(hasId ? { element_id: args.element_id } : {}), ...(frames.length ? { frames } : {}) }, rt);
+        const frameRead = hasId ? { texts: [], timedOutCount: 0 } : await readFrameTextsDetailed(tabId).catch(() => ({ texts: [], timedOutCount: 0 }));
+        const frames = frameRead.texts;
+        const rawMaxChars = Number(args?.max_chars);
+        const maxChars = Number.isFinite(rawMaxChars) && rawMaxChars > 0 ? Math.min(24000, Math.max(500, Math.floor(rawMaxChars))) : undefined;
+        const outcome = await this.run(tabId, { action: 'read_page', part, ...(maxChars !== undefined ? { max_chars: maxChars } : {}), ...(hasId ? { element_id: args.element_id } : {}), ...(frames.length ? { frames } : {}) }, rt);
         if (!outcome.ok) return outcome.result;
         const read: any = outcome.exec?.result || {};
         const text = typeof read.pageText === 'string' && read.pageText ? read.pageText : '(no text)';
         const body = typeof read.links === 'string' && read.links ? `${text}\n\n${read.links}` : text;
         const editorNote = read.hidesLines ? `\n${EDITOR_LINES_NOTE}` : '';
-        const head = `${hasId ? `Text of element [${args.element_id}]` : 'Page text'} (${read.note || `part ${part}`}):${editorNote}`;
+        const frameTimeoutNote = frameRead.timedOutCount > 0
+          ? `\nNote: ${frameRead.timedOutCount} embedded frame${frameRead.timedOutCount === 1 ? '' : 's'} timed out while reading text.`
+          : '';
+        const head = `${hasId ? `Text of element [${args.element_id}]` : 'Page text'} (${read.note || `part ${part}`}):${editorNote}${frameTimeoutNote}`;
         const url = (await rt.browser.tabInfo(tabId).catch(() => null))?.url || '';
         const hash = textHash(`${url}\n${hasId ? args.element_id : ''}\n${part}\n${body}`);
         const same = this.lastTextHash.get(tabId) === hash;
@@ -646,7 +705,8 @@ export class TarkMCPServer {
         const prevLines = this.elementLines.get(tabId);
         const snapshot = await takeSnapshot(tabId, { showBadges: false, maxElements: 100 }, {
           isTabInScope: (id) => this.tabInScope(id, rt),
-          sleep: (ms) => rt.clock.sleep(ms)
+          sleep: (ms) => rt.clock.sleep(ms),
+          signal: rt.control.stepSignal?.()
         });
         const nextLines = elementLinesById(snapshot.elementsText || '');
         if (prevLines && prevDocId && snapshot.docId && prevDocId === snapshot.docId && Array.isArray(snapshot.refs)) {
@@ -771,7 +831,64 @@ export class TarkMCPServer {
         if (blocked) return blocked;
         const resolved = resolveKey(args?.key, args?.modifiers);
         if ('error' in resolved) return { text: resolved.error, isError: true };
-        const outcome = await this.run(tabId, { action: 'press_key', key: args.key, modifiers: Array.isArray(args.modifiers) ? args.modifiers : [] }, rt);
+        const shortcut = Array.isArray(args?.modifiers) && args.modifiers.some((m: string) => m === 'ctrl' || m === 'meta' || m === 'alt');
+        const isEnter = !shortcut && resolved.key === 'Enter';
+        const isSpace = !shortcut && (resolved.code === 'Space' || resolved.key === ' ');
+        let confirmedByUser = false;
+        if (isEnter || isSpace) {
+          const focus = await this.focusSecurity(tabId);
+          if (focus) {
+            const focusTag = String(focus.tag || '').toLowerCase();
+            if (focusTag === 'iframe' || focusTag === 'frame') {
+              return { text: `Error: ${frameSubmitRefusal()}`, isError: true };
+            }
+            const nonSubmittingInput = new Set(['checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'image', 'range', 'color', 'hidden']);
+            const enterImplicit = focus.isSubmitControl === true || (focusTag === 'input' && !nonSubmittingInput.has(String(focus.type || 'text').toLowerCase()));
+            const enterRiskyText = HIGH_RISK_ACTION_PATTERN.test(`${focus.label || ''} ${focus.text || ''}`);
+            const spaceActivates = isSpace && isSpaceActivationControl(focus);
+            const enterActivates = isEnter && (enterImplicit || enterRiskyText);
+            if (spaceActivates || enterActivates) {
+              const decision = sensitiveActionDecision({
+                tool: 'press_key',
+                sec: focus,
+                label: focus.label || focus.text || resolved.label,
+                submitting: isEnter && enterImplicit,
+                requiresApproval: TOOL_MAP.get('press_key')?.requires_approval === true,
+              });
+              if (decision.refuse) return { text: `Error: ${decision.refuse}`, isError: true };
+              if (decision.confirm) {
+                const info = await (rt.browser.tabInfo(tabId).catch(() => null));
+                const pageUrl = info?.url || '';
+                let targetOrigin = '';
+                try { targetOrigin = pageUrl ? new URL(pageUrl).origin : ''; } catch (_) { targetOrigin = ''; }
+                if (!this.originApproved(targetOrigin)) {
+                  const approved = await this.requestConfirmation({
+                    id: '',
+                    toolName: 'press_key',
+                    serializedArgs: JSON.stringify(args),
+                    tabId,
+                    frameUrl: pageUrl,
+                    targetOrigin,
+                    elementLabel: focus.label || focus.text || undefined,
+                    variant: decision.confirm.variant,
+                    actionSummary: decision.confirm.actionSummary,
+                    reason: decision.confirm.reason,
+                    pageUrl,
+                    detail: focus.formTarget?.formActionHost ? { formActionHost: focus.formTarget.formActionHost } : undefined,
+                  });
+                  if (!approved) return { text: `Error: ${CONFIRM_DECLINED_TEXT}`, isError: true };
+                }
+                confirmedByUser = true;
+              }
+            }
+          }
+        }
+        const outcome = await this.run(tabId, {
+          action: 'press_key',
+          key: args.key,
+          modifiers: Array.isArray(args.modifiers) ? args.modifiers : [],
+          ...(confirmedByUser ? { confirmedByUser: true } : {})
+        }, rt);
         if (!outcome.ok) return outcome.result;
         const label = outcome.exec?.label || resolved.label;
         return await this.afterInteractiveAction(
@@ -844,7 +961,7 @@ export class TarkMCPServer {
           return await this.attachFreshScreenshot(opened.tab.id, out, '\nA fresh screenshot of this tab is attached.', this.backgroundTabNote(opened.tab.id));
         }
         const newTabId = opened.tab.id;
-        await rt.browser.waitForTabComplete(newTabId, LOAD_COMPLETE_MAX_MS, { requireNonBlankUrl: true }).catch(() => undefined);
+        await rt.browser.waitForTabComplete(newTabId, LOAD_COMPLETE_MAX_MS, { requireNonBlankUrl: true, signal: rt.control.stepSignal?.() }).catch(() => undefined);
         await rt.browser.waitDomQuiet(newTabId, 300, SETTLE_QUIET_MAX_MS).catch(() => undefined);
         const liveInfo = await rt.browser.tabInfo(newTabId).catch(() => null);
         const liveUrl = liveInfo?.url || opened.tab.url;
@@ -894,8 +1011,10 @@ export class TarkMCPServer {
         if (!switched.ok) return { text: `Error: ${switched.error}`, isError: true };
         this.lastShotKey.delete(targetId);
         const preview = await this.arrivedPageText(targetId, rt);
+        const switchedUrl = cleanTabText(switched.tab.url);
+        const switchedTitle = untrustedTitle(switchedUrl, cleanTabText(switched.tab.title) || 'Untitled');
         const out: ToolOutcome = {
-          text: `Switched active tab to [${targetId}] (${cleanTabText(switched.tab.title) || 'Untitled'}, ${cleanTabText(switched.tab.url)}). The tab was not reloaded.${args?.reason ? ` Reason: ${args.reason}` : ''}${preview}`
+          text: `Switched active tab to [${targetId}] (${switchedUrl}). The tab was not reloaded.${args?.reason ? ` Reason: ${args.reason}` : ''}\nTitle:\n${switchedTitle}${preview}`
         };
         return await this.attachFreshScreenshot(targetId, out, '\nA fresh screenshot of this tab is attached.', this.backgroundTabNote(targetId));
       }
@@ -912,8 +1031,10 @@ export class TarkMCPServer {
         const closed = await rt.browser.closeTab(targetId);
         if (!closed.ok) return { text: `Error: ${closed.error}`, isError: true };
         this.dropTabState(targetId);
+        const nextUrl = closed.nextTab ? cleanTabText(closed.nextTab.url) : '';
+        const nextTitle = closed.nextTab ? untrustedTitle(nextUrl, cleanTabText(closed.nextTab.title) || 'Untitled') : '';
         const nextLine = closed.nextTab
-          ? ` Active tab is now [${closed.nextTab.id}] (${cleanTabText(closed.nextTab.title) || 'Untitled'}, ${cleanTabText(closed.nextTab.url)}).`
+          ? ` Active tab is now [${closed.nextTab.id}] (${nextUrl}).\nTitle:\n${nextTitle}`
           : '';
         if (closed.nextTab && (targetId === tabId || closed.nextTab.id !== tabId)) {
           this.lastShotKey.delete(closed.nextTab.id);
@@ -980,7 +1101,11 @@ export class TarkMCPServer {
         if (!out.image && !urlChanged && ((this.visionUnavailable && textChangedBeforeWait) || (skippedForBackground && shouldUpdate))) {
           const preview = await this.pagePreview(tabId).catch(() => '');
           if (preview && !preview.startsWith('Error:')) {
-            out.text += `\nThe page updated since your last view:\n${preview.slice(0, 1500)}`;
+            const info = await rt.browser.tabInfo(tabId).catch(() => null);
+            const clipped = preview.length > 1500
+              ? `${preview.slice(0, 1500)}\n[preview truncated at 1500 of ${preview.length} chars - call read_page for the full text]`
+              : preview;
+            out.text += `\nThe page updated since your last view:\n${wrapUntrusted(sourceOf(info?.url || ''), clipped)}`;
           }
         }
         return out;
@@ -1340,9 +1465,9 @@ export class TarkMCPServer {
   }> {
     if (typeof chrome === 'undefined' || !chrome.tabs?.sendMessage) return { what: '', interactive: false };
     try {
-      const response: any = await new Promise((resolve) => {
+      const response = await new Promise<PointMessageResponse | null>((resolve) => {
         try {
-          chrome.tabs.sendMessage(tabId, { action: 'DESCRIBE_POINT', payload: { ...point, snap: true } }, TOP_FRAME, (resp) => {
+          chrome.tabs.sendMessage(tabId, { action: 'DESCRIBE_POINT', payload: { ...point, snap: true } }, TOP_FRAME, (resp: PointMessageResponse | undefined) => {
             resolve(chrome.runtime?.lastError ? null : resp ?? null);
           });
         } catch (_) {
@@ -1353,17 +1478,57 @@ export class TarkMCPServer {
       if (response.success === false) {
         return { what: String(response.what || ''), interactive: false, refused: String(response.error || 'Error: that point was refused.') };
       }
-      const snap = response.snapped;
+      const frameFailure = 'Refused by security policy: the target point sits inside an embedded frame that could not be inspected, so the action was not sent.';
+      if (response.frameUnresolvable) {
+        return { what: String(response.what || ''), interactive: false, refused: frameFailure };
+      }
+      let current: PointMessageResponse = response;
+      let offsetX = 0;
+      let offsetY = 0;
+      for (let hops = 0; current.frame && hops < 8; hops++) {
+        const route = current.frame;
+        offsetX += Number(route.offset?.left) || 0;
+        offsetY += Number(route.offset?.top) || 0;
+        const frameId = await frameIdAtPath(tabId, String(route.path || ''), this.framePort).catch(() => null);
+        if (!frameId || !route.point) {
+          return { what: String(current.what || ''), interactive: false, refused: frameFailure };
+        }
+        const inner = (await this.framePort.send(
+          tabId,
+          { frameId },
+          { action: 'FRAME_DESCRIBE_POINT', payload: { x: route.point.x, y: route.point.y, snap: true } },
+          FRAME_ANSWER_MS
+        ).catch(() => null)) as PointMessageResponse | null;
+        if (!inner) {
+          return { what: String(current.what || ''), interactive: false, refused: frameFailure };
+        }
+        if (inner.success === false) {
+          return { what: String(inner.what || ''), interactive: false, refused: String(inner.error || 'Error: that point was refused.') };
+        }
+        if (inner.frameUnresolvable) {
+          return { what: String(inner.what || ''), interactive: false, refused: frameFailure };
+        }
+        current = inner;
+        if (hops === 7 && current.frame) {
+          return { what: String(current.what || ''), interactive: false, refused: frameFailure };
+        }
+      }
+      const snap = current.snapped;
       const snapped = snap && Number.isFinite(Number(snap.x)) && Number.isFinite(Number(snap.y))
-        ? { x: Number(snap.x), y: Number(snap.y), distance: Number(snap.distance) || 0 }
+        ? {
+            x: Number(snap.x) + offsetX,
+            y: Number(snap.y) + offsetY,
+            distance: Number(snap.distance) || 0,
+            ...(snap.what ? { what: String(snap.what) } : {})
+          }
         : undefined;
       return {
-        what: String(response.what || ''),
-        interactive: response.interactive === true,
-        ...(response.fieldKind ? { fieldKind: String(response.fieldKind) } : {}),
-        ...(response.isSubmitControl !== undefined ? { isSubmitControl: response.isSubmitControl === true } : {}),
-        ...(response.formTarget && typeof response.formTarget === 'object' ? { formTarget: response.formTarget } : {}),
-        ...(response.formHasMaskedField !== undefined ? { formHasMaskedField: response.formHasMaskedField === true } : {}),
+        what: String(current.what || ''),
+        interactive: current.interactive === true,
+        ...(current.fieldKind ? { fieldKind: String(current.fieldKind) } : {}),
+        ...(current.isSubmitControl !== undefined ? { isSubmitControl: current.isSubmitControl === true } : {}),
+        ...(current.formTarget && typeof current.formTarget === 'object' ? { formTarget: current.formTarget } : {}),
+        ...(current.formHasMaskedField !== undefined ? { formHasMaskedField: current.formHasMaskedField === true } : {}),
         ...(snapped ? { snapped } : {}),
       };
     } catch (_) {
@@ -1385,7 +1550,8 @@ export class TarkMCPServer {
     try {
       const snapshot = await takeSnapshot(tabId, { showBadges: false, maxElements: 0 }, {
         isTabInScope: (id) => this.tabInScope(id, rt),
-        sleep: (ms) => rt.clock.sleep(ms)
+        sleep: (ms) => rt.clock.sleep(ms),
+        signal: rt.control.stepSignal?.()
       });
       return snapshot.pageText || '(page has no text)';
     } catch (err: any) {
@@ -1397,9 +1563,11 @@ export class TarkMCPServer {
     try {
       const snapshot = await takeSnapshot(tabId, { showBadges: false, maxElements: 0 }, {
         isTabInScope: (id) => this.tabInScope(id, rt),
-        sleep: (ms) => rt.clock.sleep(ms)
+        sleep: (ms) => rt.clock.sleep(ms),
+        signal: rt.control.stepSignal?.()
       });
-      const head = `\n\nNOW ON: ${snapshot.title || 'Untitled'} (${snapshot.url || ''})`;
+      const safeTitle = untrustedTitle(snapshot.url || '', snapshot.title || 'Untitled');
+      const head = `\n\nNOW ON: ${snapshot.url || ''}\nTitle:\n${safeTitle}`;
       return `${head}\nPAGE TEXT (no need to call read_page for the start of this page):\n${wrapUntrusted(sourceOf(snapshot.url || ''), snapshot.pageText || '(page has no text)')}`;
     } catch (_) {
       return '';
@@ -1417,7 +1585,8 @@ export class TarkMCPServer {
       runRuntime: rt,
       docId,
       signal: rt.control.stepSignal(),
-      actionDelayMs: Number(settings?.actionDelayMs) > 0 ? Number(settings?.actionDelayMs) : undefined
+      actionDelayMs: Number(settings?.actionDelayMs) > 0 ? Number(settings?.actionDelayMs) : undefined,
+      frames: this.framePort
     });
     if (outcome.success) return { ok: true, result: { text: '' }, exec: outcome };
     const why = outcome.error || outcome.message || 'the action did not go through';

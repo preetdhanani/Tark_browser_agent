@@ -8,6 +8,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { describeStep } from '../../src/shared/stepText.ts';
+import { loggableArguments } from '../../src/background/mcp/client.ts';
+import { Logger } from '../../src/shared/logger.ts';
 
 test('a click without coordinates renders the sentence without coordinates', () => {
   assert.equal(describeStep('click', {}), 'Clicking at a point on the screenshot');
@@ -28,4 +30,26 @@ test('a scroll names a point only when both coordinates are there', () => {
   assert.equal(describeStep('scroll', { direction: 'down' }), 'Scrolling down');
   assert.equal(describeStep('scroll', { direction: 'down', x: 10 }), 'Scrolling down', 'a lone x is no point');
   assert.match(describeStep('scroll', { direction: 'up', x: 10, y: 20 }), /^Scrolling up at \(10, 20\) on the screenshot$/);
+});
+
+test('type logs never include raw typed text in step sentences or loggableArguments', () => {
+  const secret = 'SuperSecretPassphrase99!';
+  const sentence = describeStep('type', { element_id: 2, text: secret, submit: true });
+  assert.equal(sentence.includes(secret), false);
+  assert.match(sentence, /24 characters/);
+  const loggedArgs = loggableArguments('type', { element_id: 2, text: secret, submit: true });
+  assert.equal(JSON.stringify(loggedArgs).includes(secret), false);
+  assert.equal(loggedArgs.textLength, secret.length);
+  Logger.setDeveloperMode(true);
+  try {
+    Logger.clearLogs();
+    Logger.event('tool', 'Agent', sentence, { tool: 'type', arguments: loggedArgs }, 'WARN');
+    const last = Logger.getLogsHistory().slice(-1)[0];
+    assert.ok(last);
+    assert.equal(last.message.includes(secret), false);
+    assert.equal(String(last.data || '').includes(secret), false);
+  } finally {
+    Logger.clearLogs();
+    Logger.setDeveloperMode(false);
+  }
 });

@@ -131,7 +131,7 @@ export async function webSearch(args: { query?: unknown; max_results?: unknown }
     const target = searxngSearchUrl(research.searxngUrl, query);
     if ('error' in target) return { text: `Error: ${target.error}`, isError: true, results: [] };
     try {
-      const res = await fetchCapped(target.url, { ...deps, redirects: 'follow' }, 'application/json');
+      const res = await fetchCapped(target.url, { ...deps, redirects: 'refuse', toolName: 'web_search' }, 'application/json');
       if (!res.ok) {
         const hint = res.status === 403 || res.status === 429 ? ' Many SearXNG servers refuse the JSON format or limit requests: check the server in Settings > Research.' : '';
         return { text: `Error: the SearXNG server answered HTTP ${res.status}, so there are no results.${hint}`, isError: true, results: [] };
@@ -146,7 +146,7 @@ export async function webSearch(args: { query?: unknown; max_results?: unknown }
 
   const url = `${DDG_HTML_ENDPOINT}?q=${encodeURIComponent(query)}`;
   try {
-    const res = await fetchCapped(url, { ...deps, redirects: 'follow' }, 'text/html');
+    const res = await fetchCapped(url, { ...deps, redirects: 'refuse', toolName: 'web_search' }, 'text/html');
     if (!res.ok) {
       return { text: `Error: DuckDuckGo answered HTTP ${res.status} instead of results (it often does this to automated searches), so there are no results. ${SET_SEARXNG}`, isError: true, results: [] };
     }

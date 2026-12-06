@@ -2,6 +2,7 @@
 import { describeRestrictedUrl } from './tabs.ts';
 import { checkWebUrl } from '../research/urlPolicy.ts';
 import { inputDispatcher, type DispatchResult } from './input.ts';
+import type { FramePort } from './frames.ts';
 import type { ExecResult, RunRuntime } from '../runner/runtimeRegistry.ts';
 import type { EffectDetail, OneShot } from '../types.ts';
 
@@ -19,13 +20,14 @@ export interface ExecuteActionDeps {
   beginProbe?: (tabId: number) => Promise<void>;
   readProbe?: (tabId: number) => Promise<EffectDetail | null>;
   isTabInScope?: (tabId: number) => Promise<boolean>;
+  frames?: FramePort;
 }
 
 export const LOAD_START_WINDOW_MS = 500;
 
-export const LOAD_COMPLETE_MAX_MS = 4000;
+export const LOAD_COMPLETE_MAX_MS = 10000;
 
-export const SETTLE_QUIET_MAX_MS = 800;
+export const SETTLE_QUIET_MAX_MS = 1500;
 
 // Chrome emits URL-only updates for SPA history changes without a document load event.
 export function watchLoadStartWithChrome(tabId: number, ms: number, signal?: AbortSignal): Promise<boolean> {
@@ -123,11 +125,16 @@ export async function executeAction(
     return info?.url ?? '';
   };
 
-  const waitComplete = async (tId: number, ms: number): Promise<void> => {
-    if (deps.waitForTabComplete) {
-      await deps.waitForTabComplete(tId, ms, signal).catch(() => {});
-    } else if (deps.runRuntime) {
-      await deps.runRuntime.browser.waitForTabComplete(tId, ms).catch(() => {});
+  const waitComplete = async (tId: number, ms: number): Promise<boolean> => {
+    try {
+      if (deps.waitForTabComplete) {
+        await deps.waitForTabComplete(tId, ms, signal);
+      } else if (deps.runRuntime) {
+        await deps.runRuntime.browser.waitForTabComplete(tId, ms, { signal, throwOnTimeout: true });
+      }
+      return false;
+    } catch {
+      return !signal?.aborted;
     }
   };
 
@@ -144,7 +151,7 @@ export async function executeAction(
     const starter = deps.beginProbe ?? (deps.dispatchAction ? null : (tId: number) => inputDispatcher.beginProbe(tId));
     if (starter) await starter(tabId).catch(() => undefined);
     const rawWait = Number((action as any).amount ?? (action as any).seconds ?? 1);
-    const waitSec = Number.isFinite(rawWait) ? Math.min(5, Math.max(1, rawWait)) : 1;
+    const waitSec = Number.isFinite(rawWait) ? Math.min(30, Math.max(1, rawWait)) : 1;
     const sleepFn =
       deps.sleep ??
       ((ms: number, sig?: AbortSignal) =>
@@ -162,20 +169,22 @@ export async function executeAction(
     }
     const afterInfo = readTab ? await readTab(tabId).catch(() => null) : null;
     let urlAfter = afterInfo?.url ?? '';
+    let loadTimedOut = false;
     if (afterInfo?.status === 'loading' || (urlAfter && urlBefore && urlAfter !== urlBefore)) {
-      await waitComplete(tabId, LOAD_COMPLETE_MAX_MS);
+      loadTimedOut = await waitComplete(tabId, LOAD_COMPLETE_MAX_MS);
       await waitQuiet(tabId, 300, SETTLE_QUIET_MAX_MS);
       urlAfter = (await getTabUrl(tabId)) || urlAfter;
     }
+    const timeoutNote = loadTimedOut ? ` (page was still loading after ${Math.round(LOAD_COMPLETE_MAX_MS / 1000)}s)` : '';
     if (urlAfter && urlBefore && urlAfter !== urlBefore) {
-      return { success: true, message: `Waited ${waitSec}s`, via: 'background', effect: 'url_changed', urlAfter };
+      return { success: true, message: `Waited ${waitSec}s${timeoutNote}`, via: 'background', effect: 'url_changed', urlAfter };
     }
     const reader = deps.readProbe ?? (deps.dispatchAction ? null : (tId: number) => inputDispatcher.readProbe(tId));
     const effectDetail = reader ? await reader(tabId).catch(() => null) : null;
     const changed = Boolean(effectDetail && (effectDetail.base === false || effectDetail.textChanged || effectDetail.focusChanged || effectDetail.scrollChanged));
     return {
       success: true,
-      message: `Waited ${waitSec}s`,
+      message: `Waited ${waitSec}s${timeoutNote}`,
       via: 'background',
       effect: changed ? 'dom_changed' : 'none',
       ...(effectDetail ? { effectDetail } : {}),
@@ -248,6 +257,7 @@ export async function executeAction(
                   signal,
                 }
               : undefined,
+            ...(deps.frames ? { frames: deps.frames } : {})
           }));
 
     const viaSynthetic = res.via === 'synthetic';
@@ -260,9 +270,10 @@ export async function executeAction(
     const isPressNav = verb === 'press_key' && effect === 'url_changed';
 
     let urlAfter = '';
+    let loadTimedOut = false;
     if (res.success && (isNav || isClick || isTypeSubmit || isPressNav)) {
       if (!action?.expected_outcome && await loadStarted(tabId, urlBefore)) {
-        await waitComplete(tabId, LOAD_COMPLETE_MAX_MS);
+        loadTimedOut = await waitComplete(tabId, LOAD_COMPLETE_MAX_MS);
       }
       urlAfter = await getTabUrl(tabId);
       if (urlAfter && urlBefore !== urlAfter) {
@@ -295,7 +306,8 @@ export async function executeAction(
       oneShot = { label: note ? `Page Text (${note})` : 'Page Text', text: pageText, step: action.step ?? 0, ...(note ? { note } : {}) };
     }
 
-    const findMessage = res.message;
+    const timeoutSuffix = loadTimedOut ? ` (page was still loading after ${Math.round(LOAD_COMPLETE_MAX_MS / 1000)}s)` : '';
+    const findMessage = res.message ? `${res.message}${timeoutSuffix}` : (timeoutSuffix ? timeoutSuffix.trim() : res.message);
     if (verb === 'find_element' && res.success) {
       oneShot = { label: 'Element Matches', text: findMessage ?? '', step: action.step ?? 0 };
     }

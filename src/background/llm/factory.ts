@@ -4,14 +4,18 @@ import {
   baseUrlOf,
   endpointHostOf,
   endpointOriginOf,
+  insecureHttpKeyError,
+  isLoopbackHost,
   maxTokensOf,
   modelOf,
   normalizeCustomAnthropicBase,
   normalizeCustomOpenaiBase,
   normalizeNvidiaBaseUrl,
-  withV1,
-  isLoopbackHost
+  parseIpv4Octets,
+  stripHostPort,
+  withV1
 } from './settings.ts';
+import { readAnthropicStream, readGeminiStream, readOpenAiStream } from './stream.ts';
 import { usageOfOpenAI } from './usage.ts';
 import type { CustomProvider } from '../../shared/storage.ts';
 import type { ChatProvider, ChatTurn, CompletionOptions, LlmSettings, TokenUsage } from './types.ts';
@@ -70,6 +74,7 @@ export function toLangChainMessages(turns: ChatTurn[], systemPrompt: string): Ba
 export interface InvokeOptions {
   signal?: AbortSignal;
   callbacks?: unknown;
+  onActivity?: () => void;
 }
 
 export interface ProviderCall {
@@ -125,7 +130,7 @@ async function foreignRedirectOf(
   let destination: string | null = null;
   if (response.type === 'opaqueredirect') {
     try {
-      const probe = await fetch(requestUrl, { method: 'GET', redirect: 'follow' });
+      const probe = await fetch(requestUrl, { method: 'GET', redirect: 'follow', signal: requestInit?.signal });
       destination = probe.url || null;
     } catch {
       throw new Error('The endpoint redirected to another location. The request was not followed, so the destination could not be verified.');
@@ -161,6 +166,10 @@ export function watchFetch(options: FetchWatchOptions = {}) {
   let rejected = false;
   return {
     body: () => body,
+    recordBody(text: string, status = answered ?? 200): void {
+      body = scrubKey(text, options.apiKey);
+      answered = status;
+    },
     asAnswered(error: unknown, signal?: AbortSignal | null): unknown {
       if (statusOf(error) !== undefined || rejected || answered === undefined || signal?.aborted) return error;
       return new UnreadableReplyError(answered, error);
@@ -181,6 +190,11 @@ export function watchFetch(options: FetchWatchOptions = {}) {
         throw error;
       }
       if (response.ok && !options.keepReply) return response;
+      const contentType = (response.headers.get('content-type') || '').toLowerCase();
+      if (response.ok && (contentType.includes('text/event-stream') || contentType.includes('application/x-ndjson'))) {
+        answered = response.status;
+        return response;
+      }
       let text: string;
       try {
         text = await response.clone().text();
@@ -285,13 +299,18 @@ function openaiFamilyCall(provider: 'openrouter' | 'openai' | 'openai_compatible
     ? 'NvidiaClient'
     : (openrouter ? 'OpenRouterClient' : 'OpenAIClient');
 
-  let lastBodyText: string | undefined;
+  const watch = watchFetch({
+    apiKey,
+    keepReply: true,
+    refuseForeignRedirects: endpointOriginOf(baseURL) || undefined
+  });
 
   return {
     baseUrl: baseURL,
     logTag,
     logTarget: openrouter ? 'OpenRouter' : `${baseURL}/chat/completions`,
     invoke: async (messages, options = {}) => {
+      assertSecureEndpointTransport(baseURL, apiKey, provider);
       notifyCallbacks(options.callbacks, logTag);
       try {
         const plainMessages = toPlainMessages(messages).map((m) => {
@@ -302,47 +321,36 @@ function openaiFamilyCall(provider: 'openrouter' | 'openai' | 'openai_compatible
           model,
           messages: plainMessages,
           temperature: settings.temperature ?? 0.1,
-          stream: false
+          stream: true
         };
         const url = `${baseURL}/chat/completions`;
-        const response = await fetch(url, {
+        const response = await watch.fetch(url, {
           method: 'POST',
           headers,
           body: JSON.stringify(body),
           signal: options.signal
         });
 
-        const rawText = await response.text();
-        lastBodyText = scrubKey(rawText, apiKey);
-
         if (!response.ok) {
-          const error = new Error(lastBodyText);
-          Object.assign(error, { status: response.status, headers: response.headers, rawBody: lastBodyText });
+          const rawText = watch.body() ?? scrubKey(await response.text(), apiKey);
+          watch.recordBody(rawText, response.status);
+          const error = new Error(rawText);
+          Object.assign(error, { status: response.status, headers: response.headers, rawBody: rawText });
           throw error;
         }
 
-        let data: any;
-        try {
-          data = JSON.parse(rawText);
-        } catch {
-          throw new UnreadableReplyError(response.status, new Error('Invalid JSON'));
-        }
-
-        if (!data || typeof data !== 'object' || data.error || !Array.isArray(data.choices) || data.choices.length === 0) {
-          throw new UnreadableReplyError(response.status, new Error('Not a chat reply'));
-        }
-
-        const text = textOfChoices(rawText);
-        const usage = usageOfOpenAI(data);
-        const reply = new AIMessage(text);
-        if (usage) reply.usage = usage;
+        const parsed = await readOpenAiStream(response, options.onActivity);
+        watch.recordBody(parsed.raw, response.status);
+        const reply = new AIMessage(parsed.content);
+        if (parsed.usage) reply.usage = parsed.usage;
         return reply;
       } catch (err) {
-        notifyCallbacks(options.callbacks, logTag, err);
-        throw err;
+        const wrapped = watch.asAnswered(err, options.signal);
+        notifyCallbacks(options.callbacks, logTag, wrapped);
+        throw wrapped;
       }
     },
-    lastBody: () => lastBodyText
+    lastBody: watch.body
   };
 }
 
@@ -354,7 +362,11 @@ function anthropicCall(settings: LlmSettings, apiKey: string): ProviderCall {
     'content-type': 'application/json',
     'x-api-key': apiKey
   };
-  let lastBodyText: string | undefined;
+  const watch = watchFetch({
+    apiKey,
+    keepReply: true,
+    refuseForeignRedirects: 'https://api.anthropic.com'
+  });
 
   return {
     logTag: 'AnthropicClient',
@@ -372,55 +384,48 @@ function anthropicCall(settings: LlmSettings, apiKey: string): ProviderCall {
           model,
           system: systemMessage?.content || 'SYS',
           messages: turns,
-          max_tokens: maxTokensOf(settings) || 8192,
+          max_tokens: maxTokensOf(settings),
           temperature: settings.temperature ?? 0.1,
-          stream: false
+          stream: true
         };
 
-        const response = await fetch('https://api.anthropic.com/v1/messages', {
+        const response = await watch.fetch('https://api.anthropic.com/v1/messages', {
           method: 'POST',
           headers,
           body: JSON.stringify(body),
           signal: options.signal
         });
 
-        const rawText = await response.text();
-        lastBodyText = scrubKey(rawText, apiKey);
-
         if (!response.ok) {
-          const error = new Error(lastBodyText);
-          Object.assign(error, { status: response.status, headers: response.headers, rawBody: lastBodyText });
+          const rawText = watch.body() ?? scrubKey(await response.text(), apiKey);
+          watch.recordBody(rawText, response.status);
+          const error = new Error(rawText);
+          Object.assign(error, { status: response.status, headers: response.headers, rawBody: rawText });
           throw error;
         }
 
-        let data: any;
-        try {
-          data = JSON.parse(rawText);
-        } catch {
-          throw new UnreadableReplyError(response.status, new Error('Invalid JSON'));
-        }
-
-        if (!data || typeof data !== 'object' || data.error || data.type === 'error' || !Array.isArray(data.content) || data.content.length === 0) {
-          throw new UnreadableReplyError(response.status, new Error('Not a chat reply'));
-        }
-
-        const text = data.content?.[0]?.text || '';
-        const usage = data.usage ? { promptTokens: data.usage.input_tokens, outputTokens: data.usage.output_tokens } : undefined;
-        const reply = new AIMessage(text);
-        if (usage) reply.usage = usage;
+        const parsed = await readAnthropicStream(response, options.onActivity);
+        watch.recordBody(parsed.raw, response.status);
+        const reply = new AIMessage(parsed.text);
+        if (parsed.usage) reply.usage = parsed.usage;
         return reply;
       } catch (err) {
-        notifyCallbacks(options.callbacks, 'AnthropicClient', err);
-        throw err;
+        const wrapped = watch.asAnswered(err, options.signal);
+        notifyCallbacks(options.callbacks, 'AnthropicClient', wrapped);
+        throw wrapped;
       }
     },
-    lastBody: () => lastBodyText
+    lastBody: watch.body
   };
 }
 
 function geminiCall(settings: LlmSettings, apiKey: string, thinkingConfig?: CompletionOptions['thinkingConfig']): ProviderCall {
   const modelName = modelOf(settings) || 'gemini-1.5-flash';
-  let lastBodyText: string | undefined;
+  const watch = watchFetch({
+    apiKey,
+    keepReply: true,
+    refuseForeignRedirects: 'https://generativelanguage.googleapis.com'
+  });
 
   return {
     logTag: 'GeminiClient',
@@ -445,7 +450,7 @@ function geminiCall(settings: LlmSettings, apiKey: string, thinkingConfig?: Comp
         };
 
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:streamGenerateContent?alt=sse`;
-        const response = await fetch(url, {
+        const response = await watch.fetch(url, {
           method: 'POST',
           headers: {
             'content-type': 'application/json',
@@ -456,9 +461,9 @@ function geminiCall(settings: LlmSettings, apiKey: string, thinkingConfig?: Comp
         });
 
         if (!response.ok) {
-          const rawText = await response.text();
-          lastBodyText = scrubKey(rawText, apiKey);
-          let message = lastBodyText;
+          const rawText = watch.body() ?? scrubKey(await response.text(), apiKey);
+          watch.recordBody(rawText, response.status);
+          let message = rawText;
           try {
             const parsed = JSON.parse(rawText);
             if (parsed.error?.message) {
@@ -466,49 +471,16 @@ function geminiCall(settings: LlmSettings, apiKey: string, thinkingConfig?: Comp
             }
           } catch {}
           const error = new Error(message);
-          Object.assign(error, { status: response.status, headers: response.headers, rawBody: lastBodyText });
+          Object.assign(error, { status: response.status, headers: response.headers, rawBody: rawText });
           throw error;
         }
 
-        const streamText = await response.text();
-        lastBodyText = streamText;
-
-        let fullText = '';
-        let usage: TokenUsage | undefined;
-        let hadData = false;
-
-        const lines = streamText.split(/\r?\n/);
-        for (const line of lines) {
-          if (!line.startsWith('data: ')) continue;
-          hadData = true;
-          const jsonStr = line.slice(6).trim();
-          if (!jsonStr || jsonStr === '[DONE]') continue;
-          try {
-            const chunk = JSON.parse(jsonStr);
-            const candidate = chunk.candidates?.[0];
-            for (const part of candidate?.content?.parts ?? []) {
-              if (typeof part?.text === 'string' && part.text) fullText += part.text;
-            }
-            if (chunk.usageMetadata) {
-              usage = {
-                promptTokens: chunk.usageMetadata.promptTokenCount ?? 0,
-                outputTokens: chunk.usageMetadata.candidatesTokenCount ?? 0
-              };
-            }
-          } catch {}
-        }
-
-        if (!fullText) {
-          if (!hadData) {
-            throw new Error('[GoogleGenerativeAI Error]: Failed to parse stream');
-          }
-          throw new Error(GEMINI_EMPTY_TEXT);
-        }
-
-        const reply = new AIMessage(fullText);
-        if (usage) {
-          reply.usage = usage;
-          reply.usage_metadata = { input_tokens: usage.promptTokens, output_tokens: usage.outputTokens };
+        const parsed = await readGeminiStream(response, options.onActivity);
+        watch.recordBody(parsed.raw, response.status);
+        const reply = new AIMessage(parsed.text);
+        if (parsed.usage) {
+          reply.usage = parsed.usage;
+          reply.usage_metadata = { input_tokens: parsed.usage.promptTokens, output_tokens: parsed.usage.outputTokens };
         }
         return reply;
       } catch (err) {
@@ -516,7 +488,7 @@ function geminiCall(settings: LlmSettings, apiKey: string, thinkingConfig?: Comp
         throw err;
       }
     },
-    lastBody: () => lastBodyText
+    lastBody: watch.body
   };
 }
 
@@ -541,19 +513,33 @@ export class InsecureTransportError extends Error {
 }
 
 export function assertSecureCustomTransport(descriptor: CustomProvider, apiKey: string): void {
-  const origin = endpointOriginOf(descriptor.baseUrl);
-  if (!origin || !origin.startsWith('http:')) return;
-  const host = endpointHostOf(descriptor.baseUrl) || '';
-  if (descriptor.keyMode !== 'none' && apiKey && !isLoopbackHost(host) && descriptor.allowInsecureHttp !== true) {
-    throw new InsecureTransportError(`${descriptor.displayName || descriptor.id} is called over plain HTTP, which would send the API key unencrypted. Use https://, or a loopback address (localhost, 127.0.0.1), or tick "Allow insecure http" in the provider dialog.`);
-  }
+  const err = insecureHttpKeyError(descriptor.baseUrl, apiKey, {
+    label: descriptor.displayName || descriptor.id,
+    allowInsecureHttp: descriptor.allowInsecureHttp === true,
+    keyMode: descriptor.keyMode
+  });
+  if (err) throw new InsecureTransportError(err);
 }
 
-function isPrivateHost(host: string): boolean {
-  return /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[::1\]|::1)/.test(host)
-    || host === 'host.docker.internal'
-    || host.endsWith('.local')
-    || host.endsWith('.lan');
+export function assertSecureEndpointTransport(
+  baseUrl: string | undefined | null,
+  apiKey: string | undefined | null,
+  label: string,
+  allowInsecureHttp = false
+): void {
+  const err = insecureHttpKeyError(baseUrl, apiKey, { label, allowInsecureHttp });
+  if (err) throw new InsecureTransportError(err);
+}
+
+export function isPrivateHost(host: string): boolean {
+  const h = stripHostPort(host);
+  if (!h) return false;
+  if (isLoopbackHost(h)) return true;
+  if (h === 'host.docker.internal' || h.endsWith('.local') || h.endsWith('.lan')) return true;
+  const octets = parseIpv4Octets(h);
+  if (!octets) return false;
+  const [a, b] = octets;
+  return a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31);
 }
 
 function isResponsesApiError(message: string): boolean {
@@ -582,7 +568,7 @@ function customOpenaiCall(descriptor: CustomProvider, settings: LlmSettings, api
         const url = useResponses ? `${baseURL}/responses` : `${baseURL}/chat/completions`;
         const body = useResponses
           ? { model, input: plainMessages, temperature: settings.temperature ?? 0.1 }
-          : { model, messages: plainMessages, temperature: settings.temperature ?? 0.1, stream: false };
+          : { model, messages: plainMessages, temperature: settings.temperature ?? 0.1, stream: true };
 
         const response = await watch.fetch(url, {
           method: 'POST',
@@ -591,12 +577,21 @@ function customOpenaiCall(descriptor: CustomProvider, settings: LlmSettings, api
           signal: options.signal
         });
 
-        const rawText = await response.text();
         if (!response.ok) {
+          const rawText = watch.body() ?? scrubKey(await response.text(), apiKey);
           const err = new Error(rawText);
           Object.assign(err, { status: response.status, headers: response.headers, rawBody: rawText });
           throw err;
         }
+
+        if (!useResponses) {
+          const parsed = await readOpenAiStream(response, options.onActivity);
+          watch.recordBody(parsed.raw, response.status);
+          return new AIMessage(parsed.content, parsed.usage ? { usage: parsed.usage } : undefined);
+        }
+
+        const rawText = await response.text();
+        watch.recordBody(rawText, response.status);
 
         let data: any;
         try {
@@ -674,9 +669,9 @@ function customAnthropicCall(descriptor: CustomProvider, settings: LlmSettings, 
         model,
         system: systemMessage?.content || 'SYS',
         messages: turns,
-        max_tokens: maxTokensOf(settings) || 8192,
+        max_tokens: maxTokensOf(settings),
         temperature: settings.temperature ?? 0.1,
-        stream: false
+        stream: true
       };
 
       try {
@@ -687,27 +682,16 @@ function customAnthropicCall(descriptor: CustomProvider, settings: LlmSettings, 
           signal: options.signal
         });
 
-        const rawText = await response.text();
         if (!response.ok) {
+          const rawText = watch.body() ?? scrubKey(await response.text(), apiKey);
           const err = new Error(rawText);
           Object.assign(err, { status: response.status, headers: response.headers, rawBody: rawText });
           throw err;
         }
 
-        let data: any;
-        try {
-          data = JSON.parse(rawText);
-        } catch {
-          throw new UnreadableReplyError(response.status, new Error('Invalid JSON'));
-        }
-
-        if (!data || typeof data !== 'object' || data.error || data.type === 'error' || !Array.isArray(data.content) || data.content.length === 0) {
-          throw new UnreadableReplyError(response.status, new Error('Not a chat reply'));
-        }
-
-        const text = data.content?.[0]?.text || '';
-        const usage = data.usage ? { promptTokens: data.usage.input_tokens, outputTokens: data.usage.output_tokens } : undefined;
-        return new AIMessage(text, usage ? { usage } : undefined);
+        const parsed = await readAnthropicStream(response, options.onActivity);
+        watch.recordBody(parsed.raw, response.status);
+        return new AIMessage(parsed.text, parsed.usage ? { usage: parsed.usage } : undefined);
       } catch (error) {
         throw watch.asAnswered(error, options.signal);
       }

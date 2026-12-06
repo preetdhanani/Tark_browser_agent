@@ -59,7 +59,7 @@ export interface BrowserPort {
   reload(tabId: number): Promise<void>;
   goBack(tabId: number): Promise<void>;
   goForward(tabId: number): Promise<void>;
-  waitForTabComplete(tabId: number, ms: number, opts?: { requireNonBlankUrl?: boolean }): Promise<void>;
+  waitForTabComplete(tabId: number, ms: number, opts?: { requireNonBlankUrl?: boolean; signal?: AbortSignal; throwOnTimeout?: boolean }): Promise<void>;
   waitDomQuiet(tabId: number, quietMs: number, maxMs: number): Promise<void>;
   cdp: {
     ensureAttached(tabId: number): Promise<{ mode: 'cdp' | 'synthetic'; reason: string | null }>;

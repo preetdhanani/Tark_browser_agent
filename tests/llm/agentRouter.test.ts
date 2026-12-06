@@ -80,7 +80,7 @@ test('the wire image in models.ts is the one this file pins', () => {
   assert.equal((agentRouterHeaders(KEY) as Record<string, unknown>)['x-app'], undefined);
 });
 
-test('the Messages request goes to <base>/v1/messages with exactly the old headers, and the old body plus stream:false', async (t) => {
+test('the Messages request goes to <base>/v1/messages with exactly the old headers, and the old body plus stream:true', async (t) => {
   const sent = spyFetch(t);
   assert.equal(await ask(), '{"action":"done"}');
 
@@ -96,13 +96,13 @@ test('the Messages request goes to <base>/v1/messages with exactly the old heade
       { role: 'assistant', content: 'prev' },
       { role: 'user', content: 'next' }
     ],
-    max_tokens: 8192,
+    max_tokens: 16384,
     temperature: 0.1,
-    stream: false
+    stream: true
   });
 });
 
-test('the Chat Completions request goes to <base>/v1/chat/completions with the same headers, the old body plus stream:false, and no max tokens', async (t) => {
+test('the Chat Completions request goes to <base>/v1/chat/completions with the same headers, the old body plus stream:true, and no max tokens', async (t) => {
   const sent = endpoints(t, () => jsonResponse({ error: { message: 'no such route' } }, 404));
   assert.equal(await ask(), '{"action":"done"}');
 
@@ -119,7 +119,7 @@ test('the Chat Completions request goes to <base>/v1/chat/completions with the s
       { role: 'user', content: 'next' }
     ],
     temperature: 0.1,
-    stream: false
+    stream: true
   });
 });
 
@@ -146,7 +146,7 @@ test('the model, the temperature and the max tokens are the settings\', with the
   await ask({ model: '', temperature: undefined, maxTokens: 0 });
   assert.equal(sent[0].body.model, 'claude-3-5-sonnet');
   assert.equal(sent[0].body.temperature, 0.1);
-  assert.equal(sent[0].body.max_tokens, 8192);
+  assert.equal(sent[0].body.max_tokens, 16384);
 });
 
 test('a stored max tokens of any size is sent: the SDK\'s guard against requests that could take over 10 minutes does not apply', async (t) => {

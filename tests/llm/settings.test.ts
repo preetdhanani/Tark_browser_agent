@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_SETTINGS } from '../../src/shared/storage.ts';
 import { DEFAULT_LLM_TIMEOUT_MS, DEFAULT_NVIDIA_LLM_TIMEOUT_MS, baseUrlOf, getApiKey, isLoopbackHost, maxTokensOf, modelOf, normalizeNvidiaBaseUrl, providerOf, timeoutMsOf, withV1 } from '../../src/background/llm/settings.ts';
+import { InsecureTransportError, assertSecureEndpointTransport, isPrivateHost } from '../../src/background/llm/factory.ts';
 import type { LlmSettings } from '../../src/background/llm/types.ts';
 
 test('the settings the extension stores are accepted as they are (this file is type-checked)', () => {
@@ -106,11 +107,11 @@ test('the timeout follows precedence: per-provider value wins, then global, then
   assert.equal(timeoutMsOf({ provider: 'nvidia', providerConfigs: { nvidia: { llmTimeoutMs: 1e12 } } }), 2 ** 31 - 1);
 });
 
-test('max tokens is 8192 unless the settings hold a positive number (also as text), because LangChain\'s own default is 4096', () => {
-  assert.equal(maxTokensOf({}), 8192);
-  assert.equal(maxTokensOf({ maxTokens: 0 }), 8192);
-  assert.equal(maxTokensOf({ maxTokens: -1 }), 8192);
-  assert.equal(maxTokensOf({ maxTokens: 'lots' as unknown as number }), 8192);
+test('max tokens is 16384 unless the settings hold a positive number (also as text), because LangChain\'s own default is 4096', () => {
+  assert.equal(maxTokensOf({}), 16384);
+  assert.equal(maxTokensOf({ maxTokens: 0 }), 16384);
+  assert.equal(maxTokensOf({ maxTokens: -1 }), 16384);
+  assert.equal(maxTokensOf({ maxTokens: 'lots' as unknown as number }), 16384);
   assert.equal(maxTokensOf({ maxTokens: 1024 }), 1024);
   assert.equal(maxTokensOf({ maxTokens: '2048' as unknown as number }), 2048, 'a number saved as text');
 });
@@ -121,7 +122,25 @@ test('isLoopbackHost reads the host shapes both gates hand it: with brackets, wi
   for (const host of ['localhost', 'localhost:8000', 'LOCALHOST:8000', '127.0.0.1', '127.0.0.1:11434', '::1', '[::1]', '[::1]:8080', 'host.localhost']) {
     assert.equal(isLoopbackHost(host), true, host);
   }
-  for (const host of ['', 'example.com', 'example.com:8443', '[2001:db8::1]:443', '192.168.1.20', '10.0.0.2:8000']) {
+  for (const host of ['', 'example.com', 'example.com:8443', '[2001:db8::1]:443', '192.168.1.20', '10.0.0.2:8000', '127.0.0.1.acme-gateway.example.com', '127.0.0.256', '127.foo']) {
     assert.equal(isLoopbackHost(host), false, host);
   }
+});
+
+test('isPrivateHost handles ports and rejects lookalike 127.x domain names', () => {
+  assert.equal(isPrivateHost('host.docker.internal:8080'), true);
+  assert.equal(isPrivateHost('nas.local:3000'), true);
+  assert.equal(isPrivateHost('printer.lan:80'), true);
+  assert.equal(isPrivateHost('127.0.0.1.evil.example.com'), false);
+  assert.equal(isPrivateHost('10.0.0.1.evil.example.com'), false);
+});
+
+test('assertSecureEndpointTransport refuses plain HTTP with an API key on non-loopback hosts', () => {
+  assert.throws(
+    () => assertSecureEndpointTransport('http://127.0.0.1.acme-gateway.example.com/v1', 'sk-secret', 'openai'),
+    InsecureTransportError
+  );
+  assert.doesNotThrow(() => assertSecureEndpointTransport('http://127.0.0.1:8080/v1', 'sk-secret', 'openai'));
+  assert.doesNotThrow(() => assertSecureEndpointTransport('http://remote.example/v1', '', 'openai'));
+  assert.doesNotThrow(() => assertSecureEndpointTransport('https://remote.example/v1', 'sk-secret', 'openai'));
 });

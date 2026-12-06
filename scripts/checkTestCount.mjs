@@ -46,6 +46,12 @@ export function main(argv = process.argv.slice(2)) {
       { cwd: ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }
     );
     const tap = `${res.stdout ?? ''}\n${res.stderr ?? ''}`;
+    if (res.error || res.status !== 0) {
+      console.error(`checkTestCount: FAILED - test runner exited with status ${res.status ?? 'error'}.`);
+      if (res.error) console.error(res.error.message);
+      console.error(tap.slice(-2000));
+      process.exit(res.status && res.status > 0 ? res.status : 1);
+    }
     const match = tap.match(/^# tests (\d+)\s*$/m);
     if (!match) {
       console.error('checkTestCount: could not find "# tests <n>" in the node --test summary.');

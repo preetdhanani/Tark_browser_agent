@@ -113,11 +113,11 @@ test('update_plan carries no requires_approval property: approval is the user\'s
   assert.equal(tool.inputSchema.properties.requires_approval, undefined, 'the dead requires_approval argument stays deleted');
 });
 
-test('the amount of a wait is between one and five seconds', () => {
+test('the amount of a wait is between one and thirty seconds', () => {
   const property = TOOL_MAP.get('wait')!.inputSchema.properties.amount;
   assert.equal(property.type, 'number');
   assert.equal(property.minimum, 1);
-  assert.equal(property.maximum, 5);
+  assert.equal(property.maximum, 30);
 });
 
 test('the answer and the outcome of finish are required: a run without an answer tells the user nothing, and the card follows the outcome', () => {

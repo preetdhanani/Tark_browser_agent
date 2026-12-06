@@ -3,6 +3,11 @@ import { describeRestrictedUrl, lastRuntimeError } from './tabs.ts';
 import { TOP_FRAME } from './frames.ts';
 import { CONTENT_SCRIPT_FILES } from './contentFiles.ts';
 import { Logger } from '../../shared/logger.ts';
+import { raceTimeout, sleepAbortable } from '../timing.ts';
+
+const SNAPSHOT_TIMEOUT_MS = 8000;
+const POST_INJECT_POLL_MS = 50;
+const POST_INJECT_MAX_ATTEMPTS = 8;
 
 export interface SnapshotOptions {
   showBadges?: boolean;
@@ -13,6 +18,8 @@ export interface SnapshotDeps {
   isTabInScope: (tabId: number) => Promise<boolean>;
   clearBadges?: (tabId: number) => Promise<void>;
   sleep?: (ms: number) => Promise<void>;
+  signal?: AbortSignal;
+  timeoutMs?: number;
 }
 
 export interface SnapshotResult {
@@ -46,6 +53,9 @@ export async function takeSnapshot(
   opts: SnapshotOptions = {},
   deps: SnapshotDeps
 ): Promise<SnapshotResult> {
+  if (deps.signal?.aborted) {
+    throw new SnapshotError('Snapshot aborted');
+  }
   if (!tabId || typeof tabId !== 'number') {
     throw new SnapshotError('No target tab was selected for this task.');
   }
@@ -127,8 +137,20 @@ export async function takeSnapshot(
     });
   };
 
+  const sendWithTimeout = () => raceTimeout<any>(
+    deps.timeoutMs ?? SNAPSHOT_TIMEOUT_MS,
+    deps.signal,
+    (finish, fail) => {
+      sendSnapshotMessage(tabId).then(finish, (err) => fail(err instanceof Error ? err : new Error(String(err))));
+    },
+    () => new SnapshotError('Timed out reading page snapshot')
+  ).catch((err) => {
+    if (deps.signal?.aborted) throw new SnapshotError('Snapshot aborted');
+    throw err;
+  });
+
   try {
-    const resp = await sendSnapshotMessage(tabId);
+    const resp = await sendWithTimeout();
     const data = resp?.data ?? resp;
     const docId = resp?.docId ?? data?.docId ?? 'doc-1';
     return {
@@ -140,6 +162,9 @@ export async function takeSnapshot(
     if (primaryErr instanceof SnapshotError) {
       throw primaryErr;
     }
+    if (deps.signal?.aborted) {
+      throw new SnapshotError('Snapshot aborted');
+    }
     Logger.debug('Browser', `[INJECT] Content script not active on tab [${tabId}] (${tab.url}). Injecting script dependencies...`);
 
     try {
@@ -150,20 +175,39 @@ export async function takeSnapshot(
         });
       }
 
-      if (deps.sleep) {
-        await deps.sleep(400);
-      } else {
-        await new Promise((r) => setTimeout(r, 400));
+      for (let attempt = 0; attempt < POST_INJECT_MAX_ATTEMPTS; attempt++) {
+        if (deps.signal?.aborted) {
+          throw new SnapshotError('Snapshot aborted');
+        }
+        if (deps.sleep) {
+          await deps.sleep(POST_INJECT_POLL_MS);
+        } else {
+          await sleepAbortable(POST_INJECT_POLL_MS, deps.signal).catch(() => {
+            throw new SnapshotError('Snapshot aborted');
+          });
+        }
+        if (deps.signal?.aborted) {
+          throw new SnapshotError('Snapshot aborted');
+        }
+        try {
+          const retryResp = await sendWithTimeout();
+          const data = retryResp?.data ?? retryResp;
+          const docId = retryResp?.docId ?? data?.docId ?? 'doc-1';
+          return {
+            ...data,
+            data,
+            docId,
+          };
+        } catch (retryErr) {
+          if (retryErr instanceof SnapshotError) {
+            throw retryErr;
+          }
+          if (attempt === POST_INJECT_MAX_ATTEMPTS - 1) {
+            throw retryErr;
+          }
+        }
       }
-
-      const retryResp = await sendSnapshotMessage(tabId);
-      const data = retryResp?.data ?? retryResp;
-      const docId = retryResp?.docId ?? data?.docId ?? 'doc-1';
-      return {
-        ...data,
-        data,
-        docId,
-      };
+      throw new SnapshotError(`Could not read the page at ${tab.url} - no response from content script.`);
     } catch (injectErr) {
       if (injectErr instanceof SnapshotError) {
         throw injectErr;

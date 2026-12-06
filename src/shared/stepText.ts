@@ -39,7 +39,8 @@ export function describeStep(tool: string, args: Record<string, any> = {}, label
       const into = args.element_id !== undefined && args.element_id !== null ? element(args.element_id) : 'the focused element';
       const verb = args.mode === 'append' ? 'Appending' : args.mode === 'insert' ? 'Inserting' : 'Typing';
       const prep = args.mode === 'append' ? 'to' : 'into';
-      what = `${verb} "${short(args.text, 60)}" ${prep} ${into}${args.submit ? ' and submitting' : ''}`;
+      const len = String(args.text ?? '').length;
+      what = `${verb} ${len} ${len === 1 ? 'character' : 'characters'} ${prep} ${into}${args.submit ? ' and submitting' : ''}`;
       break;
     }
     case 'press_key': {

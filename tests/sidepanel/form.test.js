@@ -120,7 +120,11 @@ const {
   autoSaveCurrentForm,
   openComboboxMenu,
   closeComboboxMenu,
-  initEventListeners
+  initEventListeners,
+  shotCache,
+  getCachedShot,
+  setCachedShot,
+  MAX_SHOT_CACHE
 } = await import('../../sidepanel/sidepanel.js');
 
 // Register all form listeners onto the fake DOM elements
@@ -306,4 +310,39 @@ test('custom provider locks baseUrlInput readOnly to descriptor.baseUrl and auto
   providerSelect.value = 'ollama';
   await providerSelect.dispatchEvent({ type: 'change' });
   assert.equal(baseUrlInput.readOnly, false, 'switching back to a built-in provider unlocks baseUrlInput');
+});
+
+test('H2 UI: maxTokensInput loads, saves, and clears maxTokens setting', async () => {
+  const maxTokensInput = getEl('maxTokensInput');
+  mockStorage = {
+    agent_settings: {
+      provider: 'openai',
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: 'sk-1',
+      model: 'gpt-4o-mini',
+      maxTokens: 24576
+    }
+  };
+  await loadSettings();
+  assert.equal(maxTokensInput.value, 24576);
+
+  maxTokensInput.value = '32768';
+  await autoSaveCurrentForm();
+  assert.equal(mockStorage.agent_settings.maxTokens, 32768);
+
+  maxTokensInput.value = '';
+  await autoSaveCurrentForm();
+  assert.equal(mockStorage.agent_settings.maxTokens, undefined);
+});
+
+test('L3: shotCache enforces MAX_SHOT_CACHE LRU bound without losing recently read entries', () => {
+  shotCache.clear();
+  for (let i = 0; i < MAX_SHOT_CACHE + 5; i++) {
+    if (i === 10) getCachedShot('img-0');
+    setCachedShot(`img-${i}`, { dataUrl: `d-${i}` });
+  }
+  assert.equal(shotCache.size, MAX_SHOT_CACHE);
+  assert.ok(shotCache.has('img-0'), 'recently accessed entry survives eviction');
+  assert.equal(shotCache.has('img-1'), false, 'oldest unaccessed entry was evicted');
+  shotCache.clear();
 });

@@ -824,7 +824,8 @@ export function fakeDom(options: FakeDomOptions): FakeDom {
         const submit = !!payload.submit; // any truthy value submits, and is answered as submitted: true
         if (submit && el.goes !== undefined) open(host, tabId, el.goes, `submitting element [${String(id)}] ("${describe(el)}")`, true);
         const label = describe(el);
-        return { success: true, label, submitted: submit, message: `Typed "${String(payload.text)}" into element [${String(id)}]${label ? ` ("${label}")` : ''}` };
+        const len = String(payload.text).length;
+        return { success: true, label, submitted: submit, message: `Typed ${len} ${len === 1 ? 'character' : 'characters'} into element [${String(id)}]${label ? ` ("${label}")` : ''}` };
       }
       case 'scroll':
       case 'scroll_target':
@@ -901,7 +902,9 @@ export function fakeDom(options: FakeDomOptions): FakeDom {
           text = markIfEmpty(fullPageText(doc.page.text));
           what = 'Page text';
         }
-        const part = pageTextPart(text, partNumber);
+        const rawMax = Number(payload.max_chars);
+        const maxChars = Number.isFinite(rawMax) && rawMax > 0 ? Math.min(24000, Math.max(500, Math.floor(rawMax))) : undefined;
+        const part = pageTextPart(text, partNumber, 'read_page', maxChars);
         if (partNumber > part.count) {
           return { success: false, error: `${what} has only ${part.count} part${part.count === 1 ? '' : 's'}, so there is no part ${partNumber}. Read part 1 to ${part.count}.` };
         }

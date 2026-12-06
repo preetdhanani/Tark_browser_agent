@@ -1,5 +1,6 @@
 
 import { computeFieldKind, computeFormTarget, isSubmitControl, MASKED_FIELD_KINDS } from './perception.ts';
+import { framePathKeyOf } from './frameIds.ts';
 
 export const MASK_LAYER_ID = 'tark-shot-mask';
 
@@ -15,6 +16,12 @@ const FIELD_KIND_WORDS: Record<string, string> = {
 
 type Doc = Document;
 
+export interface PointFrameRoute {
+  path: string;
+  offset: { left: number; top: number };
+  point: { x: number; y: number };
+}
+
 export interface PointDescription {
   what: string;
   interactive: boolean;
@@ -22,6 +29,24 @@ export interface PointDescription {
   isSubmitControl?: boolean;
   formTarget?: { formActionHost?: string; formMethod?: 'get' };
   formHasMaskedField?: boolean;
+  frame?: PointFrameRoute;
+  frameUnresolvable?: boolean;
+}
+
+export const EXTRA_SENSITIVE_FIELD_SELECTOR = '[contenteditable], [role="textbox"], [role="searchbox"], [role="combobox"], [role="spinbutton"]';
+
+function querySensitiveFields(scope: Pick<Document, 'querySelectorAll'>): Element[] {
+  const base = Array.from(scope.querySelectorAll('input, textarea'));
+  const extra = Array.from(scope.querySelectorAll(EXTRA_SENSITIVE_FIELD_SELECTOR));
+  if (!extra.length) return base;
+  const seen = new Set(base);
+  for (const el of extra) {
+    if (!seen.has(el)) {
+      seen.add(el);
+      base.push(el);
+    }
+  }
+  return base;
 }
 
 export const REDACTED_MARKER = '[REDACTED: populated]';
@@ -41,15 +66,19 @@ export function describePointElement(el: Element | null): string {
   const kind = computeFieldKind(el, tag, tag === 'input' ? (el as HTMLInputElement).type : '');
   const masked = !!kind && MASKED_FIELD_KINDS.has(kind);
   const rawValue = (el as HTMLInputElement).value;
+  const nonEmptyHolder = masked && tag !== 'input' && tag !== 'textarea'
+    ? String((el as HTMLElement).innerText || el.textContent || '').trim().length > 0
+    : false;
   const valueSlot = masked
-    ? (typeof rawValue === 'string' && rawValue ? REDACTED_MARKER : '')
+    ? ((typeof rawValue === 'string' && rawValue) || nonEmptyHolder ? REDACTED_MARKER : '')
     : rawValue;
   const label = (
     el.getAttribute?.('aria-label')
-    || (el as HTMLInputElement).innerText
+    || (masked ? '' : (el as HTMLInputElement).innerText)
     || valueSlot
     || el.getAttribute?.('placeholder')
-    || el.textContent
+    || (masked ? el.getAttribute?.('title') : '')
+    || (masked ? '' : el.textContent)
     || ''
   ).trim().replace(/\s+/g, ' ');
   if (label) out += ` ${JSON.stringify(label.slice(0, 60))}`;
@@ -157,7 +186,7 @@ export function describePoint(doc: Doc, x: number, y: number): PointDescription 
   const form = typeof hit.closest === 'function' ? hit.closest('form') : null;
   if (form && typeof form.querySelectorAll === 'function') {
     try {
-      for (const field of Array.from(form.querySelectorAll('input, textarea'))) {
+      for (const field of querySensitiveFields(form)) {
         const fieldTag = (field.tagName || '').toLowerCase();
         const fieldType = fieldTag === 'input' ? (field as HTMLInputElement).type : '';
         const fieldKind = computeFieldKind(field, fieldTag, fieldType);
@@ -167,6 +196,22 @@ export function describePoint(doc: Doc, x: number, y: number): PointDescription 
       formHasMaskedField = false;
     }
   }
+  let frame: PointFrameRoute | undefined;
+  let frameUnresolvable = false;
+  if (tag === 'iframe') {
+    const path = framePathKeyOf(hit as HTMLIFrameElement);
+    const rect = typeof hit.getBoundingClientRect === 'function' ? hit.getBoundingClientRect() : null;
+    if (path !== null && rect) {
+      const padding = framePadding(hit as HTMLIFrameElement, doc.defaultView);
+      const offset = {
+        left: rect.left + ((hit as HTMLElement).clientLeft || 0) + padding.left,
+        top: rect.top + ((hit as HTMLElement).clientTop || 0) + padding.top
+      };
+      frame = { path, offset, point: { x: x - offset.left, y: y - offset.top } };
+    } else {
+      frameUnresolvable = true;
+    }
+  }
   return {
     what,
     interactive: isInteractiveElement(hit),
@@ -174,6 +219,8 @@ export function describePoint(doc: Doc, x: number, y: number): PointDescription 
     ...(submits ? { isSubmitControl: true } : {}),
     ...(Object.keys(formTarget).length ? { formTarget } : {}),
     ...(formHasMaskedField ? { formHasMaskedField: true } : {}),
+    ...(frame ? { frame } : {}),
+    ...(frameUnresolvable ? { frameUnresolvable: true } : {}),
   };
 }
 
@@ -221,7 +268,7 @@ const NONE_SHOWN: FrameShown = () => false;
 function walkSensitive(doc: Doc, onField: (el: Element, rect: Rect, kind: string) => void, onFrame: (frame: HTMLIFrameElement, rect: Rect) => void): void {
   const walkDocument = (root: Doc, offset: { left: number; top: number }, depth: number) => {
     for (const scope of collectRoots(root)) {
-      for (const el of Array.from(scope.querySelectorAll('input, textarea'))) {
+      for (const el of querySensitiveFields(scope)) {
         const tag = (el.tagName || '').toLowerCase();
         const type = tag === 'input' ? (el as HTMLInputElement).type : '';
         const kind = computeFieldKind(el, tag, type);

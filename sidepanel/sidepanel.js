@@ -101,6 +101,25 @@ let compactPending = false;
 
 
 const shotCache = new Map();
+const MAX_SHOT_CACHE = 60;
+
+function getCachedShot(imageId) {
+  const entry = shotCache.get(imageId);
+  if (!entry) return undefined;
+  shotCache.delete(imageId);
+  shotCache.set(imageId, entry);
+  return entry;
+}
+
+function setCachedShot(imageId, entry) {
+  if (shotCache.has(imageId)) shotCache.delete(imageId);
+  shotCache.set(imageId, entry);
+  while (shotCache.size > MAX_SHOT_CACHE) {
+    const oldest = shotCache.keys().next().value;
+    if (oldest === undefined) break;
+    shotCache.delete(oldest);
+  }
+}
 
 const shotLoading = new Set();
 
@@ -509,6 +528,8 @@ async function loadSettings() {
   document.getElementById('maxStepsInput').value = currentSettings.maxSteps || DEFAULT_SETTINGS.maxSteps;
   document.getElementById('delayInput').value = currentSettings.actionDelayMs || DEFAULT_SETTINGS.actionDelayMs;
   document.getElementById('ollamaNumPredictInput').value = currentSettings.ollamaNumPredict || DEFAULT_SETTINGS.ollamaNumPredict;
+  const maxTokensEl = document.getElementById('maxTokensInput');
+  if (maxTokensEl) maxTokensEl.value = currentSettings.maxTokens > 0 ? currentSettings.maxTokens : '';
   document.getElementById('llmTimeoutInput').value = timeoutShownFor(currentSettings, activeProvider);
   const effortSelect = document.getElementById('effortDefaultSelect');
   if (effortSelect) {
@@ -813,6 +834,9 @@ async function autoSaveCurrentForm() {
 
   const llmTimeoutMs = Math.max(5000, parseInt(document.getElementById('llmTimeoutInput').value, 10) || (DEFAULT_PROVIDER_CONFIGS[provider]?.llmTimeoutMs || DEFAULT_SETTINGS.llmTimeoutMs));
 
+  const maxTokensEl = document.getElementById('maxTokensInput');
+  const parsedMaxTokens = maxTokensEl ? parseInt(maxTokensEl.value, 10) : NaN;
+
   const newSettings = {
     provider,
     baseUrl,
@@ -823,6 +847,7 @@ async function autoSaveCurrentForm() {
     maxSteps: parseInt(document.getElementById('maxStepsInput').value, 10) || DEFAULT_SETTINGS.maxSteps,
     actionDelayMs: parseInt(document.getElementById('delayInput').value, 10) || DEFAULT_SETTINGS.actionDelayMs,
     ollamaNumPredict: parseInt(document.getElementById('ollamaNumPredictInput').value, 10) || DEFAULT_SETTINGS.ollamaNumPredict,
+    ...(maxTokensEl ? { maxTokens: Number.isFinite(parsedMaxTokens) && parsedMaxTokens > 0 ? parsedMaxTokens : undefined } : {}),
     llmTimeoutMs,
 
     screenshots: true,
@@ -844,7 +869,12 @@ async function autoSaveCurrentForm() {
     }
   }
 
-  currentSettings = await Storage.saveSettings(newSettings);
+  try {
+    currentSettings = await Storage.saveSettings(newSettings);
+  } catch (err) {
+    showToast(err?.message || 'Could not save settings.');
+    return;
+  }
 
 
   document.getElementById('llmTimeoutInput').value = timeoutShownFor(currentSettings, provider);
@@ -1494,7 +1524,7 @@ function initEventListeners() {
   }
 
 
-  ['maxStepsInput', 'delayInput', 'ollamaNumPredictInput', 'llmTimeoutInput', 'effortDefaultSelect', 'effortAdaptiveSelect'].forEach(id => {
+  ['maxStepsInput', 'delayInput', 'ollamaNumPredictInput', 'maxTokensInput', 'llmTimeoutInput', 'effortDefaultSelect', 'effortAdaptiveSelect'].forEach(id => {
     const el = document.getElementById(id);
     if (el) {
       el.addEventListener('change', autoSaveCurrentForm);
@@ -2213,7 +2243,7 @@ function attachShotSlots() {
     const thumb = slot.classList.contains('act-head-thumb');
     const imageId = slot.getAttribute(thumb ? 'data-thumb' : 'data-shot') || '';
     if (!imageId) continue;
-    const cached = shotCache.get(imageId);
+    const cached = getCachedShot(imageId);
     if (cached) {
       if (thumb) attachShotThumb(slot, cached.thumb);
       else attachShotPicture(slot, cached.img, cached.dataUrl);
@@ -2291,7 +2321,7 @@ function loadShotPicture(imageId, timeoutMs = 3000) {
       img.src = dataUrl;
       img.decode().then(() => {
 
-        shotCache.set(imageId, { dataUrl, img, thumb: img.cloneNode() });
+        setCachedShot(imageId, { dataUrl, img, thumb: img.cloneNode() });
         release();
         attach();
       }, () => {
@@ -4006,7 +4036,7 @@ export {
   planCounts, pauseReasonText, escapeHtml, initTimelineInteraction, openAuditDetails, closedAuditDetails, openCompactSummaries, describeAction, firstSentence, withoutEngineNotes,
   partialSubtitle, renderState, receiveState, loadSelectedSession, finishLandingTop, finishCardKey, noteFinishCard, scrollTimelineToLatest,
   formatMarkdownText, hasMarkdownBlocks, hasMarkdownTable, legacyBullets, splitTableRow, renderCodeBox, textKey, unfoldedCode, shownFiles,
-  attachShotSlots, attachShotPicture, shotCache, shotGone, loadShotPicture, lastShotOf, capturedSectionHtml, RESUME_PROMPT,
+  attachShotSlots, attachShotPicture, shotCache, getCachedShot, setCachedShot, MAX_SHOT_CACHE, shotGone, loadShotPicture, lastShotOf, capturedSectionHtml, RESUME_PROMPT,
   setFollowTimeline, isFollowingTimeline, showTaskError, resetChatView, startTaskInner,
   loadSettings, autoSaveCurrentForm, openComboboxMenu, closeComboboxMenu, updateSelectedModel,
   pickComboboxModel, initEventListeners, initCombobox, initTabs, setDeveloperModeUI, resyncAgentState, followSavedSessionChanges

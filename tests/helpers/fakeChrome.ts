@@ -847,6 +847,9 @@ class World {
         case 'windowId':
           if (tab.windowId !== (want === -2 ? this.focusedWindowId : want)) return false;
           break;
+        case 'groupId':
+          if (tab.groupId !== want) return false;
+          break;
         case 'currentWindow':
         case 'lastFocusedWindow':
           if ((tab.windowId === this.focusedWindowId) !== want) return false;

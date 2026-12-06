@@ -123,10 +123,10 @@ test('a keyless server gets no Authorization and no placeholder key on the wire'
   assert.equal(JSON.stringify(sent.at(-1)?.body.messages).includes('unused'), false, 'the placeholder key is not in the body');
 });
 
-test('the factory sends today\'s body plus stream:false, and nothing else', async (t) => {
+test('the factory sends today\'s body plus stream:true, and nothing else', async (t) => {
   const sent = spy(t);
   await factoryCall('openai', 'gpt-4o-mini');
-  assert.deepEqual(sent[0].body, { model: 'gpt-4o-mini', temperature: 0.1, stream: false, messages: WIRE_MESSAGES });
+  assert.deepEqual(sent[0].body, { model: 'gpt-4o-mini', temperature: 0.1, stream: true, messages: WIRE_MESSAGES });
   // Every message is a plain string, in the order given, with the system prompt first.
   assert.equal(typeof sent[0].body.messages[0].content, 'string');
 });

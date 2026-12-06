@@ -45,7 +45,7 @@ function makeListener(): { dispatch: (action: string, payload?: any) => Promise<
   };
 }
 
-function domEl(spec: { tag: string; attrs?: Record<string, string>; value?: string }): any {
+function domEl(spec: { tag: string; attrs?: Record<string, string>; value?: string; editable?: boolean; labels?: Array<{ textContent: string }> }): any {
   const attrs = spec.attrs ?? {};
   const getAttribute = (name: string) => (name in attrs ? attrs[name] : null);
   return {
@@ -56,16 +56,16 @@ function domEl(spec: { tag: string; attrs?: Record<string, string>; value?: stri
     value: spec.value ?? '',
     disabled: false,
     readOnly: false,
-    isContentEditable: false,
+    isContentEditable: spec.editable === true,
     getAttribute,
     closest: () => null,
-    labels: null,
+    labels: spec.labels ?? null,
   };
 }
 
 // Every shape the classifier must tell apart: the three masked kinds by type, name, id and
 // autocomplete, the unmasked kinds, and the non-input elements that have no kind at all.
-const CASES: Array<{ name: string; spec: { tag: string; attrs?: Record<string, string>; value?: string } }> = [
+const CASES: Array<{ name: string; spec: { tag: string; attrs?: Record<string, string>; value?: string; editable?: boolean; labels?: Array<{ textContent: string }> } }> = [
   { name: 'password by type', spec: { tag: 'input', attrs: { type: 'password' } } },
   { name: 'password by name', spec: { tag: 'input', attrs: { name: 'password' } } },
   { name: 'password by id', spec: { tag: 'input', attrs: { id: 'signupPasswort' } } },
@@ -110,6 +110,16 @@ const CASES: Array<{ name: string; spec: { tag: string; attrs?: Record<string, s
   { name: 'input standalone card', spec: { tag: 'input', attrs: { name: 'card' } } },
   { name: 'button has no kind', spec: { tag: 'button' } },
   { name: 'select has no kind', spec: { tag: 'select' } },
+  { name: 'card by aria-label', spec: { tag: 'input', attrs: { name: 'number', 'aria-label': 'Card number' } } },
+  { name: 'cvv by placeholder', spec: { tag: 'input', attrs: { name: 'x1', placeholder: 'CVV' } } },
+  { name: 'otp by title', spec: { tag: 'input', attrs: { name: 'x2', title: 'One-time code' } } },
+  { name: 'card by associated label', spec: { tag: 'input', attrs: { name: 'n' }, labels: [{ textContent: 'Credit Card' }] } },
+  { name: 'contenteditable otp', spec: { tag: 'div', editable: true, attrs: { 'aria-label': 'Verification code' } } },
+  { name: 'contenteditable code editor', spec: { tag: 'div', editable: true, attrs: { role: 'textbox', 'aria-label': 'Editor code' } } },
+  { name: 'contenteditable numbered section code', spec: { tag: 'div', editable: true, attrs: { role: 'textbox', 'aria-label': 'Section 14 code' } } },
+  { name: 'contenteditable digit otp', spec: { tag: 'div', editable: true, attrs: { 'aria-label': '6-digit code' } } },
+  { name: 'role textbox card', spec: { tag: 'div', attrs: { role: 'textbox', 'aria-label': 'Card number' } } },
+  { name: 'non-input button aria-label card stays undefined', spec: { tag: 'button', attrs: { 'aria-label': 'Card number' } } },
 ];
 
 test('the content.js classifier matches perception.ts computeFieldKind on every case', async () => {  for (const { name, spec } of CASES) {
@@ -231,4 +241,27 @@ test('non-secret code/card fields stay fillable while real card and secret field
     const got = computeFieldKind(el, spec.tag, spec.attrs?.type ?? '');
     assert.equal(got, kind, `${spec.tag} ${JSON.stringify(spec.attrs)}: ${why} (got ${JSON.stringify(got)})`);
   }
+});
+
+test('C2: accessible labels, placeholders, titles, aria-labelledby and non-input holders classify accurately', () => {
+  const lblNode = { textContent: 'Security code' };
+  const docById: any = {
+    getElementById: (id: string) => (id === 'lbl-cvc' ? lblNode : null),
+    querySelector: (sel: string) => (sel === 'label[for="pan"]' ? { textContent: 'Card number' } : null),
+  };
+  const withDoc = (spec: Parameters<typeof domEl>[0]) => ({ ...domEl(spec), ownerDocument: docById });
+  assert.equal(computeFieldKind(withDoc({ tag: 'input', attrs: { name: 'number', 'aria-label': 'Card number' } }), 'input', 'text'), 'cc');
+  assert.equal(computeFieldKind(withDoc({ tag: 'input', attrs: { id: 'pan', name: 'n' } }), 'input', 'text'), 'cc');
+  assert.equal(computeFieldKind(withDoc({ tag: 'input', attrs: { 'aria-labelledby': 'lbl-cvc' } }), 'input', 'text'), 'otp');
+  assert.equal(computeFieldKind(withDoc({ tag: 'input', attrs: { placeholder: 'CVV' } }), 'input', 'text'), 'cc');
+  assert.equal(computeFieldKind(withDoc({ tag: 'input', attrs: { title: 'One-time code' } }), 'input', 'text'), 'otp');
+  assert.equal(computeFieldKind(withDoc({ tag: 'div', editable: true, attrs: { 'aria-label': 'Verification code' } }), 'div', ''), 'otp');
+  assert.equal(computeFieldKind(withDoc({ tag: 'div', editable: true, attrs: { role: 'textbox', 'aria-label': 'Editor code' } }), 'div', ''), undefined);
+  assert.equal(computeFieldKind(withDoc({ tag: 'div', editable: true, attrs: { role: 'textbox', 'aria-label': 'Section 14 code' } }), 'div', ''), undefined);
+  assert.equal(computeFieldKind(withDoc({ tag: 'div', editable: true, attrs: { 'aria-label': 'Python code' } }), 'div', ''), undefined);
+  assert.equal(computeFieldKind(withDoc({ tag: 'div', editable: true, attrs: { 'aria-label': 'Token counter' } }), 'div', ''), undefined);
+  assert.equal(computeFieldKind(withDoc({ tag: 'div', editable: true, attrs: { 'aria-label': '6-digit code' } }), 'div', ''), 'otp');
+  assert.equal(computeFieldKind(withDoc({ tag: 'div', editable: true, attrs: { 'aria-label': 'API token' } }), 'div', ''), 'otp');
+  assert.equal(computeFieldKind(withDoc({ tag: 'div', attrs: { role: 'textbox', 'aria-label': 'Card number' } }), 'div', ''), 'cc');
+  assert.equal(computeFieldKind(withDoc({ tag: 'button', attrs: { 'aria-label': 'Card number' } }), 'button', ''), undefined);
 });

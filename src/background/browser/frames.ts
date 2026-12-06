@@ -5,7 +5,7 @@ import { FRAME_AGENT_FILE } from './contentFiles.ts';
 export const TOP_FRAME = { frameId: 0 } as const;
 
 
-export const FRAME_ANSWER_MS = 1500;
+export const FRAME_ANSWER_MS = 4000;
 
 export interface EmbeddedFrame {
   frameId: number;
@@ -103,15 +103,27 @@ export async function embeddedFrames(tabId: number, port: FramePort = chromeFram
   return frames;
 }
 
-export async function readFrameTexts(tabId: number, port: FramePort = chromeFramePort()): Promise<Array<{ origin: string; text: string; links?: unknown[] }>> {
+export async function readFrameTextsDetailed(
+  tabId: number,
+  port: FramePort = chromeFramePort()
+): Promise<{ texts: Array<{ origin: string; text: string; links?: unknown[] }>; timedOutCount: number }> {
   const frames = (await embeddedFrames(tabId, port)).filter((f) => f.agent && isScriptableFrameUrl(f.href));
   const answers = await Promise.all(frames.map((f) => port.send(tabId, f, { action: 'FRAME_TEXT' }, FRAME_ANSWER_MS)));
-  const out: Array<{ origin: string; text: string; links?: unknown[] }> = [];
+  const texts: Array<{ origin: string; text: string; links?: unknown[] }> = [];
+  let timedOutCount = 0;
   answers.forEach((a) => {
-    const text = a && a.success && typeof a.text === 'string' ? a.text.trim() : '';
-    if (text) out.push({ origin: String(a.origin || 'another site'), text, ...(Array.isArray(a.links) && a.links.length ? { links: a.links } : {}) });
+    if (!a) {
+      timedOutCount++;
+      return;
+    }
+    const text = a.success && typeof a.text === 'string' ? a.text.trim() : '';
+    if (text) texts.push({ origin: String(a.origin || 'another site'), text, ...(Array.isArray(a.links) && a.links.length ? { links: a.links } : {}) });
   });
-  return out;
+  return { texts, timedOutCount };
+}
+
+export async function readFrameTexts(tabId: number, port: FramePort = chromeFramePort()): Promise<Array<{ origin: string; text: string; links?: unknown[] }>> {
+  return (await readFrameTextsDetailed(tabId, port)).texts;
 }
 
 export interface FrameMasks {
@@ -140,6 +152,7 @@ export async function maskEmbeddedFrames(tabId: number, port: FramePort = chrome
 
 export async function frameMasksHold(tabId: number, masks: FrameMasks, port: FramePort = chromeFramePort()): Promise<boolean> {
   const confirmed = masks.masked.filter((m) => m.path && masks.shownFramePaths.includes(m.path));
+  if (masks.shownFramePaths.length > 0 && confirmed.length < masks.shownFramePaths.length) return false;
   const answers = await Promise.all(confirmed.map((m) => port.send(tabId, m, { action: 'FRAME_MASK_CHECK', payload: { path: m.path } }, FRAME_ANSWER_MS)));
   return answers.every((a) => a && a.success === true);
 }

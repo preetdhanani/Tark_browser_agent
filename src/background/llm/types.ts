@@ -31,6 +31,7 @@ export interface CompletionOptions {
   thinkingConfig?: { thinkingBudget?: number; thinkingLevel?: 'LOW' | 'MEDIUM' | 'HIGH' };
   callbacks?: unknown;
   onUsage?: (usage: TokenUsage) => void;
+  onActivity?: () => void;
 }
 
 export interface TokenUsage {

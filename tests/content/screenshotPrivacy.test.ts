@@ -24,6 +24,7 @@ import assert from 'node:assert/strict';
 import {
   MASK_LAYER_ID,
   MASK_HOLD_TOLERANCE_PX,
+  EXTRA_SENSITIVE_FIELD_SELECTOR,
   describePoint,
   describePointElement,
   isInteractiveElement,
@@ -132,7 +133,8 @@ function fakeDoc(spec: { fields?: FakeEl[]; frames?: FakeEl[]; pointAt?: FakeEl 
       return byId.get(id) ?? null;
     },
     querySelectorAll(selector: string) {
-      if (selector === 'input, textarea') return spec.fields ?? [];
+      if (selector === 'input, textarea') return (spec.fields ?? []).filter((f) => f.tagName === 'INPUT' || f.tagName === 'TEXTAREA');
+      if (selector === EXTRA_SENSITIVE_FIELD_SELECTOR) return (spec.fields ?? []).filter((f) => f.tagName !== 'INPUT' && f.tagName !== 'TEXTAREA');
       if (selector === 'iframe') return spec.frames ?? [];
       return [];
     },
@@ -398,4 +400,28 @@ test('W2-C4: a named password field keeps its name and never gains its value', (
   const point = describePoint(doc, 100, 100);
   assert.match(point.what, /Password/);
   assert.ok(!point.what.includes('hunter2'), `the value must not appear next to the name: ${point.what}`);
+});
+
+test('C2: masked non-input holders are covered in screenshots and their text is redacted in describePoint', () => {
+  const otpBox = el('div', {
+    attrs: { role: 'textbox', 'aria-label': 'Verification code' },
+    textContent: '987654',
+    innerText: '987654',
+    rect: { left: 20, top: 30, width: 120, height: 28 }
+  });
+  const doc = fakeDoc({ fields: [otpBox], pointAt: otpBox });
+  const layer = maskSensitiveFields(doc) as unknown as FakeEl;
+  assert.ok(layer, 'masked role=textbox must produce a mask layer');
+  assert.equal(layer.children.length, 1);
+  assert.equal(layer.children[0].attrs['data-mask'], 'otp');
+  const point = describePoint(doc, 50, 40);
+  assert.equal(point.fieldKind, 'otp');
+  assert.ok(!point.what.includes('987654'), `secret text must not appear: ${point.what}`);
+});
+
+test('C3: describePoint reports unresolvable iframe coordinates cleanly', () => {
+  const iframe = el('iframe', { rect: { left: 10, top: 20, width: 300, height: 200 } });
+  const doc = fakeDoc({ pointAt: iframe });
+  const point = describePoint(doc, 50, 60);
+  assert.equal(point.frameUnresolvable, true);
 });

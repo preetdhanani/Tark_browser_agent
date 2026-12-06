@@ -377,3 +377,104 @@ test('CONTRACT-REMEMBER: an origin that is not approved still raises the card', 
   assert.equal(requests[0].targetOrigin, 'https://shop.test');
   assert.equal(cdpCommands.length, 0, 'and nothing dispatched');
 });
+
+test('NV1: press_key Space on a focused Pay submit button asks confirmation and runs only when approved', async (t) => {
+  const requests: any[] = [];
+  let approvedChoice = false;
+  const focusPay = {
+    success: true,
+    hasFocus: true,
+    tag: 'button',
+    type: 'submit',
+    role: 'button',
+    isSubmitControl: true,
+    formTarget: {},
+    formHasMaskedField: true,
+    formSubmitLabel: 'Pay now',
+    label: 'button "Pay now"',
+    text: 'Pay now',
+  };
+  const { server, cdpCommands } = withCheckout(t, {
+    confirm: async (req) => { requests.push(req); return approvedChoice; },
+  });
+  const origSendMessage = chrome.tabs.sendMessage;
+  chrome.tabs.sendMessage = ((tabId: any, msg: any, opts: any, cb: any) => {
+    const callback = typeof opts === 'function' ? opts : cb;
+    if (msg?.action === 'FOCUS_SECURITY') {
+      callback(focusPay);
+      return;
+    }
+    if (msg?.action === 'EFFECT_PROBE_BEGIN') {
+      callback({ success: true, url: PAGE_URL, focus: { ...focusPay, inputType: '' } });
+      return;
+    }
+    return origSendMessage(tabId, msg, opts, cb);
+  }) as any;
+
+  const declined = await server.callTool('press_key', { key: 'Space' });
+  assert.equal(declined.isError, true);
+  assert.equal(declined.text, `Error: ${CONFIRM_DECLINED_TEXT}`);
+  assert.equal(cdpCommands.filter((c) => c.type === 'keyDown').length, 0);
+
+  approvedChoice = true;
+  const approved = await server.callTool('press_key', { key: 'Space' });
+  assert.equal(approved.isError, undefined, approved.text);
+  assert.equal(cdpCommands.filter((c) => c.type === 'keyDown').length, 1);
+  assert.equal(requests.length, 2);
+});
+
+test('NV1: press_key Space in a focused text input inside a login form stays allowed', async (t) => {
+  const requests: any[] = [];
+  const focusInput = {
+    success: true,
+    hasFocus: true,
+    tag: 'input',
+    type: 'text',
+    role: 'textbox',
+    isSubmitControl: false,
+    formTarget: {},
+    formHasMaskedField: true,
+    formSubmitLabel: 'Sign in',
+    label: 'textbox "Username"',
+    text: '',
+  };
+  const { server, cdpCommands } = withCheckout(t, {
+    confirm: async (req) => { requests.push(req); return false; },
+  });
+  const origSendMessage = chrome.tabs.sendMessage;
+  chrome.tabs.sendMessage = ((tabId: any, msg: any, opts: any, cb: any) => {
+    const callback = typeof opts === 'function' ? opts : cb;
+    if (msg?.action === 'FOCUS_SECURITY') {
+      callback(focusInput);
+      return;
+    }
+    if (msg?.action === 'EFFECT_PROBE_BEGIN') {
+      callback({ success: true, url: PAGE_URL, focus: { ...focusInput, inputType: 'text' } });
+      return;
+    }
+    return origSendMessage(tabId, msg, opts, cb);
+  }) as any;
+
+  const res = await server.callTool('press_key', { key: 'Space' });
+  assert.equal(res.isError, undefined, res.text);
+  assert.equal(requests.length, 0, 'Space in a text input must not trigger confirmation');
+  assert.equal(cdpCommands.filter((c) => c.type === 'keyDown').length, 1);
+});
+
+test('NV1: press_key Space while focus is inside an iframe is refused', async (t) => {
+  const { server, cdpCommands } = withCheckout(t);
+  const origSendMessage = chrome.tabs.sendMessage;
+  chrome.tabs.sendMessage = ((tabId: any, msg: any, opts: any, cb: any) => {
+    const callback = typeof opts === 'function' ? opts : cb;
+    if (msg?.action === 'FOCUS_SECURITY') {
+      callback({ success: true, hasFocus: true, tag: 'iframe', label: 'iframe' });
+      return;
+    }
+    return origSendMessage(tabId, msg, opts, cb);
+  }) as any;
+
+  const res = await server.callTool('press_key', { key: 'Space' });
+  assert.equal(res.isError, true);
+  assert.match(res.text, /embedded frame/);
+  assert.equal(cdpCommands.length, 0);
+});

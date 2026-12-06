@@ -95,7 +95,7 @@ export function customModelsUrl(protocol: ProviderProtocol, baseUrl: string | un
   return protocol === 'anthropic' ? `${base}/v1/models` : `${base}/models`;
 }
 
-const DEFAULT_MAX_TOKENS = 8192;
+export const DEFAULT_MAX_TOKENS = 16384;
 
 export function maxTokensOf(settings: LlmSettings): number {
   return Number(settings.maxTokens) > 0 ? Number(settings.maxTokens) : DEFAULT_MAX_TOKENS;
@@ -134,18 +134,44 @@ export function timeoutSourceOf(settings: LlmSettings): string {
   return provider === 'nvidia' ? 'the NVIDIA default timeout' : 'the default timeout';
 }
 
-export function isLoopbackHost(host: string): boolean {
+export function stripHostPort(host: string): string {
   let h = String(host || '').toLowerCase().trim().replace(/\.$/, '');
   const bracketed = /^\[(.+)\](?::\d+)?$/.exec(h);
-  if (bracketed) {
-    h = bracketed[1];
-  } else {
-    const only = h.indexOf(':');
-    if (only !== -1 && h.indexOf(':', only + 1) === -1) h = h.slice(0, only);
-  }
+  if (bracketed) return bracketed[1];
+  const only = h.indexOf(':');
+  if (only !== -1 && h.indexOf(':', only + 1) === -1) h = h.slice(0, only);
+  return h;
+}
+
+export function parseIpv4Octets(host: string): number[] | null {
+  const parts = host.split('.');
+  if (parts.length !== 4 || !parts.every((p) => /^\d{1,3}$/.test(p))) return null;
+  const octets = parts.map(Number);
+  return octets.some((n) => n < 0 || n > 255) ? null : octets;
+}
+
+export function isLoopbackHost(host: string): boolean {
+  const h = stripHostPort(host);
   if (!h) return false;
   if (h === 'localhost' || h.endsWith('.localhost')) return true;
-  if (/^127\./.test(h)) return true;
   if (h === '::1') return true;
-  return false;
+  const octets = parseIpv4Octets(h);
+  return octets !== null && octets[0] === 127;
+}
+
+export function insecureHttpKeyError(
+  baseUrl: string | undefined | null,
+  apiKey: string | undefined | null,
+  opts: { label?: string; allowInsecureHttp?: boolean; keyMode?: 'apiKey' | 'required' | 'optional' | 'none' } = {}
+): string | null {
+  const origin = endpointOriginOf(baseUrl);
+  if (!origin || !origin.startsWith('http:')) return null;
+  const key = String(apiKey || '').trim();
+  const host = endpointHostOf(baseUrl) || '';
+  if (opts.keyMode === 'none' || !key || isLoopbackHost(host) || opts.allowInsecureHttp === true) {
+    return null;
+  }
+  const target = opts.label || host || 'this endpoint';
+  const optIn = opts.allowInsecureHttp === false ? ' or tick "Allow insecure http" in the provider dialog.' : ' instead.';
+  return `${target} is configured over plain HTTP (${origin}), which would send the API key unencrypted. Use https://, or a loopback address (localhost, 127.0.0.1),${optIn}`;
 }

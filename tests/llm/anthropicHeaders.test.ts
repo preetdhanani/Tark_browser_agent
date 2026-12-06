@@ -39,7 +39,7 @@ test('the request goes to /v1/messages with the four headers the old client sent
   assert.deepEqual(Object.keys(headers).sort(), ['anthropic-dangerous-direct-browser-access', 'anthropic-version', 'content-type', 'x-api-key']);
 });
 
-test('the body is the old body plus stream:false, and nothing else', async (t) => {
+test('the body is the old body plus stream:true, and max_tokens 16384 by default', async (t) => {
   const sent = spyFetch(t);
   await generateCompletion(SETTINGS, TURNS, 'SYS');
 
@@ -51,22 +51,22 @@ test('the body is the old body plus stream:false, and nothing else', async (t) =
       { role: 'assistant', content: 'prev' },
       { role: 'user', content: 'next' }
     ],
-    max_tokens: 8192,
+    max_tokens: 16384,
     temperature: 0.1,
-    stream: false
+    stream: true
   });
 });
 
-test('max_tokens is 8192 unless settings.maxTokens is a positive number', async (t) => {
+test('max_tokens is 16384 unless settings.maxTokens is a positive number', async (t) => {
   const sent = spyFetch(t);
   const maxTokens = async (value: unknown) => {
     await generateCompletion({ ...SETTINGS, maxTokens: value as number }, TURNS, 'SYS');
     return sent.at(-1)?.body.max_tokens;
   };
-  assert.equal(await maxTokens(undefined), 8192);
-  assert.equal(await maxTokens(0), 8192);
-  assert.equal(await maxTokens(-5), 8192);
-  assert.equal(await maxTokens('nonsense'), 8192);
+  assert.equal(await maxTokens(undefined), 16384);
+  assert.equal(await maxTokens(0), 16384);
+  assert.equal(await maxTokens(-5), 16384);
+  assert.equal(await maxTokens('nonsense'), 16384);
   assert.equal(await maxTokens(1024), 1024);
   assert.equal(await maxTokens('2048'), 2048, 'a number saved as text');
   // The SDK refuses a non-streaming request that "may take longer than 10 minutes" (above about 21,333 tokens) unless it

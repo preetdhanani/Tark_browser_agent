@@ -248,27 +248,31 @@ test('6. read_page is stateless: the part the request names, the same text for t
   };
   const executor = new ActionExecutor(undefined, fakeWindow as any);
 
-  const first = await executor.execute({ action: 'read_page' });
+  const defaultRead = await executor.execute({ action: 'read_page' });
+  assert.equal(defaultRead.success, true);
+  assert.equal(defaultRead.result.parts, 1, 'an ~8000-character text fits in 1 part at default PAGE_TEXT_PART = 8000 (M2)');
+
+  const first = await executor.execute({ action: 'read_page', max_chars: 3000 });
   assert.equal(first.success, true);
   const firstPos = first.message.match(/^Page text \(part 1 of (\d+), chars 1-(\d+) of (\d+), next: read_page with part 2\):/);
   assert.ok(firstPos, `the first read says it is part 1 of n and how to go on: ${first.message.slice(0, 120)}`);
-  assert.equal(Number(firstPos[1]), 3, 'an 8000-character text is read in three parts of at most 3000');
+  assert.equal(Number(firstPos[1]), 3, 'an 8000-character text with max_chars=3000 is read in three parts of at most 3000');
   assert.equal(first.result.pageText, longText.slice(0, Number(firstPos[2])));
   assert.deepEqual([first.result.part, first.result.parts], [1, 3]);
 
-  const again = await executor.execute({ action: 'read_page', part: 1 });
+  const again = await executor.execute({ action: 'read_page', part: 1, max_chars: 3000 });
   assert.equal(again.result.pageText, first.result.pageText, 'part 1 again is part 1: no hidden cursor');
 
-  const second = await executor.execute({ action: 'read_page', part: 2 });
+  const second = await executor.execute({ action: 'read_page', part: 2, max_chars: 3000 });
   const secondPos = second.message.match(/part 2 of 3, chars (\d+)-(\d+) of \d+, next: read_page with part 3/);
   assert.ok(secondPos, second.message.slice(0, 120));
   assert.equal(second.result.pageText, longText.slice(Number(secondPos[1]) - 1, Number(secondPos[2])));
 
-  const third = await executor.execute({ action: 'read_page', part: 3 });
+  const third = await executor.execute({ action: 'read_page', part: 3, max_chars: 3000 });
   assert.match(third.message, new RegExp(`part 3 of 3, chars \\d+-${longText.length} of ${longText.length}, end of the text`));
   assert.equal([first, second, third].map((r) => r.result.pageText).join(' '), longText, 'the parts are the whole text');
 
-  const past = await executor.execute({ action: 'read_page', part: 4 });
+  const past = await executor.execute({ action: 'read_page', part: 4, max_chars: 3000 });
   assert.equal(past.success, false);
   assert.match(past.error, /has only 3 parts, so there is no part 4/);
   for (const bad of [0, -1, 1.5, 'two']) {
@@ -340,8 +344,8 @@ test('8. read_page pages the whole extracted text, past the snapshot cap, and ev
 });
 
 test('9. read_page with element_id pages a long element text instead of cutting it', async () => {
-  const long = Array.from({ length: 120 }, (_, i) => `Result ${i + 1} title and abstract words`).join('\n');
-  assert.ok(long.length > 3000);
+  const long = Array.from({ length: 260 }, (_, i) => `Result ${i + 1} title and abstract words`).join('\n');
+  assert.ok(long.length > 8000);
   const elements = new Map<number, any>([[3, { innerText: long }]]);
   const fakeWindow = { location: { href: 'https://arxiv.test/search' }, domCompressor: { getElement: (id: number) => elements.get(id) || null } };
   const executor = new ActionExecutor({ contains: () => true } as any, fakeWindow as any);

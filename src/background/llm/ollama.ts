@@ -1,10 +1,11 @@
 import { Logger } from '../../shared/logger.ts';
 import { ProviderError, classifyProviderFailure, describeOllamaFailure } from './errors.ts';
-import { baseUrlOf, modelOf } from './settings.ts';
+import { watchFetch } from './factory.ts';
+import { baseUrlOf, endpointOriginOf, modelOf } from './settings.ts';
+import { OllamaParseError, readOllamaStream } from './stream.ts';
 import { getEffectiveContextWindow } from './models.ts';
-import { usageOfOllama } from './usage.ts';
 import { toOllamaMessage } from './index.ts';
-import type { ChatTurn, CompletionOptions, LlmSettings } from './types.ts';
+import type { ChatTurn, CompletionOptions, LlmSettings, TokenUsage } from './types.ts';
 
 const DEFAULT_BASE_URL = 'http://localhost:11434';
 const DEFAULT_MODEL = 'qwen2.5:14b';
@@ -74,14 +75,19 @@ export async function callOllama(
   let fetchFailed = false;
   let foreignLine: string | undefined;
   let retryAfterMs: number | undefined;
+  const watch = watchFetch({ refuseForeignRedirects: endpointOriginOf(baseUrl) || undefined });
 
   try {
-    let data: any;
+    let content = '';
+    let thinking = '';
+    let usage: TokenUsage | undefined;
+    let doneReason: string | undefined;
+    let promptEvalCount: number | undefined;
     for (let retries = 0; ; retries++) {
-      const payload: Record<string, unknown> = {
+      const payload: Record<string, string | number | boolean | object> = {
         model,
         messages: formattedMessages,
-        stream: false,
+        stream: true,
         options: {
           temperature: settings.temperature ?? 0.1,
           num_ctx: numCtx,
@@ -93,7 +99,7 @@ export async function callOllama(
 
       let response: Response;
       try {
-        response = await fetch(url, {
+        response = await watch.fetch(url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
@@ -127,50 +133,22 @@ export async function callOllama(
         throw error;
       }
 
-      const text = await response.text();
-      rawBody = text;
-      const firstLine = text.slice(0, FIRST_LINE_LIMIT).split('\n')[0].trim();
-      if (isForeignLine(firstLine)) foreignLine = firstLine;
-
-      if (text.includes('\n')) {
-        const lines = text.trim().split('\n');
-        let joinedContent = '';
-        let joinedThinking = '';
-        let lastData: any = {};
-        let parsedAny = false;
-        for (const line of lines) {
-          let parsed: any;
-          try {
-            parsed = JSON.parse(line);
-          } catch {
-            continue;
+      try {
+        const res = await readOllamaStream(response, options.onActivity);
+        rawBody = res.raw;
+        content = res.content;
+        thinking = res.thinking;
+        usage = res.usage;
+        doneReason = res.doneReason;
+        promptEvalCount = res.promptEvalCount;
+      } catch (parseErr) {
+        if (parseErr instanceof OllamaParseError) {
+          const firstLine = parseErr.rawLine.slice(0, FIRST_LINE_LIMIT).trim();
+          if (firstLine && (isForeignLine(firstLine) || !firstLine.startsWith('{'))) {
+            foreignLine = firstLine;
           }
-          parsedAny = true;
-          lastData = parsed;
-          if (typeof parsed?.error === 'string' && parsed.error) throw new Error(parsed.error);
-          if (parsed.message?.content) joinedContent += parsed.message.content;
-          if (parsed.message?.thinking) joinedThinking += parsed.message.thinking;
         }
-        if (!parsedAny) {
-          foreignLine = foreignLine ?? firstLine;
-          throw new Error(`Failed to parse Ollama reply: ${excerptOf(text)}`);
-        }
-        data = {
-          message: {
-            content: joinedContent,
-            thinking: joinedThinking
-          },
-          done_reason: lastData.done_reason,
-          prompt_eval_count: lastData.prompt_eval_count,
-          eval_count: lastData.eval_count
-        };
-      } else {
-        try {
-          data = JSON.parse(text);
-        } catch (parseError) {
-          throw new Error(`Failed to parse Ollama reply: ${parseError}`);
-        }
-        if (typeof data?.error === 'string' && data.error) throw new Error(data.error);
+        throw parseErr;
       }
       break;
     }
@@ -178,26 +156,24 @@ export async function callOllama(
     if (signal?.aborted) throw signal.reason;
 
     const elapsed = Date.now() - startTime;
-    const usage = usageOfOllama(data);
     if (usage) options.onUsage?.(usage);
 
-    const message = data?.message || {};
-    const text = message.content || '';
-    const reasoning = message.thinking || '';
-    const content = text.trim() ? text : (typeof reasoning === 'string' && reasoning.trim() ? reasoning : '');
+    const text = content || '';
+    const reasoning = thinking || '';
+    const finalText = text.trim() ? text : (typeof reasoning === 'string' && reasoning.trim() ? reasoning : '');
 
-    if (data.done_reason === 'length') {
+    if (doneReason === 'length') {
       Logger.warn('ApiClients', `[OLLAMA_TRUNCATED] Model [${model}] hit the ${numPredict === undefined ? 'generation' : `${numPredict}-token generation`} cap mid-answer. The reply is incomplete; raise ollamaNumPredict if this repeats.`);
     }
-    if (typeof data.prompt_eval_count === 'number' && data.prompt_eval_count > numCtx * 0.9) {
-      Logger.warn('ApiClients', `[OLLAMA_CTX_PRESSURE] Prompt used ${data.prompt_eval_count} of ${numCtx} context tokens. Ollama truncates from the front, which drops the system prompt first - raise ollamaNumCtx.`);
+    if (typeof promptEvalCount === 'number' && promptEvalCount > numCtx * 0.9) {
+      Logger.warn('ApiClients', `[OLLAMA_CTX_PRESSURE] Prompt used ${promptEvalCount} of ${numCtx} context tokens. Ollama truncates from the front, which drops the system prompt first - raise ollamaNumCtx.`);
     }
-    if (!content) {
-      Logger.warn('ApiClients', `[OLLAMA_EMPTY] Model [${model}] returned no usable text (done_reason=${data.done_reason || 'unknown'}). The reply had ${text.length} content chars and ${typeof reasoning === 'string' ? reasoning.length : 0} thinking chars.`);
+    if (!finalText) {
+      Logger.warn('ApiClients', `[OLLAMA_EMPTY] Model [${model}] returned no usable text (done_reason=${doneReason || 'unknown'}). The reply had ${text.length} content chars and ${typeof reasoning === 'string' ? reasoning.length : 0} thinking chars.`);
     }
 
-    Logger.debug('ApiClients', `[NETWORK] 200 OK (${elapsed}ms) - Output length: ${content.length} chars`);
-    return content;
+    Logger.debug('ApiClients', `[NETWORK] 200 OK (${elapsed}ms) - Output length: ${finalText.length} chars`);
+    return finalText;
   } catch (error) {
     const inner = describeOllamaFailure(error, { url, model, rawBody, fetchFailed, foreignLine });
     if (!signal?.aborted) Logger.error('OllamaClient', `[NETWORK] Failed connection to Ollama at ${url}`, inner);

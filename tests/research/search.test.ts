@@ -129,3 +129,18 @@ test('webSearch needs a query', async () => {
   assert.equal(out.isError, true);
   assert.match(out.text, /needs a query/);
 });
+
+test('webSearch refuses opaqueredirect on both DuckDuckGo and SearXNG without following redirects', async () => {
+  const redirectImpl = (async () => {
+    const res = new Response(null, { status: 200 });
+    Object.defineProperty(res, 'type', { value: 'opaqueredirect' });
+    Object.defineProperty(res, 'status', { value: 0 });
+    return res;
+  }) as unknown as typeof fetch;
+  const ddg = await webSearch({ query: 'test' }, DDG, { fetchImpl: redirectImpl });
+  assert.equal(ddg.isError, true);
+  assert.match(ddg.text, /web_search does not follow redirects/);
+  const searx = await webSearch({ query: 'test' }, SEARX, { fetchImpl: redirectImpl });
+  assert.equal(searx.isError, true);
+  assert.match(searx.text, /web_search does not follow redirects/);
+});

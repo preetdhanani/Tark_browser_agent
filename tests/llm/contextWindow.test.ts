@@ -56,10 +56,10 @@ test('Ollama: /api/show, then the family table, then num_ctx of Settings', async
   assert.deepEqual(await getEffectiveContextWindow({ provider: 'ollama', model: 'mystery', baseUrl: 'http://o.test', ollamaNumCtx: 8192 }), { tokens: 8192, source: 'default' });
 });
 
-test('num_ctx is a fallback for Ollama only: a cloud or custom model falls back to 256K', async (t) => {
+test('num_ctx is a fallback for Ollama only: a cloud or custom model falls back to 128K', async (t) => {
   spyFetch(t, () => { throw new Error('no request expected'); });
   assert.deepEqual(await getEffectiveContextWindow({ provider: 'openrouter', model: 'x/y', ollamaNumCtx: 8192 }), { tokens: DEFAULT_CONTEXT_WINDOW, source: 'default' });
-  assert.deepEqual(await getEffectiveContextWindow({ provider: 'lisa', model: 'lisa-pro', ollamaNumCtx: 8192, customProviders: {} as any }), { tokens: 262144, source: 'default' });
+  assert.deepEqual(await getEffectiveContextWindow({ provider: 'lisa', model: 'lisa-pro', ollamaNumCtx: 8192, customProviders: {} as any }), { tokens: 128000, source: 'default' });
 });
 
 test('known 1M cloud models (like NVIDIA Nemotron 3.5) get their 1M window estimate when the provider omits it', async (t) => {

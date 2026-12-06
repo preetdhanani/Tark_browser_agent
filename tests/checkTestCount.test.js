@@ -81,3 +81,23 @@ test('verify.mjs and CI run the same gate steps in order, building dist/ and zip
     assert.ok(idx >= 0 && idx < testIndex, `${artifactStep} must run before test so artifact guards are active`);
   }
 });
+
+test('checkTestCount fails when a test fails even if total test count meets the floor', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tark-red-suite-'));
+  try {
+    fs.mkdirSync(path.join(tmp, 'tests'), { recursive: true });
+    fs.mkdirSync(path.join(tmp, 'scripts'), { recursive: true });
+    fs.copyFileSync(path.join(ROOT, 'scripts', 'checkTestCount.mjs'), path.join(tmp, 'scripts', 'checkTestCount.mjs'));
+    fs.writeFileSync(path.join(tmp, 'tests', 'test-count-floor.json'), JSON.stringify({ floor: 1 }));
+    fs.writeFileSync(path.join(tmp, 'tests', 'red.test.js'), "import test from 'node:test'; import assert from 'node:assert/strict'; test('boom', () => assert.equal(1, 2));\n");
+    let exitCode = 0;
+    try {
+      execFileSync(process.execPath, [path.join(tmp, 'scripts', 'checkTestCount.mjs')], { cwd: tmp, encoding: 'utf8', env: cleanGitEnv(path.dirname(tmp)) });
+    } catch (err) {
+      exitCode = err.status ?? 1;
+    }
+    assert.notEqual(exitCode, 0, 'checkTestCount must exit non-zero when a test fails');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

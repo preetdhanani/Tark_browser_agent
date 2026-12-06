@@ -1,20 +1,24 @@
 import { Logger } from '../../shared/logger.ts';
 import { callAgentRouter } from './agentRouter.ts';
+import { callAnthropicWithTools } from './anthropicTools.ts';
 import { withDeadline } from './deadline.ts';
-import { GEMINI_EMPTY_TEXT, ProviderError, assertApiKey, classifyProviderFailure, describeAgentRouterFailure, describeCustomFailure, describeFailure, describeOllamaFailure, retryAfterOf, wrapAgentRouterFailure, wrapCustomFailure, wrapFailure } from './errors.ts';
-import { assertSecureCustomTransport, createCustomProviderCall, createProviderCall, toLangChainMessages } from './factory.ts';
+import { GEMINI_EMPTY_TEXT, ProviderError, assertApiKey, classifyProviderFailure, describeAgentRouterFailure, describeCustomFailure, describeFailure, describeOllamaFailure, retryAfterOf, scrubKey, wrapAgentRouterFailure, wrapCustomFailure, wrapFailure } from './errors.ts';
+import { assertSecureCustomTransport, assertSecureEndpointTransport, createCustomProviderCall, createProviderCall, toLangChainMessages, watchFetch } from './factory.ts';
 import type { ProviderCall } from './factory.ts';
+import { callGeminiWithTools } from './geminiTools.ts';
 import { callOllama } from './ollama.ts';
-import { NVIDIA_BASE_URL, baseUrlOf, getApiKey, normalizeCustomOpenaiBase, normalizeNvidiaBaseUrl, providerOf, timeoutMsOf, timeoutSourceOf, withV1 } from './settings.ts';
+import { NVIDIA_BASE_URL, baseUrlOf, endpointOriginOf, getApiKey, maxTokensOf, normalizeCustomOpenaiBase, normalizeNvidiaBaseUrl, providerOf, timeoutMsOf, timeoutSourceOf, withV1 } from './settings.ts';
+import { readOllamaStream, readOpenAiStream } from './stream.ts';
 import { getEffectiveContextWindow } from './models.ts';
 import { NO_PATCH, applyEffortPatch, effortPatch, effortSupportOf, geminiThinkingConfig, learnValuesFromError, nearestSupportedLevel, ollamaThink, openaiReasoningBody, refusedEffortField, registryDialect, rememberRefused, resolveEffortSupport } from './effort.ts';
 import type { EffortLevel, EffortPatch, EffortSupport } from './effort.ts';
 import { isChatProvider } from './types.ts';
-import { usageOfMessage, usageOfOllama, usageOfOpenAI } from './usage.ts';
+import { usageOfMessage } from './usage.ts';
 import type { ChatProvider, ChatTurn, CompletionOptions, LlmSettings, TokenUsage } from './types.ts';
 
 export { fetchAvailableModels, getFallbackModels } from './models.ts';
 export { ProviderTimeoutError, isUserAbort, userAbortReason } from './deadline.ts';
+export { DEFAULT_MAX_TOKENS } from './settings.ts';
 export { usageOfMessage, usageOfOllama, usageOfOpenAI } from './usage.ts';
 export type { ChatTurn, CompletionOptions, LlmSettings, TokenUsage } from './types.ts';
 
@@ -39,7 +43,12 @@ export interface ToolReply {
   usage?: TokenUsage;
 }
 
-const OPENAI_TOOL_PROVIDERS = ['openai', 'openai_compatible', 'openrouter', 'groq', 'nvidia', 'agent_router', 'anthropic'];
+const OPENAI_TOOL_PROVIDERS = ['openai', 'openai_compatible', 'openrouter', 'groq', 'nvidia', 'agent_router'];
+const REASONING_DETAILS_REFUSED = new Set<string>();
+
+export function resetToolClientCaches(): void {
+  REASONING_DETAILS_REFUSED.clear();
+}
 
 export async function callProviderWithTools(
   providerId: string,
@@ -62,21 +71,28 @@ export async function callProviderWithTools(
   const level = effort ? nearestSupportedLevel(asked, effort.levels) : 'auto';
   const thinks = effort !== null && effort.dialect !== 'none' && level !== 'auto';
 
-  return withDeadline({ provider: providerId, timeoutMs: timeoutMsOf(settings), signal: options.signal, source: timeoutSourceOf(settings) }, async (callSignal): Promise<ToolReply> => {
+  return withDeadline({ provider: providerId, timeoutMs: timeoutMsOf(settings), signal: options.signal, source: timeoutSourceOf(settings) }, async (callSignal, touch): Promise<ToolReply> => {
     if (providerId === 'ollama') {
-      return callOllamaWithTools(settings, formattedMessages, options.tools, toolChoice, callSignal, thinks ? { support: effort!, level } : null);
+      return callOllamaWithTools(settings, formattedMessages, options.tools, toolChoice, callSignal, thinks ? { support: effort!, level } : null, touch);
+    }
+    if (providerId === 'anthropic' || custom?.protocol === 'anthropic') {
+      return callAnthropicWithTools(settings, formattedMessages, options.tools, toolChoice, providerId, callSignal, thinks ? { support: effort!, level } : null, touch);
+    }
+    if (providerId === 'gemini') {
+      const thinkingConfig = thinks ? geminiThinkingConfig(effort!.dialect, level, effort!.values) : undefined;
+      return callGeminiWithTools(settings, formattedMessages, options.tools, toolChoice, callSignal, thinks ? { support: effort!, level } : null, thinkingConfig, touch);
     }
     if (OPENAI_TOOL_PROVIDERS.includes(providerId) || custom?.protocol === 'openai') {
-      return callOpenAICompatibleWithTools(settings, formattedMessages, options.tools, toolChoice, providerId, callSignal, thinks ? { support: effort!, level } : null);
+      return callOpenAICompatibleWithTools(settings, formattedMessages, options.tools, toolChoice, providerId, callSignal, thinks ? { support: effort!, level } : null, touch);
     }
     const thinkingConfig = thinks ? geminiThinkingConfig(effort!.dialect, level, effort!.values) : undefined;
     try {
-      const reply = await callWithPromptEngineering(settings, formattedMessages, options.tools, callSignal, thinkingConfig);
+      const reply = await callWithPromptEngineering(settings, formattedMessages, options.tools, callSignal, thinkingConfig, touch);
       return { ...reply, effortSent: thinkingConfig ? { dialect: effort!.dialect, level, source: effort!.source, fields: { thinkingConfig } } : null };
     } catch (error: any) {
       if (!thinkingConfig || callSignal.aborted || !refusedEffortField(error?.status, String(error?.message || ''), { thinkingConfig, thinkingBudget: 1, thinkingLevel: 1, thinking_config: 1, thinking_budget: 1, thinking_level: 1, thinking: 1 })) throw error;
       rememberRefused(effortSettings);
-      return { ...await callWithPromptEngineering(settings, formattedMessages, options.tools, callSignal, undefined), effortSent: null };
+      return { ...await callWithPromptEngineering(settings, formattedMessages, options.tools, callSignal, undefined, touch), effortSent: null };
     }
   });
 }
@@ -138,8 +154,8 @@ export async function generateCompletion(
 
   const startedAt = Date.now();
   try {
-    return await withDeadline({ provider, timeoutMs, signal: options.signal, source: timeoutSourceOf(settings) }, (callSignal) =>
-      callProvider(provider, settings, messages, systemPrompt, { ...options, signal: callSignal }));
+    return await withDeadline({ provider, timeoutMs, signal: options.signal, source: timeoutSourceOf(settings) }, (callSignal, touch) =>
+      callProvider(provider, settings, messages, systemPrompt, { ...options, signal: callSignal, onActivity: touch }));
   } catch (error) {
     Logger.warn('ApiClients', `[NETWORK_ABORTED] Completion via [${provider}] ended after ${Date.now() - startedAt}ms: ${error instanceof Error ? error.message : String(error)}`);
     throw error;
@@ -228,7 +244,8 @@ async function callOllamaWithTools(
   tools: any[] | undefined,
   toolChoice: 'auto' | 'none',
   signal: AbortSignal,
-  effort: CallEffort | null
+  effort: CallEffort | null,
+  onActivity?: () => void
 ): Promise<ToolReply> {
   ;(tools || []).forEach(assertToolSchema);
   const baseUrl = (baseUrlOf(settings) || 'http://localhost:11434').replace(/\/+$/, '');
@@ -251,11 +268,12 @@ async function callOllamaWithTools(
     messages: toOllamaMessages(messages),
     tools: ollamaTools,
     tool_choice: toolChoice === 'none' ? 'none' : 'auto',
-    stream: false,
+    stream: true,
     options: { temperature: 0.1, num_ctx: numCtx, ...(numPredict ? { num_predict: numPredict } : {}) }
   };
   const think = effort ? ollamaThink(effort.support.dialect, effort.level, effort.support.values) : undefined;
-  const post = (body: object) => fetch(url, {
+  const watch = watchFetch({ refuseForeignRedirects: endpointOriginOf(baseUrl) || undefined });
+  const post = (body: object) => watch.fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -282,28 +300,20 @@ async function callOllamaWithTools(
     );
   }
 
-  const data = await response.json();
-  if (typeof data?.error === 'string' && data.error) throw new Error(data.error);
-  const message = data.message || {};
-  const reasoning = typeof message.thinking === 'string' && message.thinking ? message.thinking : undefined;
-  const usage = usageOfOllama(data);
+  const parsed = await readOllamaStream(response, onActivity);
+  const reasoning = parsed.thinking ? parsed.thinking : undefined;
+  const usage = parsed.usage;
 
-  if (message.tool_calls && message.tool_calls.length > 0) {
+  if (parsed.toolCalls.length > 0) {
     return {
-      tool_calls: message.tool_calls.map((tc: any, i: number) => ({
-        id: tc.id || `call_${i}`,
-        function: {
-          name: tc.function.name,
-          arguments: JSON.stringify(tc.function.arguments)
-        }
-      })),
+      tool_calls: parsed.toolCalls,
       reasoning,
       effortSent: sent,
       ...(usage ? { usage } : {})
     };
   }
 
-  return { text: message.content || '', reasoning, effortSent: sent, ...(usage ? { usage } : {}) };
+  return { text: parsed.content || '', reasoning, effortSent: sent, ...(usage ? { usage } : {}) };
 }
 
 function sentValueOf(fields: Record<string, any>): string {
@@ -329,7 +339,8 @@ async function callOpenAICompatibleWithTools(
   toolChoice: 'auto' | 'none',
   providerId: string,
   signal: AbortSignal,
-  effort: CallEffort | null
+  effort: CallEffort | null,
+  onActivity?: () => void
 ): Promise<ToolReply> {
   ;(tools || []).forEach(assertToolSchema);
   const baseUrl = toolBaseUrlOf(settings, providerId);
@@ -337,6 +348,7 @@ async function callOpenAICompatibleWithTools(
 
   const custom = settings.customProviders?.[providerId];
   if (custom) assertSecureCustomTransport(custom, getApiKey(settings, providerId));
+  else assertSecureEndpointTransport(baseUrl, getApiKey(settings, providerId), providerId);
 
   const openaiTools = (tools || []).map(t => ({
     type: 'function',
@@ -347,19 +359,32 @@ async function callOpenAICompatibleWithTools(
     }
   })) || [];
 
+  const endpointKey = `${providerId}|${url}|${String(settings.model || '')}`;
+  const stripReasoning = providerId === 'nvidia' || REASONING_DETAILS_REFUSED.has(endpointKey);
+  const typedMessages = withTypedToolCalls(messages);
+  const preparedMessages = stripReasoning ? typedMessages.map(withoutReasoningDetails) : typedMessages;
+  const outgoingHasReasoningDetails = preparedMessages.some((m) => m && 'reasoning_details' in m);
+
   const openaiReasoner = providerId === 'openai' && registryDialect('openai', String(settings.model || '')) === 'openai';
+  const maxOut = maxTokensOf(settings);
   const payload: Record<string, unknown> = {
     model: settings.model,
-    messages: providerId === 'openrouter' ? withTypedToolCalls(messages) : withTypedToolCalls(messages).map(withoutReasoningDetails),
+    messages: preparedMessages,
     tools: openaiTools,
     tool_choice: toolChoice === 'none' ? 'none' : 'auto',
-    ...(openaiReasoner ? { max_completion_tokens: 8192 } : { temperature: 0.1, max_tokens: 8192 })
+    stream: true,
+    ...(openaiReasoner ? { max_completion_tokens: maxOut } : { temperature: 0.1, max_tokens: maxOut })
   };
 
   const apiKey = getApiKey(settings, providerId);
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (custom?.keyMode !== 'none') headers.Authorization = `Bearer ${apiKey}`;
-  const post = (body: object) => fetch(url, {
+  const watch = watchFetch({
+    apiKey: custom?.keyMode === 'none' ? '' : apiKey,
+    keepReply: true,
+    refuseForeignRedirects: endpointOriginOf(url) || undefined
+  });
+  const post = (body: object) => watch.fetch(url, {
     method: 'POST',
     headers,
     body: JSON.stringify(body),
@@ -370,24 +395,35 @@ async function callOpenAICompatibleWithTools(
   let current: CallEffort | null = custom ? null : effort;
   let response: Response;
   let sent: ToolReply['effortSent'] = null;
-  for (let attempt = 0; ; attempt++) {
+  let strippedByRetry = false;
+  let effortAttempts = 0;
+  for (;;) {
     const patch = current ? openaiEffortPatch(providerId, current) : null;
     const fields = patch ? patch.set : {};
     sent = current && Object.keys(fields).length ? { dialect: current.support.dialect, level: current.level, source: current.support.source, fields } : null;
     response = await post(patch ? applyEffortPatch(payload, patch) : payload);
-    if (response.ok || !sent || attempt >= 2) break;
-    const text = await response.clone().text();
+    if (response.ok) break;
+    const text = watch.body() ?? await response.clone().text();
+    if ((response.status === 400 || response.status === 422) && outgoingHasReasoningDetails && !strippedByRetry && /reasoning_details/i.test(text)) {
+      REASONING_DETAILS_REFUSED.add(endpointKey);
+      strippedByRetry = true;
+      payload.messages = typedMessages.map(withoutReasoningDetails);
+      continue;
+    }
+    if (!sent || effortAttempts >= 2) break;
     if (!refusedEffortField(response.status, text, fields, Boolean(patch!.minMaxTokens || patch!.maxTokensField))) break;
-    if (attempt === 0 && learnValuesFromError(effortSettings, current!.support.dialect, text, sentValueOf(fields))) {
+    if (effortAttempts === 0 && learnValuesFromError(effortSettings, current!.support.dialect, text, sentValueOf(fields))) {
       current = { support: effortSupportOf(effortSettings), level: current!.level };
+      effortAttempts++;
       if (current.support.dialect !== 'none') continue;
     }
     rememberRefused(effortSettings);
     current = null;
+    effortAttempts++;
   }
 
   if (!response.ok) {
-    const rawBody = await response.text();
+    const rawBody = watch.body() ?? scrubKey(await response.text(), apiKey);
     const error = Object.assign(new Error(rawBody), { status: response.status, headers: response.headers, rawBody });
     const context = { baseUrl, apiKey, rawBody };
     const customContext = { ...context, providerLabel: custom?.displayName || providerId, protocol: (custom?.protocol || 'openai') as 'openai' | 'anthropic' };
@@ -406,23 +442,15 @@ async function callOpenAICompatibleWithTools(
     );
   }
 
-  const data = await response.json();
-  const choice = data.choices?.[0];
-  const message = choice?.message || {};
-  const thought = message.reasoning_content ?? message.reasoning;
-  const reasoning = typeof thought === 'string' && thought ? thought : undefined;
-  const reasoningDetails = Array.isArray(message.reasoning_details) && message.reasoning_details.length ? message.reasoning_details : undefined;
-  const usage = usageOfOpenAI(data);
+  const parsed = await readOpenAiStream(response, onActivity);
+  watch.recordBody(parsed.raw, response.status);
+  const reasoning = parsed.reasoning;
+  const reasoningDetails = parsed.reasoningDetails;
+  const usage = parsed.usage;
 
-  if (message.tool_calls && message.tool_calls.length > 0) {
+  if (parsed.toolCalls.length > 0) {
     return {
-      tool_calls: message.tool_calls.map((tc: any) => ({
-        id: tc.id,
-        function: {
-          name: tc.function.name,
-          arguments: typeof tc.function.arguments === 'string' ? tc.function.arguments : JSON.stringify(tc.function.arguments)
-        }
-      })),
+      tool_calls: parsed.toolCalls,
       reasoning,
       reasoningDetails,
       effortSent: sent,
@@ -430,7 +458,7 @@ async function callOpenAICompatibleWithTools(
     };
   }
 
-  return { text: message.content || '', reasoning, reasoningDetails, effortSent: sent, ...(usage ? { usage } : {}) };
+  return { text: parsed.content || '', reasoning, reasoningDetails, effortSent: sent, ...(usage ? { usage } : {}) };
 }
 
 const DEFAULT_TOOL_BASE_URLS: Record<string, string> = {
@@ -501,7 +529,8 @@ async function callWithPromptEngineering(
   messages: any[],
   tools: any[] | undefined,
   signal: AbortSignal,
-  thinkingConfig?: CompletionOptions['thinkingConfig']
+  thinkingConfig?: CompletionOptions['thinkingConfig'],
+  onActivity?: () => void
 ): Promise<ToolReply> {
   const toolDescriptions = (tools || []).map(t =>
     `${t.name}: ${t.description}\nArgs: ${JSON.stringify(t.inputSchema)}`
@@ -514,9 +543,10 @@ async function callWithPromptEngineering(
   });
 
   let usage: TokenUsage | undefined;
-  const text = await callProvider(providerOf(settings), settings, turns, systemPrompt, { signal, thinkingConfig, onUsage: (u) => { usage = u; } });
+  const text = await callProvider(providerOf(settings), settings, turns, systemPrompt, { signal, thinkingConfig, onActivity, onUsage: (u) => { usage = u; } });
 
-  const toolCall = parseToolCallFromText(text);
+  const allowedTools = (tools || []).map((t) => String(t.name || '')).filter(Boolean);
+  const toolCall = parseToolCallFromText(text, allowedTools.length ? allowedTools : undefined);
   if (toolCall) {
     return { tool_calls: [{ id: `call_${Date.now()}`, function: { name: toolCall.name, arguments: JSON.stringify(toolCall.arguments ?? {}) } }], ...(usage ? { usage } : {}) };
   }
@@ -524,16 +554,22 @@ async function callWithPromptEngineering(
   return { text, ...(usage ? { usage } : {}) };
 }
 
-export function parseToolCallFromText(text: string): { name: string; arguments: Record<string, unknown> } | null {
-  const jsonMatch = String(text || '').match(/```json\s*(\{[\s\S]*?\})\s*```/);
-  if (jsonMatch) {
+export function parseToolCallFromText(text: string, allowedTools?: ReadonlyArray<string>): { name: string; arguments: Record<string, unknown> } | null {
+  const allowed = allowedTools ? new Set(allowedTools) : null;
+  const matches = String(text || '').matchAll(/```json\s*(\{[\s\S]*?\})\s*```/g);
+  for (const match of matches) {
     try {
-      const parsed = JSON.parse(jsonMatch[1]);
-      if (parsed && typeof parsed.name === 'string' && parsed.name) {
-        const args = parsed.arguments && typeof parsed.arguments === 'object' && !Array.isArray(parsed.arguments) ? parsed.arguments : {};
-        return { name: parsed.name, arguments: args };
+      const parsed = JSON.parse(match[1]);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+      if (typeof parsed.name !== 'string' || !parsed.name) continue;
+      if (allowed && !allowed.has(parsed.name)) continue;
+      if (parsed.arguments !== undefined && (parsed.arguments === null || typeof parsed.arguments !== 'object' || Array.isArray(parsed.arguments))) {
+        continue;
       }
-    } catch {}
+      return { name: parsed.name, arguments: parsed.arguments || {} };
+    } catch {
+      void 0;
+    }
   }
   return null;
 }

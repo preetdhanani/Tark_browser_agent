@@ -27,6 +27,26 @@ export function frameSubmitRefusal(): string {
   return 'Refused by security policy: the focus is inside an embedded frame, and a form inside it cannot be checked from here (it may hold masked fields or send the data to another site). Enter is not pressed: ask the user to finish this part of the page, and go on outside the frame.';
 }
 
+export function frameClickRefusal(): string {
+  return 'Refused by security policy: the target point sits inside an embedded frame that could not be inspected, so the click was not sent.';
+}
+
+const SPACE_ACTIVATION_ROLES = new Set(['button', 'checkbox', 'radio', 'switch']);
+const SPACE_ACTIVATION_INPUT_TYPES = new Set(['submit', 'button', 'reset', 'image', 'checkbox', 'radio']);
+
+export function isSpaceActivationControl(
+  focus: { isSubmitControl?: boolean; tag?: string; inputType?: string; type?: string; role?: string } | null | undefined
+): boolean {
+  if (!focus) return false;
+  if (focus.isSubmitControl === true) return true;
+  const tag = String(focus.tag || '').toLowerCase();
+  if (tag === 'button' || tag === 'summary') return true;
+  const role = String(focus.role || '').toLowerCase();
+  if (SPACE_ACTIVATION_ROLES.has(role)) return true;
+  const inputType = String(focus.inputType ?? focus.type ?? '').toLowerCase();
+  return tag === 'input' && SPACE_ACTIVATION_INPUT_TYPES.has(inputType);
+}
+
 function isFrameFocus(focus: { tag?: string } | null | undefined): boolean {
   const tag = String(focus?.tag || '').toLowerCase();
   return tag === 'iframe' || tag === 'frame';
@@ -78,6 +98,7 @@ export interface DispatchOptions {
   signal?: AbortSignal;
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   control?: { stopRequested?: boolean; pauseRequested?: boolean; signal?: AbortSignal };
+  frames?: FramePort;
 }
 
 export const TAB_ANSWER_TIMEOUT_MS = 8000;
@@ -284,6 +305,7 @@ export class InputDispatcher {
   private cdp: CDPManager;
   private mac: boolean;
   private frames: FramePort;
+  private dispatchFrames: FramePort | null = null;
   private tabAnswerMs: number;
   private frameScroll = new Map<number, { frameId: number; label: string; top: number }>();
 
@@ -329,35 +351,39 @@ export class InputDispatcher {
 
     const action = actionPayload.action;
 
-    switch (action) {
-      case 'click':
-        return await this.handleClick(tabId, actionPayload, docId, signal, sleep, control);
+    this.dispatchFrames = options.frames ?? null;
+    try {
+      switch (action) {
+        case 'click':
+          return await this.handleClick(tabId, actionPayload, docId, signal, sleep, control);
 
-      case 'click_at':
-        return await this.handleClickAt(tabId, actionPayload, signal, sleep, control);
+        case 'click_at':
+          return await this.handleClickAt(tabId, actionPayload, signal, sleep, control);
 
-      case 'hover':
-        return await this.handleHover(tabId, actionPayload, docId, signal, sleep, control);
+        case 'hover':
+          return await this.handleHover(tabId, actionPayload, docId, signal, sleep, control);
 
-      case 'hover_at':
-        return await this.handleHoverAt(tabId, actionPayload, signal, sleep, control);
+        case 'hover_at':
+          return await this.handleHoverAt(tabId, actionPayload, signal, sleep, control);
 
-      case 'type':
-        return await this.handleType(tabId, actionPayload, docId, signal, sleep, control);
+        case 'type':
+          return await this.handleType(tabId, actionPayload, docId, signal, sleep, control);
 
-      case 'select':
-        // Native select popups are not reliable through trusted debugger clicks.
-        return await this.fallbackToSynthetic(tabId, actionPayload, 'native select element');
+        case 'select':
+          return await this.fallbackToSynthetic(tabId, actionPayload, 'native select element');
 
-      case 'press_key':
-      case 'keypress':
-        return await this.handlePressKey(tabId, actionPayload, signal, sleep, control);
+        case 'press_key':
+        case 'keypress':
+          return await this.handlePressKey(tabId, actionPayload, signal, sleep, control);
 
-      case 'scroll':
-        return await this.handleScroll(tabId, actionPayload, control);
+        case 'scroll':
+          return await this.handleScroll(tabId, actionPayload, control);
 
-      default:
-        return await this.fallbackToSynthetic(tabId, actionPayload);
+        default:
+          return await this.fallbackToSynthetic(tabId, actionPayload);
+      }
+    } finally {
+      this.dispatchFrames = null;
     }
   }
 
@@ -929,7 +955,8 @@ export class InputDispatcher {
     }
 
     const where = hasTarget ? `element [${targetId}]` : 'the focused element';
-    const message = `Typed "${text}" into ${where}${label ? ` ("${label}")` : ''}`;
+    const len = String(text ?? '').length;
+    const message = `Typed ${len} ${len === 1 ? 'character' : 'characters'} into ${where}${label ? ` ("${label}")` : ''}`;
 
     return {
       success: true,
@@ -980,11 +1007,16 @@ export class InputDispatcher {
       return { success: false, error: MASKED_TYPE_REFUSAL, via: 'cdp', securityRefusal: true };
     }
 
-    if (resolved.key === 'Enter' && enterSubmitsImplicitly(focus) && focusFormIsRisky(focus, baseline?.url)) {
-      return { success: false, error: pressKeySubmitRefusal(resolved.label), via: 'cdp', securityRefusal: true };
-    }
-    if (resolved.key === 'Enter' && isFrameFocus(focus)) {
+    const noShortcut = (resolved.modifiers & 7) === 0;
+    const isEnterActivation = noShortcut && resolved.key === 'Enter';
+    const isSpaceActivation = noShortcut && (resolved.code === 'Space' || resolved.key === ' ');
+    if ((isEnterActivation || isSpaceActivation) && isFrameFocus(focus)) {
       return { success: false, error: frameSubmitRefusal(), via: 'cdp', securityRefusal: true };
+    }
+    if (payload.confirmedByUser !== true && focusFormIsRisky(focus, baseline?.url)) {
+      if ((isEnterActivation && enterSubmitsImplicitly(focus)) || (isSpaceActivation && isSpaceActivationControl(focus))) {
+        return { success: false, error: pressKeySubmitRefusal(resolved.label), via: 'cdp', securityRefusal: true };
+      }
     }
 
     let urlBefore = '';
@@ -1178,6 +1210,37 @@ export class InputDispatcher {
     }
     if (verify?.elementId !== undefined && check.withinTarget === false) {
       throw new SecurityRefusalError('Refused by security policy: the point no longer hits the element it was aimed at (the page changed under it), so the click was not sent.');
+    }
+    if (check.frameUnresolvable) {
+      throw new SecurityRefusalError(frameClickRefusal());
+    }
+    let frameRoute = check.frame as { path?: string; point?: { x: number; y: number } } | undefined;
+    const framePort = this.dispatchFrames ?? this.frames;
+    for (let hops = 0; frameRoute && hops < 8; hops++) {
+      const frameId = await frameIdAtPath(tabId, String(frameRoute.path || ''), framePort).catch(() => null);
+      if (!frameId || !frameRoute.point) {
+        throw new SecurityRefusalError(frameClickRefusal());
+      }
+      const inner = await framePort.send(
+        tabId,
+        { frameId },
+        { action: 'FRAME_VERIFY_CLICK_POINT', payload: { x: frameRoute.point.x, y: frameRoute.point.y } },
+        FRAME_ANSWER_MS
+      ).catch(() => null);
+      if (!inner || inner.success !== true || inner.frameUnresolvable) {
+        throw new SecurityRefusalError(frameClickRefusal());
+      }
+      if (inner.fieldKind && MASKED_FIELD_KINDS.has(String(inner.fieldKind))) {
+        throw new SecurityRefusalError(MASKED_CLICK_REFUSAL);
+      }
+      const innerWhat = String(inner.what || '');
+      if (innerWhat && BOT_CHECK_PATTERN.test(innerWhat)) {
+        throw new SecurityRefusalError(`Refused by security policy: the point now sits on a bot check (${innerWhat.trim().slice(0, 80)}). Tark never clicks or solves bot checks or CAPTCHAs.`);
+      }
+      frameRoute = inner.frame;
+      if (hops === 7 && frameRoute) {
+        throw new SecurityRefusalError(frameClickRefusal());
+      }
     }
     if (verify?.expectedOrigin) {
       const tab = await this.getTab(tabId).catch(() => null);

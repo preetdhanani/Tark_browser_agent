@@ -28,6 +28,7 @@ import { chainBlock, nextTurnNumber, restorableRecords } from './chatChain.ts';
 import { estimatePromptTokens, estimateTextTokens } from '../../shared/tokens.ts';
 import { capReasoning, phasePreview } from '../../shared/thinkingSummary.ts';
 import { redactSensitiveData } from '../browser/redact.ts';
+import { sourceOf, untrustedTitle, wrapUntrusted } from './untrusted.ts';
 import type { ContentBlock } from '../llm/types.ts';
 import type { RunRuntime } from '../runner/runtimeRegistry.ts';
 import type { HistoryEntry, RunStatus } from '../types.ts';
@@ -125,7 +126,7 @@ export const RUN_STATE_PREFIX = '[Run state]';
 export const COMPACT_AT = 12;
 export const COMPACT_KEEP = 6;
 
-const COMPACT_MIN_CHARS = 300;
+const COMPACT_MIN_CHARS = 1000;
 
 export const COMPACTED_PREFIX = '[earlier result, shortened]';
 
@@ -313,11 +314,13 @@ export function compactToolResults(history: Message[], at = COMPACT_AT, keep = C
   const out = history.map((message, i) => {
     if (i >= end || message.role !== 'tool' || typeof message.content !== 'string') return message;
     if (message.content.length < COMPACT_MIN_CHARS || message.content.startsWith(COMPACTED_PREFIX)) return message;
+    const head = message.content.split('\n').find((line) => line.trim()) || '';
+    const short = head.length > 800 ? `${head.slice(0, 799)}…` : head;
+    const compactedText = `${COMPACTED_PREFIX} ${short} Run the call again if you need it in full.`;
+    if (compactedText.length >= message.content.length) return message;
     const call = message.tool_call_id ? callOf.get(message.tool_call_id) : undefined;
     if (call) compacted.add(stepKey(call.name, call.args));
-    const head = message.content.split('\n').find((line) => line.trim()) || '';
-    const short = head.length > 200 ? `${head.slice(0, 199)}…` : head;
-    return { ...message, content: `${COMPACTED_PREFIX} ${short} Run the call again if you need it in full.` };
+    return { ...message, content: compactedText };
   });
   return { history: out, compacted };
 }
@@ -366,6 +369,33 @@ function dropOldestRounds(
     if (fits(lastCandidate)) return { history: lastCandidate, dropped: dropCount };
   }
   return { history: lastCandidate, dropped: maxDrop };
+}
+
+const CONTEXT_OVERFLOW_RE = /context.{0,20}(?:length|window)|maximum context|too many (?:input )?tokens|prompt is too long|input length exceeds|exceeds the context|reduce the length|token limit/i;
+
+export function looksLikeContextOverflow(err: { kind?: string; message?: string } | null | undefined): boolean {
+  if (err?.kind === 'context') return true;
+  const msg = err instanceof Error ? err.message : String(err?.message || err || '');
+  return CONTEXT_OVERFLOW_RE.test(msg);
+}
+
+function shrinkHistoryOnOverflow(history: Message[], tools: ToolDef[], windowTokens?: number): Message[] {
+  const actual = estimatePromptTokens(history, tools);
+  const baseWindow = typeof windowTokens === 'number' && windowTokens > 0 ? Math.min(windowTokens, actual) : actual;
+  const halvedBudget = Math.max(4096, Math.floor(baseWindow / 2));
+  const fitted = fitHistoryToBudget(history, tools, halvedBudget);
+  if (fitted.history.length < history.length || JSON.stringify(fitted.history).length < JSON.stringify(history).length) {
+    return fitted.history;
+  }
+  const dropped = dropOldestRounds(history, 1, () => false).history;
+  if (dropped.length < history.length || JSON.stringify(dropped).length < JSON.stringify(history).length) {
+    return dropped;
+  }
+  const trimmed = dropped.map((m, idx) => {
+    if (idx === 0 || m.role === 'system' || typeof m.content !== 'string' || m.content.length <= 400) return m;
+    return { ...m, content: `${m.content.slice(0, Math.floor(m.content.length / 2))}…` };
+  });
+  return trimmed;
 }
 
 export function fitHistoryToBudget(
@@ -449,6 +479,10 @@ export function jsonProblem(text: string): string | null {
 }
 
 export function loggableArguments(name: string, args: Record<string, any>): Record<string, any> {
+  if (name === 'type') {
+    const { text, ...rest } = args || {};
+    return { ...rest, textLength: typeof text === 'string' ? text.length : String(text ?? '').length };
+  }
   if (name === 'save_data' && Array.isArray(args?.records)) {
     const chars = JSON.stringify(args.records).length;
     return chars > 2000 ? { ...args, records: `${args.records.length} records, ${chars} chars (first: ${JSON.stringify(args.records[0]).slice(0, 300)})` } : args;
@@ -500,19 +534,29 @@ export function saveRecords(store: Array<Record<string, unknown>>, args: Record<
     if (known.has(key) || fresh.some((r) => recordKey(r) === key)) continue;
     fresh.push(record);
   }
-  if (store.length + fresh.length > RECORDS_MAX) {
-    return { text: `Error: a run keeps at most ${RECORDS_MAX} records and ${store.length} are saved. Nothing was saved: finish with what you have.`, isError: true };
+  const savedBatch: Array<Record<string, unknown>> = [];
+  for (const candidate of fresh) {
+    if (store.length + savedBatch.length + 1 > RECORDS_MAX) break;
+    if (JSON.stringify([...store, ...savedBatch, candidate]).length > RECORDS_MAX_CHARS) break;
+    savedBatch.push(candidate);
   }
-  if (JSON.stringify([...store, ...fresh]).length > RECORDS_MAX_CHARS) {
-    return { text: `Error: the saved records would pass ${RECORDS_MAX_CHARS / 1000} KB. Nothing was saved: save shorter values or finish with what you have.`, isError: true };
+  if (savedBatch.length === 0 && fresh.length > 0) {
+    const why = store.length >= RECORDS_MAX
+      ? `a run keeps at most ${RECORDS_MAX} records and ${store.length} are saved`
+      : `the saved records would pass ${RECORDS_MAX_CHARS / 1000} KB`;
+    return { text: `Error: ${why}. Nothing was saved: finish with what you have.`, isError: true };
   }
-  store.push(...fresh);
+  store.push(...savedBatch);
   const { fields, empty: emptyCounts } = recordFields(store);
   const empty = emptyCounts.map(([f, n]) => `${f} in ${n} record${n === 1 ? '' : 's'}`);
   const dupes = records.length - fresh.length;
+  const skipped = fresh.length - savedBatch.length;
+  const countText = skipped > 0
+    ? `Saved ${savedBatch.length} of ${fresh.length} new record${fresh.length === 1 ? '' : 's'} (${store.length} in total); cap reached so ${skipped} could not fit.`
+    : `Saved ${savedBatch.length} new record${savedBatch.length === 1 ? '' : 's'} (${store.length} in total).`;
   return {
-    text: `Saved ${fresh.length} new record${fresh.length === 1 ? '' : 's'} (${store.length} in total).${dupes ? ` ${dupes} ${dupes === 1 ? 'was' : 'were'} already saved.` : ''} Fields: ${fields.join(', ')}.${empty.length ? ` Empty: ${empty.join(', ')}.` : ''}`,
-    saved: fresh.length
+    text: `${countText}${dupes ? ` ${dupes} ${dupes === 1 ? 'was' : 'were'} already saved.` : ''} Fields: ${fields.join(', ')}.${empty.length ? ` Empty: ${empty.join(', ')}.` : ''}`,
+    saved: savedBatch.length
   };
 }
 
@@ -563,8 +607,9 @@ export function formatRunState({
   const restored = restoredFrom !== null && records.length ? `; restored from turn ${restoredFrom}` : '';
   const goal = task.length > 300 ? `${task.slice(0, 299)}…` : task;
   const cleanTitle = String(pageTitle || '').replace(/\s+/g, ' ').trim().slice(0, 100);
+  const safeTitle = cleanTitle ? untrustedTitle(pageUrl || '', cleanTitle) : '';
   const tabLine = activeTabId !== null
-    ? `Tab: [${activeTabId}]${pageUrl ? ` ${pageUrl}` : ''}${cleanTitle ? ` | ${cleanTitle}` : ''}${openTabCount > 1 ? ` (${openTabCount} tabs in group; main: [${ownerTabId ?? activeTabId}])` : ''}`
+    ? `Tab: [${activeTabId}]${pageUrl ? ` ${pageUrl}` : ''}${safeTitle ? `\nPage title:\n${safeTitle}` : ''}${openTabCount > 1 ? ` (${openTabCount} tabs in group; main: [${ownerTabId ?? activeTabId}])` : ''}`
     : '';
   return [
     `${RUN_STATE_PREFIX} Goal: ${goal}`,
@@ -597,7 +642,7 @@ export function systemPromptText(p: SystemPromptInput): string {
 STARTING CONTEXT (see [Run state] at the end for the current active tab, URL, and title):
 - Active tab: ${p.tabId ?? ''}
 - Page URL: ${p.url}
-- Page title: ${p.title}
+- Page title: ${p.title ? `\n${untrustedTitle(p.url, p.title)}` : ''}
 
 RULES (MANDATORY):
 1. PLAN FIRST: Inspect the attached opening screenshot and page context first, then call update_plan with a concise plan grounded in what is visible on screen before ANY other tool for all interactive, multi-step, search/filter, or open-ended tasks.
@@ -876,11 +921,16 @@ export class TarkMCPClient {
           ? '\n\nOpening screenshot of the current screen is attached. Inspect it before planning or acting on the page.'
           : '\n\nOpening screenshot of the current screen is attached. Inspect it carefully first before making your plan and choosing your first action.')
       : '';
+    const previewBody = previewText.length > 2000
+      ? `${previewText.slice(0, 2000)}\n[preview truncated at 2000 of ${previewText.length} chars - call read_page for the full text]`
+      : previewText;
+    const wrappedPreview = previewBody ? wrapUntrusted(sourceOf(this.currentPageUrl), previewBody) : '(empty)';
+    const openingTitle = this.currentPageTitle ? `\n${untrustedTitle(this.currentPageUrl, this.currentPageTitle)}` : '';
     this.messageHistory.push(
       { role: 'system', content: this.buildSystemPrompt() },
       {
         role: 'user',
-        content: `${chain ? `${chain}\n\n` : ''}TASK: ${userPrompt}\n\nCURRENT PAGE: ${this.currentPageTitle}\n${this.currentPageUrl}\n\nPage preview:\n${previewText.slice(0, 2000) || '(empty)'}${openingNote}`
+        content: `${chain ? `${chain}\n\n` : ''}TASK: ${userPrompt}\n\nCURRENT PAGE: ${this.currentPageUrl}${openingTitle}\n\nPage preview:\n${wrappedPreview}${openingNote}`
       }
     );
     if (opening) {
@@ -1057,8 +1107,10 @@ export class TarkMCPClient {
           Logger.warn('MCP Client', `${err.message} Trying once more.`);
           continue;
         }
-        const delay = PROVIDER_RETRY_DELAYS_MS[attempt];
-        if (delay === undefined || signal?.aborted || !isTransientProviderError(err)) throw err;
+        const baseDelay = PROVIDER_RETRY_DELAYS_MS[attempt];
+        if (baseDelay === undefined || signal?.aborted || !isTransientProviderError(err)) throw err;
+        const hinted = typeof err?.retryAfterMs === 'number' && Number.isFinite(err.retryAfterMs) && err.retryAfterMs > 0 ? err.retryAfterMs : 0;
+        const delay = Math.min(Math.max(baseDelay, hinted), 60_000);
         Logger.warn('MCP Client', `The provider failed (${err?.message || err}); retry ${attempt + 1} of ${PROVIDER_RETRY_DELAYS_MS.length} in ${delay / 1000}s`);
         await this.runtime.clock.sleep(delay, signal);
         if (signal?.aborted) throw err;
@@ -1125,23 +1177,42 @@ export class TarkMCPClient {
       this.runner.noteUsage?.(callUsage(reply, { messages: history, tools }, String(settings.provider || '')));
       return reply;
     } catch (err: any) {
+      if (!signal?.aborted && this.sawPicture && looksLikeImageRejection(err?.message || String(err))) {
+        Logger.info('MCP Client', `The provider refused the picture; retrying this round without it: ${err?.message || err}`);
+        this.sawPicture = false;
+        this.server.setVisionUnavailable();
+        this.messageHistory = stripPictures(this.messageHistory);
+        const retryTools = finishOnly ? tools : this.offeredTools();
+        const retryHistory = this.requestHistory(this.messageHistory, retryTools);
+        const reply = await callProviderWithTools(settings.provider, settings, retryHistory, '', {
+          tools: retryTools,
+          toolChoice: 'auto',
+          signal,
+          effort
+        });
 
-      if (signal?.aborted || !this.sawPicture || !looksLikeImageRejection(err?.message || String(err))) throw err;
-      Logger.info('MCP Client', `The provider refused the picture; retrying this round without it: ${err?.message || err}`);
-      this.sawPicture = false;
-      this.server.setVisionUnavailable();
-      this.messageHistory = stripPictures(this.messageHistory);
-      const retryTools = finishOnly ? tools : this.offeredTools();
-      const retryHistory = this.requestHistory(this.messageHistory, retryTools);
-      const reply = await callProviderWithTools(settings.provider, settings, retryHistory, '', {
-        tools: retryTools,
-        toolChoice: 'auto',
-        signal,
-        effort
-      });
+        this.runner.noteUsage?.(callUsage(reply, { messages: retryHistory, tools: retryTools }, String(settings.provider || '')));
+        return reply;
+      }
 
-      this.runner.noteUsage?.(callUsage(reply, { messages: retryHistory, tools: retryTools }, String(settings.provider || '')));
-      return reply;
+      if (!signal?.aborted && looksLikeContextOverflow(err)) {
+        const halved = shrinkHistoryOnOverflow(this.messageHistory, tools, this.runner.contextWindowTokens);
+        if (halved.length < this.messageHistory.length || JSON.stringify(halved).length < JSON.stringify(this.messageHistory).length) {
+          Logger.warn('MCP Client', `Context window exceeded (${err?.message || err}); halving conversation history and retrying once.`);
+          this.messageHistory = halved;
+          const retryHistory = this.requestHistory(this.messageHistory, tools);
+          const reply = await callProviderWithTools(settings.provider, settings, retryHistory, '', {
+            tools,
+            toolChoice: 'auto',
+            signal,
+            effort
+          });
+          this.runner.noteUsage?.(callUsage(reply, { messages: retryHistory, tools }, String(settings.provider || '')));
+          return reply;
+        }
+      }
+
+      throw err;
     }
   }
 

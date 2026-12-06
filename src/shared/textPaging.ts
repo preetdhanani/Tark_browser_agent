@@ -111,12 +111,17 @@ export function normalizePageText(text: string): string {
     .join('\n');
 }
 
-export const PAGE_TEXT_PART = 3000;
+export const PAGE_TEXT_PART = 8000;
 
 export interface PageTextPart { text: string; note: string; last: boolean; count: number; number: number; start: number; end: number }
 
-export function pageTextPart(text: string, number: number, nextTool = 'read_page'): PageTextPart {
-  const parts = splitIntoParts(text, PAGE_TEXT_PART);
+export function clampPageChars(maxChars?: number): number {
+  if (typeof maxChars !== 'number' || !Number.isFinite(maxChars)) return PAGE_TEXT_PART;
+  return Math.min(24000, Math.max(500, Math.floor(maxChars)));
+}
+
+export function pageTextPart(text: string, number: number, nextTool = 'read_page', maxChars = PAGE_TEXT_PART): PageTextPart {
+  const parts = splitIntoParts(text, clampPageChars(maxChars));
   const i = Math.min(Math.max(0, Math.floor(number) - 1), parts.length - 1);
   const { start, end } = parts[i];
   const last = i === parts.length - 1;
@@ -125,6 +130,6 @@ export function pageTextPart(text: string, number: number, nextTool = 'read_page
   return { text: text.slice(start, end), note: `part ${i + 1} of ${parts.length}, ${chars}, ${next}`, last, count: parts.length, number: i + 1, start, end };
 }
 
-export function partCount(text: string): number {
-  return splitIntoParts(text, PAGE_TEXT_PART).length;
+export function partCount(text: string, maxChars = PAGE_TEXT_PART): number {
+  return splitIntoParts(text, clampPageChars(maxChars)).length;
 }

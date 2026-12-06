@@ -144,7 +144,7 @@ test('wire: NVIDIA Nemotron gets enable_thinking and a reasoning budget, and its
   const body = sent[0].body;
   assert.deepEqual(body.chat_template_kwargs, { enable_thinking: true });
   assert.equal(body.reasoning_budget, 1024);
-  assert.equal(body.max_tokens, 1024 + 8192);
+  assert.equal(body.max_tokens, 16384);
   assert.equal(reply.reasoning, 'I should finish.');
   assert.equal(reply.effortSent?.dialect, 'nemotron');
   assert.deepEqual(reply.effortSent?.fields, { chat_template_kwargs: { enable_thinking: true }, reasoning_budget: 1024 });
@@ -167,7 +167,7 @@ test('wire: a custom endpoint gets no reasoning field at any level', async (t) =
   for (const field of ['chat_template_kwargs', 'reasoning_budget', 'reasoning_effort', 'thinking', 'reasoning', 'output_config']) {
     assert.equal(field in sent[0].body, false, `no ${field}`);
   }
-  assert.equal(sent[0].body.max_tokens, 8192);
+  assert.equal(sent[0].body.max_tokens, 16384);
   assert.equal(reply.effortSent, null);
 });
 
@@ -178,7 +178,7 @@ test('wire: OpenAI reasoning models get reasoning_effort, no temperature, and ma
   assert.equal(body.reasoning_effort, 'medium');
   assert.equal('temperature' in body, false);
   assert.equal('max_tokens' in body, false);
-  assert.equal(body.max_completion_tokens, 8192);
+  assert.equal(body.max_completion_tokens, 16384);
 
   sent.length = 0;
   await callProviderWithTools('openai', { provider: 'openai', apiKey: 'sk', model: 'gpt-4o-mini' }, HISTORY, '', { tools: TOOLS, effort: 'high' });
@@ -332,7 +332,7 @@ test('wire: a token limit raised by the effort and refused sends the round again
   const sent = spyFetch(t, () => (++calls === 1 ? jsonResponse({ error: { message: 'max_tokens: 32000 > 16000, which is the maximum allowed' } }, 400) : openaiReply()));
   await callProviderWithTools('nvidia', NEMOTRON, HISTORY, '', { tools: TOOLS, effort: 'max' });
   assert.equal(sent.length, 2);
-  assert.equal(sent[1].body.max_tokens, 8192);
+  assert.equal(sent[1].body.max_tokens, 16384);
   assert.equal('reasoning_budget' in sent[1].body, false);
 });
 
@@ -376,7 +376,7 @@ test('wire: OpenAI reasoning models never get a temperature, not even on Auto', 
   await callProviderWithTools('openai', { provider: 'openai', apiKey: 'sk', model: 'gpt-5.5' }, HISTORY, '', { tools: TOOLS });
   assert.equal('temperature' in sent[0].body, false);
   assert.equal('max_tokens' in sent[0].body, false);
-  assert.equal(sent[0].body.max_completion_tokens, 8192);
+  assert.equal(sent[0].body.max_completion_tokens, 16384);
 });
 
 test('a level that thinks is never sent as Off: Low on an on/off model is Medium (on), not Off', () => {
@@ -387,17 +387,15 @@ test('a level that thinks is never sent as Off: Low on an on/off model is Medium
   assert.equal(nearestSupportedLevel('high', ['auto']), 'auto');
 });
 
-test('wire: built-in Anthropic on the tool path sends no Messages-shaped effort field (NO_PATCH)', async (t) => {
-  // The tool path posts an OpenAI-shaped /chat/completions body to Anthropic's compatible
-  // endpoint. The anthropic dialects speak the Messages wire (thinking, output_config), which
-  // that body must not carry. The chat path sends no anthropic effort field either (anthropicCall
-  // ignores the thinking config), so this is consistency, not a loss.
-  const sent = spyFetch(t, () => openaiReply());
+test('wire: built-in Anthropic on the tool path posts to /v1/messages and sends Messages effort field', async (t) => {
+  const sent = spyFetch(t, () => new Response(JSON.stringify({
+    content: [{ type: 'text', text: 'done' }],
+    usage: { input_tokens: 5, output_tokens: 2 }
+  }), { status: 200, headers: { 'content-type': 'application/json' } }));
   const reply = await callProviderWithTools('anthropic', { provider: 'anthropic', apiKey: 'sk', model: 'claude-sonnet-4-5-20250929' }, HISTORY, '', { tools: TOOLS, effort: 'high' });
-  for (const field of ['thinking', 'output_config']) {
-    assert.equal(field in sent[0].body, false, `no ${field} on the OpenAI-shaped wire`);
-  }
-  assert.equal(sent[0].body.temperature, 0.1, 'the body keeps its temperature');
-  assert.equal(sent[0].body.max_tokens, 8192, 'and its own token limit, not the budget-raised one');
-  assert.equal(reply.effortSent, null, 'nothing was sent, so the log says so too');
+  assert.equal(sent[0].url, 'https://api.anthropic.com/v1/messages');
+  assert.deepEqual(sent[0].body.thinking, { type: 'enabled', budget_tokens: 12000 });
+  assert.equal(sent[0].body.max_tokens, 20192);
+  assert.equal(reply.effortSent?.dialect, 'anthropic-budget');
+  assert.equal(reply.effortSent?.level, 'high');
 });

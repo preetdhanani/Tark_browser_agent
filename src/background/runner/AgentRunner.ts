@@ -128,6 +128,7 @@ export class AgentRunner {
   private taskClaimed = false;
   private stopDuringClaim = false;
   private pauseDuringClaim = false;
+  private disposed = false;
 
 
   private pauseAfterConfirm = false;
@@ -188,8 +189,29 @@ export class AgentRunner {
       windowId: this.windowId,
       groupIds: this.tarkGroupIds,
       persist: () => this.persistState(),
-      isGroupClaimed: this.options.isGroupClaimed
+      isGroupClaimed: this.options.isGroupClaimed,
+      ownerTabId: this.ownerTabId,
+      sessionTabs: this.sessionTabs
     };
+  }
+
+  isDisposed(): boolean {
+    return this.disposed;
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.stopDuringClaim = true;
+    this.taskClaimed = false;
+    const ended = this.endRun('stopped', null);
+    if (!ended) {
+      this.status = 'stopped';
+      this.runtime.control.abortStep('user_stop');
+      this.mcpClient?.stop();
+      this.releasePendingConfirms();
+      void this.detachAllTabs();
+    }
   }
 
   adoptTab(tabId: number): void {
@@ -307,7 +329,8 @@ export class AgentRunner {
         return await takeSnapshot(tabId, opts, {
           isTabInScope: async (id) => browser.isTabInScope(id),
           clearBadges: async (id) => browser.clearBadges(id),
-          sleep: (ms) => this.runtime.clock.sleep(ms)
+          sleep: (ms) => this.runtime.clock.sleep(ms),
+          signal: this.runtime.control.stepSignal?.()
         });
       },
       navigate: async (tabId: number, url: string) => {
@@ -336,8 +359,8 @@ export class AgentRunner {
           if (!/history|cannot go forward/i.test(msg)) throw err;
         }
       },
-      waitForTabComplete: async (tabId: number, timeoutMs: number, opts?: { requireNonBlankUrl?: boolean }) => {
-        await this.waitForTabComplete(tabId, timeoutMs, control.stepSignal(), opts);
+      waitForTabComplete: async (tabId: number, timeoutMs: number, opts?: { requireNonBlankUrl?: boolean; signal?: AbortSignal; throwOnTimeout?: boolean }) => {
+        await this.waitForTabComplete(tabId, timeoutMs, opts?.signal ?? control.stepSignal(), opts);
       },
       waitDomQuiet: async (tabId: number, quietMs: number, maxMs: number) => {
         if (typeof chrome === 'undefined' || !chrome.tabs?.sendMessage) return;
@@ -536,6 +559,9 @@ export class AgentRunner {
   }
 
   claimForTask() {
+    if (this.disposed) {
+      return { success: false, error: 'Session closed.' };
+    }
     if (this.status === 'running' || this.status === 'paused' || this.taskClaimed) {
       return { success: false, error: 'A task is already active or paused.' };
     }
@@ -553,6 +579,10 @@ export class AgentRunner {
   }
 
   async startTask(userPrompt: string, tabId: number, requestedEffort?: string, autoApprove?: boolean) {
+    if (this.disposed) {
+      this.releaseTaskClaim();
+      return { success: false, error: 'Session closed.' };
+    }
     if (!userPrompt?.trim()) {
       this.releaseTaskClaim();
       return { success: false, error: 'Cannot start empty prompt.' };
@@ -561,6 +591,9 @@ export class AgentRunner {
 
     try {
       await this.restorePromise;
+      if (this.disposed) {
+        return { success: false, error: 'Session closed.' };
+      }
       this.dirty = true;
       this.activeTabId = tabId;
       this.currentTask = userPrompt.trim();
@@ -569,12 +602,18 @@ export class AgentRunner {
       Logger.event('agent', 'AgentRunner', `Started the task "${this.currentTask}" on tab [${tabId}]`, { task: this.currentTask, tabId, autoApprovePlan: autoApprove !== false });
 
       await this.ensureTarkGroup(tabId);
+      if (this.disposed) {
+        return { success: false, error: 'Session closed.' };
+      }
 
 
       await this.refreshContext();
+      if (this.disposed) {
+        return { success: false, error: 'Session closed.' };
+      }
       if (!this.stopDuringClaim) await this.autoCompactIfLong();
 
-      const stopLanded = this.stopDuringClaim;
+      const stopLanded = this.stopDuringClaim || this.disposed;
       const pauseLanded = this.pauseDuringClaim;
       this.stopDuringClaim = false;
       this.pauseDuringClaim = false;
@@ -582,7 +621,7 @@ export class AgentRunner {
         this.status = 'stopped';
         this.currentTask = '';
         this.notifyStateChange({ stopped: true });
-        return { success: false, error: 'Task stopped before it started.' };
+        return { success: false, error: this.disposed ? 'Session closed.' : 'Task stopped before it started.' };
       }
 
 
@@ -601,12 +640,11 @@ export class AgentRunner {
       const settings = await Storage.getSettings();
 
 
-      if (this.stopDuringClaim || (this.status !== 'running' && this.status !== 'paused')) {
-
-
+      if (this.disposed || this.stopDuringClaim || (this.status !== 'running' && this.status !== 'paused')) {
+        this.status = 'stopped';
         this.currentTask = '';
         this.notifyStateChange({ stopped: true });
-        return { success: false, error: 'Task stopped before it started.' };
+        return { success: false, error: this.disposed ? 'Session closed.' : 'Task stopped before it started.' };
       }
       this.runModel = { provider: String(settings.provider || ''), model: String(settings.providerConfigs?.[settings.provider]?.model || settings.model || '') };
       this.runRecords = [];
@@ -1122,7 +1160,7 @@ export class AgentRunner {
     tabId: number,
     timeoutMs = 15000,
     signal?: AbortSignal,
-    opts?: { requireNonBlankUrl?: boolean }
+    opts?: { requireNonBlankUrl?: boolean; signal?: AbortSignal; throwOnTimeout?: boolean }
   ): Promise<void> {
     if (signal?.aborted) return;
     if (typeof chrome === 'undefined' || !chrome.tabs?.onUpdated) return;
@@ -1135,11 +1173,13 @@ export class AgentRunner {
     try {
       await new Promise<void>((resolve, reject) => {
         let settled = false;
+        const onAbort = () => finish();
         const finish = (err?: Error) => {
           if (settled) return;
           settled = true;
           chrome.tabs.onUpdated.removeListener(listener);
           clearTimeout(timer);
+          signal?.removeEventListener('abort', onAbort);
           if (err) reject(err);
           else resolve();
         };
@@ -1149,15 +1189,14 @@ export class AgentRunner {
           if (ready(changeInfo.status ?? tab?.status, changeInfo.url ?? tab?.url)) finish();
         };
         chrome.tabs.onUpdated.addListener(listener);
-        signal?.addEventListener('abort', () => finish(), { once: true });
-        // Chrome can finish loading before the listener is registered.
+        signal?.addEventListener('abort', onAbort, { once: true });
         chrome.tabs.get?.(tabId, (tab) => {
           if (chrome.runtime?.lastError) return;
           if (ready(tab?.status, tab?.url)) finish();
         });
       });
-    } catch {
-
+    } catch (err) {
+      if (opts?.throwOnTimeout) throw err;
     }
   }
 
@@ -1238,11 +1277,54 @@ export class AgentRunner {
   }
 
 
-  private restoreGroupMap(entries: Array<[number, number]>): void {
+  private async restoreGroupMap(entries: Array<[number, number]>): Promise<void> {
+    let tabGroupsGet: typeof chrome.tabGroups.get | undefined;
+    try { tabGroupsGet = typeof chrome !== 'undefined' ? chrome.tabGroups?.get : undefined; } catch { tabGroupsGet = undefined; }
+    let tabsQuery: typeof chrome.tabs.query | undefined;
+    try { tabsQuery = typeof chrome !== 'undefined' ? chrome.tabs?.query : undefined; } catch { tabsQuery = undefined; }
+
     for (const [windowId, groupId] of entries) {
-      if (typeof windowId === 'number' && typeof groupId === 'number' && !this.tarkGroupIds.has(windowId)) {
-        this.tarkGroupIds.set(windowId, groupId);
+      if (typeof windowId !== 'number' || typeof groupId !== 'number' || this.tarkGroupIds.has(windowId)) {
+        continue;
       }
+      if (this.options.isGroupClaimed?.(groupId)) continue;
+      if (tabGroupsGet) {
+        const lookup = await new Promise<{ status: 'ok'; group: chrome.tabGroups.TabGroup | null } | { status: 'unavailable' }>((resolve) => {
+          try {
+            tabGroupsGet!(groupId, (g) => {
+              const err = lastRuntimeError();
+              resolve({ status: 'ok', group: err ? null : (g ?? null) });
+            });
+          } catch {
+            resolve({ status: 'unavailable' });
+          }
+        });
+        if (lookup.status === 'ok') {
+          const grp = lookup.group;
+          if (!grp || grp.windowId !== windowId || (grp.title !== 'Tark' && grp.title !== 'Tarka')) {
+            continue;
+          }
+        }
+      }
+      if (tabsQuery) {
+        const members = await new Promise<chrome.tabs.Tab[] | null>((resolve) => {
+          try {
+            tabsQuery!({ groupId }, (list) => {
+              lastRuntimeError();
+              resolve(Array.isArray(list) ? list : null);
+            });
+          } catch {
+            resolve(null);
+          }
+        });
+        if (members && members.length > 0) {
+          const ownsAny = members.some((t) =>
+            typeof t.id === 'number' && (t.id === this.ownerTabId || this.sessionTabs.has(t.id))
+          );
+          if (!ownsAny) continue;
+        }
+      }
+      this.tarkGroupIds.set(windowId, groupId);
     }
   }
 
@@ -1283,11 +1365,6 @@ export class AgentRunner {
 
 
       if (saved) {
-        const savedGroups = saved.tarkGroupIds ?? saved.tarkaGroupIds ?? [];
-        this.restoreGroupMap(savedGroups);
-        if (saved.groupAssigned === true || savedGroups.length > 0) {
-          this.groupAssigned = true;
-        }
         const aliases = Array.isArray(saved.aliases) ? saved.aliases : [];
         for (const aliasId of aliases) {
           if (typeof aliasId !== 'number' || aliasId === this.ownerTabId || this.sessionTabs.has(aliasId)) continue;
@@ -1295,6 +1372,11 @@ export class AgentRunner {
           if (!liveTab) continue;
           this.sessionTabs.add(aliasId);
           this.options.onTabAdopted?.(aliasId);
+        }
+        const savedGroups = saved.tarkGroupIds ?? saved.tarkaGroupIds ?? [];
+        await this.restoreGroupMap(savedGroups);
+        if (this.tarkGroupIds.size > 0 || (saved.groupAssigned === true && savedGroups.length === 0)) {
+          this.groupAssigned = true;
         }
       }
     } catch {

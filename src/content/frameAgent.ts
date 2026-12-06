@@ -1,9 +1,10 @@
 
 import { extractFullPageTextFromDocument, readRootOf } from './pageText.ts';
 import { collectLinks } from './pageLinks.ts';
-import { maskSensitiveFields, masksStillHold, removeSensitiveMasks } from './screenshotPrivacy.ts';
+import { describePoint, maskSensitiveFields, maskedFieldRefusal, masksStillHold, removeSensitiveMasks, snapPoint } from './screenshotPrivacy.ts';
 import { runScrollAction } from './scrollActions.ts';
 import { framePathKeyOf, framePathOf, pathKey, shownFrames } from './frameIds.ts';
+import { MASKED_FIELD_KINDS } from '../shared/maskedFields.ts';
 import type { ScrollBox } from './scrollMeasure.ts';
 
 export const FRAME_MIN_WIDTH = 200;
@@ -55,6 +56,50 @@ export async function answerFrameMessage(request: any, doc: Document, win: Windo
       const label = (box: ScrollBox, words: string) => (box ? `${words} in ${frameWords}` : frameWords);
       const result = await runScrollAction(request.payload, doc, win, { framePathOf: framePathKeyOf, label });
       return result || { success: false, error: `unknown scroll action ${JSON.stringify(request.payload && request.payload.action)}` };
+    }
+    case 'FRAME_DESCRIBE_POINT': {
+      let x = Number(request.payload && request.payload.x);
+      let y = Number(request.payload && request.payload.y);
+      const snap = request.payload && request.payload.snap ? snapPoint(doc, x, y) : null;
+      if (snap) {
+        x = snap.x;
+        y = snap.y;
+      }
+      const point = describePoint(doc, x, y);
+      if (point.fieldKind && MASKED_FIELD_KINDS.has(point.fieldKind)) {
+        return {
+          success: false,
+          fieldKind: point.fieldKind,
+          what: point.what,
+          error: maskedFieldRefusal(point.fieldKind)
+        };
+      }
+      return {
+        success: true,
+        what: point.what,
+        interactive: point.interactive,
+        ...(point.isSubmitControl ? { isSubmitControl: true } : {}),
+        ...(point.formTarget ? { formTarget: point.formTarget } : {}),
+        ...(point.formHasMaskedField ? { formHasMaskedField: true } : {}),
+        ...(snap ? { snapped: snap } : {}),
+        ...(point.frame ? { frame: point.frame } : {}),
+        ...(point.frameUnresolvable ? { frameUnresolvable: true } : {})
+      };
+    }
+    case 'FRAME_VERIFY_CLICK_POINT': {
+      const x = Number(request.payload && request.payload.x);
+      const y = Number(request.payload && request.payload.y);
+      const point = describePoint(doc, x, y);
+      return {
+        success: true,
+        what: point.what,
+        ...(point.fieldKind ? { fieldKind: point.fieldKind } : {}),
+        ...(point.isSubmitControl ? { isSubmitControl: true } : {}),
+        ...(point.formTarget ? { formTarget: point.formTarget } : {}),
+        ...(point.formHasMaskedField ? { formHasMaskedField: true } : {}),
+        ...(point.frame ? { frame: point.frame } : {}),
+        ...(point.frameUnresolvable ? { frameUnresolvable: true } : {})
+      };
     }
   }
   return null;

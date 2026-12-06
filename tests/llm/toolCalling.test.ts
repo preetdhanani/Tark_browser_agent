@@ -19,6 +19,11 @@ import { jsonResponse, spyFetch, waitForRequests } from '../helpers/llmWire.ts';
 
 const TOOLS = [{ name: 'navigate', description: 'Go to a URL', inputSchema: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] } }];
 
+const geminiNativeToolStream = (name: string, args: Record<string, unknown>) => new Response(
+  `data: ${JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ functionCall: { name, args } }] }, index: 0 }] })}\r\n\r\n`,
+  { status: 200, headers: { 'content-type': 'text/event-stream' } }
+);
+
 const geminiStream = (text: string) => new Response(
   `data: ${JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ text }] }, index: 0 }] })}\r\n\r\n`,
   { status: 200, headers: { 'content-type': 'text/event-stream' } }
@@ -29,8 +34,8 @@ const openaiReply = (message: Record<string, unknown>) => new Response(
   { status: 200, headers: { 'content-type': 'application/json' } }
 );
 
-test('Gemini (prompt-engineered tools): the arguments survive as a JSON string the loop can read', async (t) => {
-  spyFetch(t, () => geminiStream('```json\n{"name": "navigate", "arguments": {"url": "https://example.com"}}\n```'));
+test('Gemini (native functionDeclarations): the arguments survive as a JSON string the loop can read', async (t) => {
+  spyFetch(t, () => geminiNativeToolStream('navigate', { url: 'https://example.com' }));
   const reply = await callProviderWithTools('gemini', { provider: 'gemini', apiKey: 'AIza-test', model: 'gemini-1.5-flash' }, [
     { role: 'system', content: 'SYS' },
     { role: 'user', content: 'Open example.com' }
@@ -42,7 +47,7 @@ test('Gemini (prompt-engineered tools): the arguments survive as a JSON string t
   assert.deepEqual(toolArguments(call!.function.arguments), { url: 'https://example.com' }, 'and the url is still there');
 });
 
-test('Gemini: the system message is the system prompt, and earlier tool calls and results are readable text', async (t) => {
+test('Gemini: the system message is systemInstruction, and earlier tool calls and results use native functionCall and functionResponse', async (t) => {
   const sent = spyFetch(t, () => geminiStream('done'));
   await callProviderWithTools('gemini', { provider: 'gemini', apiKey: 'AIza-test', model: 'gemini-1.5-flash' }, [
     { role: 'system', content: 'You are Tark.' },
@@ -53,9 +58,9 @@ test('Gemini: the system message is the system prompt, and earlier tool calls an
 
   const body = sent[0].body as any;
   assert.equal(body.systemInstruction.parts[0].text, 'You are Tark.', 'the system message is the system instruction');
-  const texts = body.contents.map((c: any) => c.parts.map((p: any) => p.text).join(''));
-  assert.ok(texts.some((text: string) => /"name": "navigate"/.test(text) && /example\.com/.test(text)), 'the model sees which tool it called');
-  assert.ok(texts.some((text: string) => /Result of navigate:\s*Navigated\./.test(text)), 'and what came back');
+  assert.equal(body.tools[0].functionDeclarations[0].name, 'navigate');
+  assert.deepEqual(body.contents[1].parts[0].functionCall, { name: 'navigate', args: { url: 'https://example.com' } });
+  assert.deepEqual(body.contents[2].parts[0].functionResponse, { name: 'navigate', response: { result: 'Navigated.' } });
 });
 
 test('a reply naming a tool with no arguments is still a call', () => {

@@ -109,8 +109,8 @@ test('the meter: 0 when empty, the next request between runs, the last call duri
   const { runner } = await runnerWithTurns(t, 0);
   await runner.refreshContext();
   assert.equal(runner.getState().context.used, 0, 'an empty chat is 0%');
-  assert.equal(runner.getState().context.window, 262144);
-  assert.equal(runner.getState().context.windowSource, 'default', 'a cloud model the list named no window for: 256K');
+  assert.equal(runner.getState().context.window, 128000);
+  assert.equal(runner.getState().context.windowSource, 'default', 'a cloud model the list named no window for: 128K');
 
   runner.recordEntry({ type: 'user_goal', turn: 1, prompt: 'Goal 1', timestamp: '', isNewRun: true });
   runner.history.push(finishEntry('x'.repeat(4000), '', undefined, 'done'));

@@ -114,3 +114,50 @@ test('takeSnapshot - performs injection fallback when primary attempt fails', as
     (globalThis as any).chrome = prevChrome;
   }
 });
+
+test('takeSnapshot - respects timeoutMs and AbortSignal cancellation and polls post-inject every 50ms', async () => {
+  const prevChrome = (globalThis as any).chrome;
+  try {
+    (globalThis as any).chrome = {
+      tabs: {
+        get: (id: number, cb: (tab: any) => void) => cb({ id, url: 'https://example.com', title: 'Example' }),
+        sendMessage: () => {}
+      },
+      runtime: { lastError: null }
+    };
+    await assert.rejects(
+      () => takeSnapshot(101, {}, { isTabInScope: async () => true, timeoutMs: 25 }),
+      (err: any) => err instanceof SnapshotError && /Timed out/i.test(err.message)
+    );
+
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 15);
+    await assert.rejects(
+      () => takeSnapshot(101, {}, { isTabInScope: async () => true, timeoutMs: 5000, signal: ac.signal }),
+      (err: any) => err instanceof SnapshotError && /aborted/i.test(err.message)
+    );
+
+    let sendCalls = 0;
+    const sleeps: number[] = [];
+    (globalThis as any).chrome = {
+      tabs: {
+        get: (id: number, cb: (tab: any) => void) => cb({ id, url: 'https://example.com', title: 'Example' }),
+        sendMessage: (_id: number, _msg: any, _opts: unknown, cb: (resp: any) => void) => {
+          sendCalls++;
+          if (sendCalls < 3) cb(null);
+          else cb({ success: true, data: { url: 'https://example.com', title: 'Ready', elementsText: '' }, docId: 'doc-poll' });
+        }
+      },
+      scripting: { executeScript: async () => [{ result: true }] },
+      runtime: { lastError: null }
+    };
+    const snap = await takeSnapshot(101, {}, {
+      isTabInScope: async () => true,
+      sleep: async (ms: number) => { sleeps.push(ms); }
+    });
+    assert.equal(snap.docId, 'doc-poll');
+    assert.deepEqual(sleeps, [50, 50]);
+  } finally {
+    (globalThis as any).chrome = prevChrome;
+  }
+});

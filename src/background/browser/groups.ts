@@ -6,6 +6,8 @@ export interface GroupContext {
   groupIds: Map<number | 'default' | any, number>;
   persist(): void | Promise<void>;
   isGroupClaimed?: (groupId: number) => boolean;
+  ownerTabId?: number;
+  sessionTabs?: ReadonlySet<number>;
 }
 
 export function groupIdForWindow(ctx: GroupContext, windowId: number | 'default'): number | null {
@@ -18,7 +20,7 @@ export function groupIdForWindow(ctx: GroupContext, windowId: number | 'default'
 
 export async function isTabInScope(ctx: GroupContext, tabId: number): Promise<boolean> {
   if (!tabId) return false;
-  if (typeof chrome === 'undefined' || !chrome.tabs || !chrome.tabs.get) return true;
+  if (typeof chrome === 'undefined' || !chrome.tabs || !chrome.tabs.get) return false;
 
   const tab = await new Promise<chrome.tabs.Tab | null>((resolve, reject) => {
     const maybePromise: any = chrome.tabs.get(tabId, (t) => {
@@ -120,17 +122,40 @@ export async function ensureTarkGroup(
         });
       });
       if (currentGrp && (currentGrp.title === 'Tark' || currentGrp.title === 'Tarka') && !ctx.isGroupClaimed?.(tab.groupId)) {
-        if (currentGrp.title === 'Tarka' && chrome.tabGroups.update) {
-          await new Promise<void>((resolve) => {
-            chrome.tabGroups.update(tab.groupId, { title: 'Tark' }, () => {
-              lastRuntimeError();
-              resolve();
-            });
+        let hasForeignTab = false;
+        if (chrome.tabs.query) {
+          const members = await new Promise<chrome.tabs.Tab[] | null>((resolve) => {
+            try {
+              chrome.tabs.query({ groupId: tab.groupId }, (list) => {
+                lastRuntimeError();
+                resolve(Array.isArray(list) ? list : null);
+              });
+            } catch {
+              resolve(null);
+            }
           });
+          if (members) {
+            hasForeignTab = members.some((m) =>
+              typeof m.id === 'number'
+              && m.id !== tabId
+              && m.id !== ctx.ownerTabId
+              && !ctx.sessionTabs?.has(m.id)
+            );
+          }
         }
-        ctx.groupIds.set(windowId, tab.groupId);
-        try { ctx.persist(); } catch (_) {}
-        return tab.groupId;
+        if (!hasForeignTab) {
+          if (currentGrp.title === 'Tarka' && chrome.tabGroups.update) {
+            await new Promise<void>((resolve) => {
+              chrome.tabGroups.update(tab.groupId, { title: 'Tark' }, () => {
+                lastRuntimeError();
+                resolve();
+              });
+            });
+          }
+          ctx.groupIds.set(windowId, tab.groupId);
+          try { ctx.persist(); } catch (_) {}
+          return tab.groupId;
+        }
       }
     }
 

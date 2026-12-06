@@ -1,4 +1,6 @@
 
+import { createIdleWatchdog } from '../timing.ts';
+
 export const CANCELLED_MESSAGE = 'LLM request cancelled (task stopped or paused).';
 export const CANCELLED_BEFORE_DISPATCH_MESSAGE = 'LLM request cancelled before dispatch (task stopped or paused).';
 
@@ -39,17 +41,23 @@ export interface DeadlineOptions {
   source?: string;
 }
 
-export async function withDeadline<T>({ provider, timeoutMs, signal, source }: DeadlineOptions, run: (callSignal: AbortSignal) => Promise<T>): Promise<T> {
+export async function withDeadline<T>(
+  { provider, timeoutMs, signal, source }: DeadlineOptions,
+  run: (callSignal: AbortSignal, touch: () => void) => Promise<T>
+): Promise<T> {
   const stepSignal = signal ?? undefined;
   if (stepSignal?.aborted) throw stepAbortError(stepSignal, true);
 
-  const deadline = new AbortController();
-  const timer = setTimeout(() => deadline.abort(new ProviderTimeoutError(provider, timeoutMs, source)), timeoutMs);
-  const callSignal = stepSignal ? AbortSignal.any([stepSignal, deadline.signal]) : deadline.signal;
+  const watchdog = createIdleWatchdog(timeoutMs, stepSignal, () => new ProviderTimeoutError(provider, timeoutMs, source));
+  const callSignal = watchdog.signal;
 
   const abortError = (): Error | null => {
     if (stepSignal?.aborted) return stepAbortError(stepSignal, false);
-    if (deadline.signal.aborted) return deadline.signal.reason as ProviderTimeoutError;
+    if (callSignal.aborted) {
+      return callSignal.reason instanceof ProviderTimeoutError
+        ? callSignal.reason
+        : new ProviderTimeoutError(provider, timeoutMs, source);
+    }
     return null;
   };
 
@@ -60,11 +68,11 @@ export async function withDeadline<T>({ provider, timeoutMs, signal, source }: D
   });
 
   try {
-    return await Promise.race([run(callSignal), stopped]);
+    return await Promise.race([run(callSignal, watchdog.touch), stopped]);
   } catch (error) {
     throw abortError() ?? error;
   } finally {
-    clearTimeout(timer);
+    watchdog.stop();
     if (onAbort) callSignal.removeEventListener('abort', onAbort);
   }
 }

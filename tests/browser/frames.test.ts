@@ -13,7 +13,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { embeddedFrames, frameIdAtPath, frameMasksHold, maskEmbeddedFrames, readFrameTexts, unmaskEmbeddedFrames, type FramePort } from '../../src/background/browser/frames.ts';
+import { FRAME_ANSWER_MS, embeddedFrames, frameIdAtPath, frameMasksHold, maskEmbeddedFrames, readFrameTexts, readFrameTextsDetailed, unmaskEmbeddedFrames, type FramePort } from '../../src/background/browser/frames.ts';
 
 interface FakeFrame {
   frameId: number;
@@ -135,4 +135,20 @@ test('frameIdAtPath maps a path to the frame with an agent there', async () => {
   const { port } = fakePort([{ frameId: 5, documentId: 'd5', path: '0' }, { frameId: 6, documentId: 'd6', path: '1' }]);
   assert.equal(await frameIdAtPath(1, '1', port), 6);
   assert.equal(await frameIdAtPath(1, '7', port), null);
+});
+
+test('frameMasksHold is false when shownFramePaths expects a confirmed frame that was omitted from masked', async () => {
+  const { port } = fakePort([{ frameId: 5, documentId: 'd5', path: '0', answers: { FRAME_MASK_CHECK: () => ({ success: true }) } }]);
+  assert.equal(await frameMasksHold(1, { shownFramePaths: ['0'], masked: [] }, port), false);
+});
+
+test('readFrameTextsDetailed counts timed-out frames and uses 4000ms timeout (M4)', async () => {
+  assert.equal(FRAME_ANSWER_MS, 4000);
+  const { port } = fakePort([
+    { frameId: 5, documentId: 'd5', path: '0', answers: { FRAME_TEXT: () => ({ success: true, origin: 'https://a.test', text: 'Hi' }) } },
+    { frameId: 6, documentId: 'd6', path: '1' }
+  ]);
+  const res = await readFrameTextsDetailed(1, port);
+  assert.deepEqual(res.texts, [{ origin: 'https://a.test', text: 'Hi' }]);
+  assert.equal(res.timedOutCount, 1);
 });

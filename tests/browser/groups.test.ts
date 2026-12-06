@@ -93,12 +93,12 @@ test('isTabInScope: returns false for invalid or missing tab', async () => {
   }
 });
 
-test('isTabInScope: returns true when chrome.tabs.get is unavailable', async () => {
+test('isTabInScope: fails closed (returns false) when chrome.tabs.get is unavailable', async () => {
   const originalChrome = (globalThis as any).chrome;
   try {
     (globalThis as any).chrome = undefined;
     const ctx: GroupContext = { groupIds: new Map(), persist: () => {} };
-    assert.equal(await isTabInScope(ctx, 101), true);
+    assert.equal(await isTabInScope(ctx, 101), false);
   } finally {
     (globalThis as any).chrome = originalChrome;
   }
@@ -348,4 +348,41 @@ test('ensureTarkGroup: cold boot without stored session starts empty', () => {
   };
   assert.equal(ctx.groupIds.size, 0);
   assert.equal(groupIdForWindow(ctx, 1), null);
+});
+
+test('ensureTarkGroup: refuses adopting existing Tark group that contains foreign tabs', async () => {
+  const originalChrome = (globalThis as any).chrome;
+  try {
+    const tabsMap = new Map([
+      [101, { id: 101, windowId: 2, groupId: 2002 }],
+      [999, { id: 999, windowId: 2, groupId: 2002 }]
+    ]);
+    const groupsMap = new Map([
+      [2002, { id: 2002, title: 'Tark', color: 'orange', windowId: 2 }]
+    ]);
+    const baseChrome = createMockChrome(tabsMap, groupsMap);
+    (globalThis as any).chrome = {
+      ...baseChrome,
+      tabs: {
+        ...baseChrome.tabs,
+        query: ({ groupId }: { groupId?: number }, cb: (tabs: any[]) => void) => {
+          const list = Array.from(tabsMap.values()).filter((t) => groupId === undefined || t.groupId === groupId);
+          cb(list);
+        }
+      }
+    };
+
+    const ctx: GroupContext = {
+      windowId: 2,
+      groupIds: new Map(),
+      persist: () => {},
+      ownerTabId: 101,
+      sessionTabs: new Set([101])
+    };
+    const gid = await ensureTarkGroup(ctx, 101);
+    assert.notEqual(gid, 2002);
+    assert.equal(ctx.groupIds.get(2), gid);
+  } finally {
+    (globalThis as any).chrome = originalChrome;
+  }
 });

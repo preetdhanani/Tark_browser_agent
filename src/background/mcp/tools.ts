@@ -38,11 +38,12 @@ export const TARK_TOOLS: ToolDef[] = [
 
   {
     name: 'read_page',
-    description: 'Read the text of the whole page, in parts of about 3000 characters: the result says "part i of M" and how to get the next part. Use it FIRST to understand the page. Panels that scroll on their own are included, not only what is in view. The links of each part are listed under its text with their full addresses ("Links in this part:"). Give element_id (from get_page_elements or find) to read only that element, for example one code cell or one search result. A code editor draws only the lines near the view; the result says so when it does.',
+    description: 'Read the text of the whole page, in parts of about 8000 characters (configurable with max_chars up to 24000): the result says "part i of M" and how to get the next part. Use it FIRST to understand the page. Panels that scroll on their own are included, not only what is in view. The links of each part are listed under its text with their full addresses ("Links in this part:"). Give element_id (from get_page_elements or find) to read only that element, for example one code cell or one search result. A code editor draws only the lines near the view; the result says so when it does.',
     inputSchema: {
       type: 'object',
       properties: {
         part: { type: 'integer', minimum: 1, description: 'Which part to read, 1 for the start (the default). The result names the next part.' },
+        max_chars: { type: 'integer', minimum: 500, maximum: 24000, description: 'Maximum characters per part (default 8000, clamped 500-24000).' },
         element_id: { type: 'number', minimum: 1, description: 'Positive integer ID from get_page_elements or find to read only that element (never a text query)' },
         reason: { type: 'string', description: REASON_TEXT }
       },
@@ -226,11 +227,11 @@ export const TARK_TOOLS: ToolDef[] = [
   },
   {
     name: 'wait',
-    description: 'Wait for page to load, element to appear, or action to complete (1-5 seconds).',
+    description: 'Wait for page to load, element to appear, or action to complete (1-30 seconds).',
     inputSchema: { 
       type: 'object', 
       properties: { 
-        amount: { type: 'number', minimum: 1, maximum: 5 },
+        amount: { type: 'number', minimum: 1, maximum: 30 },
         reason: { type: 'string', description: REASON_TEXT }
       }, 
       required: ['amount', 'reason'],

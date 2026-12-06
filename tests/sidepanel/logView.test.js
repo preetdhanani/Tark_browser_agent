@@ -83,7 +83,7 @@ test('describeStep says what the agent is doing, with the element and the reason
   assert.equal(describeStep('click', { element_id: 12, reason: 'to add it to the cart' }, '[12] button[button] "In den Warenkorb"'), 'Clicking element [12] button "In den Warenkorb" - to add it to the cart');
   assert.equal(describeStep('navigate', { url: 'https://www.python.org' }), 'Opening https://www.python.org');
   assert.equal(describeStep('click', { x: 10, y: 20 }), 'Clicking at (10, 20) on the screenshot');
-  assert.equal(describeStep('type', { element_id: 3, text: 'Hof', submit: true }), 'Typing "Hof" into element [3] and submitting');
+  assert.equal(describeStep('type', { element_id: 3, text: 'Hof', submit: true }), 'Typing 3 characters into element [3] and submitting');
   assert.equal(describeStep('update_plan', { plan: ['a', 'b'] }), 'Planning the work in 2 steps');
   assert.equal(describeStep('something_new', {}), 'Calling something_new');
 });
@@ -91,6 +91,6 @@ test('describeStep says what the agent is doing, with the element and the reason
 test('describeStep names a key press with its modifiers, and a type into the focused element', () => {
   assert.equal(describeStep('press_key', { key: 'Enter', modifiers: ['shift'] }), 'Pressing Shift+Enter');
   assert.equal(describeStep('press_key', { key: 'select_all', reason: 'select the code' }), 'Pressing select all - select the code');
-  assert.equal(describeStep('type', { text: 'echo hi' }), 'Typing "echo hi" into the focused element');
-  assert.equal(describeStep('type', { text: ' more', mode: 'append' }), 'Appending "more" to the focused element');
+  assert.equal(describeStep('type', { text: 'echo hi' }), 'Typing 7 characters into the focused element');
+  assert.equal(describeStep('type', { text: ' more', mode: 'append' }), 'Appending 5 characters to the focused element');
 });

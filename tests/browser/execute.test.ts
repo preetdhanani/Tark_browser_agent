@@ -106,7 +106,7 @@ test('executeAction - reports none effect when navigate reaches the same URL', a
   assert.equal(res.effect, 'none');
 });
 
-test('executeAction wait clamps to 1..5 s and runs in the background (BUG-36)', async () => {
+test('executeAction wait clamps to 1..30 s and runs in the background (BUG-36)', async () => {
   const sleeps: number[] = [];
   let dispatched = false;
   const res = await executeAction(
@@ -123,10 +123,10 @@ test('executeAction wait clamps to 1..5 s and runs in the background (BUG-36)', 
     }
   );
 
-  assert.deepEqual(sleeps, [5000], `a cloud wait of 600 s parks for 5 s at most, slept ${sleeps}`);
+  assert.deepEqual(sleeps, [30000], `a cloud wait of 600 s parks for 30 s at most, slept ${sleeps}`);
   assert.equal(dispatched, false, 'the wait runs in the background, not via the content script');
   assert.equal(res.success, true);
-  assert.match(res.message || '', /Waited 5s/);
+  assert.match(res.message || '', /Waited 30s/);
 });
 
 test('executeAction wait with amount 0 waits the legacy 1 s (BUG-36)', async () => {
@@ -247,23 +247,23 @@ test('executeAction - a click that starts no load does not wait for a page to co
   const { deps, calls } = settleRig();
   const res = await executeAction(101, { action: 'click', element_id: 1 }, deps);
   assert.equal(res.success, true);
-  assert.deepEqual(calls, ['watch 500', 'quiet 300/800'], 'it watches for a load for 500 ms, then only waits for a quiet DOM, at most 800 ms');
+  assert.deepEqual(calls, ['watch 500', 'quiet 300/1500'], 'it watches for a load for 500 ms, then only waits for a quiet DOM, at most 1500 ms');
 });
 
 test('executeAction - a click that starts a load waits for it to complete', async () => {
   const watched = settleRig({ loadStarts: true });
   await executeAction(101, { action: 'click', element_id: 1 }, watched.deps);
-  assert.deepEqual(watched.calls, ['watch 500', 'complete 4000', 'quiet 300/800']);
+  assert.deepEqual(watched.calls, ['watch 500', 'complete 10000', 'quiet 300/1500']);
 
   // A tab already loading, or already on another URL that is still loading, needs no watch.
   const loading = settleRig({ status: 'loading' });
   await executeAction(101, { action: 'click', element_id: 1 }, loading.deps);
-  assert.deepEqual(loading.calls, ['complete 4000', 'quiet 300/800']);
+  assert.deepEqual(loading.calls, ['complete 10000', 'quiet 300/1500']);
 
   // A new page that already finished loading is not waited for again.
   const arrived = settleRig({ urlAfter: 'https://app.example.com/next' });
   const res = await executeAction(101, { action: 'click', element_id: 1 }, arrived.deps);
-  assert.deepEqual(arrived.calls, ['quiet 300/800']);
+  assert.deepEqual(arrived.calls, ['quiet 300/1500']);
   assert.equal(res.effect, 'url_changed');
 });
 
@@ -271,7 +271,7 @@ test('executeAction - press_key and scroll never wait for a page load, only for 
   for (const action of [{ action: 'press_key', key: 'Enter' }, { action: 'scroll', direction: 'down' }]) {
     const { deps, calls } = settleRig({ loadStarts: true });
     await executeAction(101, action, deps);
-    assert.deepEqual(calls, ['quiet 300/800'], action.action);
+    assert.deepEqual(calls, ['quiet 300/1500'], action.action);
   }
 });
 
@@ -283,18 +283,18 @@ test('executeAction - a press_key whose probe reports url_changed waits for the 
   const res = await executeAction(101, { action: 'press_key', key: 'Enter' }, nav.deps);
   assert.equal(res.success, true);
   assert.equal(res.effect, 'url_changed');
-  assert.deepEqual(nav.calls, ['watch 500', 'complete 4000', 'quiet 300/800'], 'the load wait a submitting type gets');
+  assert.deepEqual(nav.calls, ['watch 500', 'complete 10000', 'quiet 300/1500'], 'the load wait a submitting type gets');
 
   // A press_key that changes nothing still waits only for a quiet DOM, even when a load starts.
   const still = settleRig({ loadStarts: true });
   await executeAction(101, { action: 'press_key', key: 'Enter' }, still.deps);
-  assert.deepEqual(still.calls, ['quiet 300/800'], 'no complete wait without a url change from the probe');
+  assert.deepEqual(still.calls, ['quiet 300/1500'], 'no complete wait without a url change from the probe');
 
   // scroll never waits for a page load, whatever it changed.
   const scrolled = settleRig({ loadStarts: true });
   scrolled.deps.dispatchAction = async () => ({ success: true, via: 'cdp', effect: 'url_changed', message: 'Scrolled' });
   await executeAction(101, { action: 'scroll', direction: 'down' }, scrolled.deps);
-  assert.deepEqual(scrolled.calls, ['quiet 300/800'], 'scroll is not a navigation');
+  assert.deepEqual(scrolled.calls, ['quiet 300/1500'], 'scroll is not a navigation');
 });
 
 // W2-B3: only a real document load counts as a load start. A url-only tabs.onUpdated event (an
@@ -444,4 +444,34 @@ test('executeAction - wait runs probe before/after sleep and detects DOM or URL 
   });
   assert.equal(aborted.success, false);
   assert.equal(probedAfterAbort, false);
+});
+
+test('executeAction - wait allows up to 30s (M9) and click surfaces tab load timeouts (M3)', async () => {
+  const slept: number[] = [];
+  const waitRes = await executeAction(101, { action: 'wait', amount: 15 }, {
+    tabInfo: async () => ({ url: 'https://app.example.com/', title: 'App', windowId: 1, groupId: 0, status: 'complete' }),
+    beginProbe: async () => {},
+    sleep: async (ms) => { slept.push(ms); },
+    readProbe: async () => null
+  });
+  assert.equal(waitRes.success, true);
+  assert.deepEqual(slept, [15000]);
+
+  await executeAction(101, { action: 'wait', amount: 90 }, {
+    tabInfo: async () => ({ url: 'https://app.example.com/', title: 'App', windowId: 1, groupId: 0, status: 'complete' }),
+    beginProbe: async () => {},
+    sleep: async (ms) => { slept.push(ms); },
+    readProbe: async () => null
+  });
+  assert.equal(slept[1], 30000);
+
+  const slowRes = await executeAction(101, { action: 'click', element_id: 1 }, {
+    dispatchAction: async () => ({ success: true, via: 'cdp', effect: 'dom_changed', message: 'Clicked' }),
+    tabInfo: async () => ({ url: 'https://app.example.com/', title: 'App', windowId: 1, groupId: 0, status: 'loading' }),
+    waitForTabComplete: async () => { throw new Error('Tab load timeout'); },
+    waitDomQuiet: async () => {},
+    readProbe: async () => null
+  });
+  assert.equal(slowRes.success, true);
+  assert.match(String(slowRes.message), /still loading after 10s/);
 });

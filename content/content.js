@@ -122,9 +122,10 @@
       if (cls) desc += `.${cls}`;
     }
 
-
-    const text = (typeof el.innerText === 'string' ? el.innerText : (el.textContent || '')).trim().replace(/\s+/g, ' ').slice(0, 30);
-    if (text) desc += ` "${text}"`;
+    if (!isMaskedField(el)) {
+      const text = (typeof el.innerText === 'string' ? el.innerText : (el.textContent || '')).trim().replace(/\s+/g, ' ').slice(0, 30);
+      if (text) desc += ` "${text}"`;
+    }
     return desc;
   }
 
@@ -397,17 +398,96 @@
   const CC_FIELD_RE = /(?:^|[^a-z0-9])(?:cvv|cvc|csc|kreditkarte|kreditkarten|cardnumber|cardnum|cardholder)(?:[^a-z0-9]|$)/i;
   const CC_WORD_RE = /(?:credit|debit|payment|bank)[-_ ]?card|card[-_ ]?(?:no|num|number|exp|expiry|expiration|month|year|cvv|cvc|csc|security|verification|code|pin|pan|holder|owner|digits|last4|brand|type)|(?:^|\s)card(?:\s|$)/i;
   const OTP_EXPLICIT_RE = /otp|2fa|twofa|mfa|(?:^|[^a-z0-9])tan(?:[^a-z0-9]|$)|one[-_ ]?time|verification|authenticator|passcode|(?:verification|verify|confirm(?:ation)?|security|auth|login|signin|sms|mobile|phone|pass)[-_ ]?code|(?:csrf|auth|access|session|bearer|refresh|api)[-_ ]?tokens?|(?:^|[^a-z0-9])tokens?(?:[^a-z0-9]|$)/i;
+  const OTP_HOLDER_RE = /otp|2fa|twofa|mfa|(?:^|[^a-z0-9])tan(?:[^a-z0-9]|$)|one[-_ ]?time|verification|authenticator|passcode|(?:verification|verify|confirm(?:ation)?|security|auth|login|signin|sms|mobile|phone|pass)[-_ ]?code|(?:\d+|four|six|eight)[-_ ]?digit[-_ ]?code|(?:csrf|auth|access|session|bearer|refresh|api)[-_ ]?tokens?/i;
   const BENIGN_CODE_RE = /(?:postal|zip|post|area|country|currency|sort|qr|bar|promo|coupon|voucher|discount|source|src|editor|lang|language|programming|course|class|product|item|sku|order|tracking|airport|station|branch|bank|swift|bic|iban|color|colour|hex|error|status|http|invite|referral)[-_ ]?code|code[-_ ]?(?:editor|input|box|area|block|snippet|lang|language)/i;
   const SECRET_TOKEN_RE = /(?:csrf|auth|access|session|bearer|refresh|api)[-_ ]?tokens?/i;
+
+  const NON_INPUT_HOLDER_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton']);
+
+  function isNonInputTextHolder(el, tag) {
+    if (tag === 'input' || tag === 'textarea') return false;
+    if (el.isContentEditable === true) return true;
+    const ce = typeof el.getAttribute === 'function' ? el.getAttribute('contenteditable') : null;
+    if (ce !== null) {
+      const lowerCe = String(ce).toLowerCase();
+      if (lowerCe === '' || lowerCe === 'true' || lowerCe === 'plaintext-only') return true;
+    }
+    const role = typeof el.getAttribute === 'function' ? String(el.getAttribute('role') || '').toLowerCase() : '';
+    return NON_INPUT_HOLDER_ROLES.has(role);
+  }
+
+  function lookupByIdForField(el, id) {
+    if (!id) return null;
+    const root = typeof el.getRootNode === 'function' ? el.getRootNode() : null;
+    if (root && typeof root.getElementById === 'function') {
+      const found = root.getElementById(id);
+      if (found) return found;
+    }
+    const doc = el.ownerDocument || (typeof document !== 'undefined' ? document : null);
+    return doc && typeof doc.getElementById === 'function' ? doc.getElementById(id) : null;
+  }
+
+  function fieldLabelEvidenceOf(el) {
+    const parts = [];
+    const push = (v) => {
+      const s = typeof v === 'string' ? v.trim().replace(/\s+/g, ' ') : '';
+      if (s) parts.push(s);
+    };
+    const attr = (name) => (typeof el.getAttribute === 'function' ? el.getAttribute(name) : null);
+    push(attr('name'));
+    push(el.id || attr('id'));
+    push(attr('autocomplete'));
+    push(attr('aria-label'));
+    push(attr('placeholder'));
+    push(attr('title'));
+    const labelledBy = String(attr('aria-labelledby') || '').trim().replace(/\s+/g, ' ');
+    if (labelledBy) {
+      for (const refId of labelledBy.split(/\s+/)) {
+        const refEl = lookupByIdForField(el, refId);
+        if (refEl) push(refEl.textContent);
+      }
+    }
+    if (el.labels && 'length' in el.labels) {
+      const texts = Array.from(el.labels).map((lbl) => String(lbl.textContent || '').trim().replace(/\s+/g, ' ')).filter(Boolean);
+      if (texts.length) push(texts.join(' '));
+    }
+    const id = el.id || attr('id') || '';
+    const doc = el.ownerDocument || (typeof document !== 'undefined' ? document : null);
+    if (id && doc && typeof doc.querySelector === 'function') {
+      try {
+        const esc = id.replace(/["\\]/g, '\\$&');
+        const lbl = doc.querySelector(`label[for="${esc}"]`);
+        if (lbl) push(lbl.textContent);
+      } catch (err) {
+        void err;
+      }
+    }
+    if (typeof el.closest === 'function') {
+      try {
+        const parentLabel = el.closest('label');
+        if (parentLabel) push(parentLabel.textContent);
+      } catch (err) {
+        void err;
+      }
+    }
+    return parts.join(' ').toLowerCase();
+  }
 
   function computeFieldKindOf(el) {
     if (!el) return undefined;
     const tag = String(el.tagName || '').toLowerCase();
-    if (tag !== 'input' && tag !== 'textarea') return undefined;
+    const isNativeField = tag === 'input' || tag === 'textarea';
+    const isHolder = !isNativeField && isNonInputTextHolder(el, tag);
+    if (!isNativeField && !isHolder) return undefined;
     const lowerType = String((el.getAttribute && el.getAttribute('type')) || el.type || '').toLowerCase();
-    const attr = (name) => String((el.getAttribute && el.getAttribute(name)) || '').toLowerCase();
-    const combined = `${attr('name')} ${String(el.id || '').toLowerCase()} ${attr('autocomplete')}`;
+    const combined = fieldLabelEvidenceOf(el);
     if (lowerType === 'password' || combined.includes('password') || combined.includes('passwort')) return 'password';
+    if (isHolder) {
+      if (/(?:e-?mail|mail)[-_ ]?(?:code|otp|token)/i.test(combined)) return 'otp';
+      if (CC_TOKEN_RE.test(combined) || CC_FIELD_RE.test(combined) || CC_WORD_RE.test(combined)) return 'cc';
+      if (OTP_HOLDER_RE.test(combined)) return 'otp';
+      return undefined;
+    }
     if (tag === 'textarea') {
       if (SECRET_TOKEN_RE.test(combined)) return 'otp';
       if (/address|street|city|zip|postal|postcode|plz|strasse|(?:^|[^a-z0-9])(?:wohn|geburts|arbeits)?orts?(?:[^a-z0-9]|$)/i.test(combined)) return 'address';
@@ -471,9 +551,13 @@
   function formHasMaskedFieldOf(el) {
     const form = el && typeof el.closest === 'function' ? el.closest('form') : null;
     if (!form || typeof form.querySelectorAll !== 'function') return false;
-    let fields;
-    try { fields = form.querySelectorAll('input, textarea'); } catch (_) { return false; }
-    for (const field of Array.from(fields || [])) {
+    let fields = [];
+    try {
+      fields = Array.from(form.querySelectorAll('input, textarea') || []);
+      const extra = Array.from(form.querySelectorAll('[contenteditable], [role="textbox"], [role="searchbox"], [role="combobox"], [role="spinbutton"]') || []);
+      if (extra.length) fields = fields.concat(extra);
+    } catch (_) { return false; }
+    for (const field of fields) {
       if (isMaskedField(field)) return true;
     }
     return false;
@@ -515,16 +599,20 @@
   function securityFactsOf(el) {
     const tag = el && el.tagName ? String(el.tagName).toLowerCase() : '';
     const type = tag === 'input' ? String((el.getAttribute && el.getAttribute('type')) || el.type || '') : '';
+    const role = el && typeof el.getAttribute === 'function' ? String(el.getAttribute('role') || '').toLowerCase() : '';
+    const fieldKind = computeFieldKindOf(el);
+    const masked = Boolean(fieldKind && MASKED_FIELD_KINDS.includes(fieldKind));
     return {
       tag,
       type,
-      fieldKind: computeFieldKindOf(el),
+      role,
+      fieldKind,
       isSubmitControl: isSubmitControlOf(el),
       formTarget: formTargetOf(el),
       formHasMaskedField: formHasMaskedFieldOf(el),
       formSubmitLabel: formSubmitLabelOf(el),
       label: el ? labelOfElement(el) : '',
-      text: el ? String((typeof el.innerText === 'string' ? el.innerText : (el.textContent || '')) || '').trim().replace(/\s+/g, ' ').slice(0, 60) : '',
+      text: el && !masked ? String((typeof el.innerText === 'string' ? el.innerText : (el.textContent || '')) || '').trim().replace(/\s+/g, ' ').slice(0, 60) : '',
     };
   }
 
@@ -661,7 +749,8 @@
   function controlSummary(el, vw, vh) {
     if (!el || el.nodeType !== 1 || isTarkUiNode(el)) return null;
     const tag = String(el.tagName || '').toUpperCase();
-    if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') return null;
+    const maskedHolder = tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT' && isMaskedField(el);
+    if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT' && !maskedHolder) return null;
     const type = String((typeof el.getAttribute === 'function' && el.getAttribute('type')) || el.type || 'text').toLowerCase();
     if (tag === 'INPUT' && (type === 'hidden' || type === 'button' || type === 'submit' || type === 'reset' || type === 'image' || type === 'file')) {
       return null;
@@ -678,7 +767,9 @@
     if (!rect || rect.bottom <= 0 || rect.right <= 0 || rect.top >= vh || rect.left >= vw) return null;
     if (!isToggle && (rect.width <= 0 || rect.height <= 0)) return null;
     if (isMaskedField(el)) {
-      const filled = String(el.value == null ? '' : el.value).length > 0;
+      const filled = tag === 'INPUT' || tag === 'TEXTAREA'
+        ? String(el.value == null ? '' : el.value).length > 0
+        : String(typeof el.innerText === 'string' ? el.innerText : (el.textContent || '')).trim().length > 0;
       return filled ? '[field redacted: populated]' : '[field redacted: empty]';
     }
     if (isToggle) {
@@ -1197,6 +1288,8 @@
           ...(point && point.isSubmitControl ? { isSubmitControl: true } : {}),
           ...(point && point.formTarget ? { formTarget: point.formTarget } : {}),
           ...(point && point.formHasMaskedField ? { formHasMaskedField: true } : {}),
+          ...(point && point.frame ? { frame: point.frame } : {}),
+          ...(point && point.frameUnresolvable ? { frameUnresolvable: true } : {}),
           ...(snap ? { snapped: snap } : {})
         });
       } catch (err) {
@@ -1224,6 +1317,20 @@
         }
         const facts = securityFactsOf(resolved.element);
         sendResponse({ success: true, ...facts });
+      } catch (err) {
+        sendResponse({ success: false, error: err.message });
+      }
+      return true;
+    }
+
+    if (action === 'FOCUS_SECURITY') {
+      try {
+        const active = deepActiveElement();
+        if (!active) {
+          sendResponse({ success: true, hasFocus: false });
+          return true;
+        }
+        sendResponse({ success: true, hasFocus: true, ...securityFactsOf(active) });
       } catch (err) {
         sendResponse({ success: false, error: err.message });
       }
@@ -1274,6 +1381,12 @@
             || isSameCodeEditor(target, hit)
             || isSameInteractiveParent(target, hit));
         }
+        let frameInfo = null;
+        if (hit && String(hit.tagName || '').toLowerCase() === 'iframe') {
+          frameInfo = window.actionExecutor && typeof window.actionExecutor.describePoint === 'function'
+            ? window.actionExecutor.describePoint(x, y)
+            : { frameUnresolvable: true };
+        }
         sendResponse({
           success: true,
           what,
@@ -1284,6 +1397,8 @@
           formHasMaskedField: facts.formHasMaskedField,
           formSubmitLabel: facts.formSubmitLabel,
           withinTarget,
+          ...(frameInfo && frameInfo.frame ? { frame: frameInfo.frame } : {}),
+          ...(frameInfo && (frameInfo.frameUnresolvable || !frameInfo.frame) ? { frameUnresolvable: true } : {}),
           ...(askedForElement && !target ? { targetGone: true } : {})
         });
       } catch (err) {

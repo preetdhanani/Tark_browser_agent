@@ -540,3 +540,84 @@ test('TarkMCPClient preserves clicked element label in timeline when navigation 
   const clickResult = history.find((h) => h.type === 'execution_result' && (h as any).step === 2) as any;
   assert.equal(clickResult?.label, 'Item 42 Details');
 });
+
+test('AgentRunner.dispose prevents queued startTask from mutating or starting after teardown', async (t) => {
+  const fc = fakeChrome({
+    storage: true,
+    tabs: { list: [{ id: 101, url: 'https://example.com', windowId: 1 }] },
+    tabGroups: true
+  });
+  const restore = fc.install();
+  t.after(restore);
+
+  const runner = new AgentRunner(101, 1);
+  assert.equal(runner.claimForTask().success, true);
+  runner.dispose();
+  assert.equal(runner.isDisposed(), true);
+  assert.equal(runner.claimForTask().success, false);
+  const startRes = await runner.startTask('Do work', 101);
+  assert.equal(startRes.success, false);
+  assert.equal(runner.getState().status, 'stopped');
+});
+
+test('AgentRunner.restoreState verifies tabGroups and member tabs before reclaiming saved groupIds', async (t) => {
+  const fc = fakeChrome({
+    storage: {
+      session: {
+        data: {
+          'sf:meta:101': { stateVersion: 1, tarkGroupIds: [[1, 10], [2, 20], [3, 30]], aliases: [] },
+          'sf:meta:102': { stateVersion: 1, tarkGroupIds: [[1, 11]], aliases: [] }
+        }
+      }
+    },
+    tabs: {
+      list: [
+        { id: 101, url: 'https://a.test', windowId: 1, groupId: 10 },
+        { id: 102, url: 'https://b.test', windowId: 1, groupId: 11 },
+        { id: 202, url: 'https://c.test', windowId: 3, groupId: 30 }
+      ]
+    },
+    tabGroups: {
+      list: [
+        { id: 10, title: 'Tark', color: 'orange', windowId: 1 },
+        { id: 11, title: 'Renamed', color: 'blue', windowId: 1 },
+        { id: 30, title: 'Tark', color: 'orange', windowId: 3 }
+      ]
+    }
+  });
+  const restore = fc.install();
+  t.after(restore);
+
+  const r1 = new AgentRunner(101, 1);
+  await r1.restorePromise;
+  assert.equal(r1.tarkGroupIds.get(1), 10, 'reclaims valid Tark group containing owner tab');
+  assert.equal(r1.tarkGroupIds.has(2), false, 'does not reclaim nonexistent group 20');
+  assert.equal(r1.tarkGroupIds.has(3), false, 'does not reclaim group 30 containing only tab 202');
+
+  const r2 = new AgentRunner(102, 1);
+  await r2.restorePromise;
+  assert.equal(r2.tarkGroupIds.has(1), false, 'does not reclaim group 11 renamed away from Tark');
+});
+
+test('M10: TEST_PROVIDER honors configured llmTimeoutMs instead of hardcoded 20s', async (t) => {
+  const observedTimeouts: number[] = [];
+  const origTimeout = AbortSignal.timeout;
+  (AbortSignal as any).timeout = (ms: number) => {
+    observedTimeouts.push(ms);
+    return origTimeout.call(AbortSignal, ms);
+  };
+  t.after(() => { (AbortSignal as any).timeout = origTimeout; });
+
+  const rig = await routerRig({
+    tabs: [{ id: 101, url: 'https://example.com', windowId: 1, active: true }],
+    llm: { policy: ['ok'] }
+  });
+  t.after(rig.cleanup);
+
+  const res = await rig.send({
+    action: 'TEST_PROVIDER',
+    payload: { provider: 'openai', apiKey: 'sk-test', model: 'gpt-4o-mini', llmTimeoutMs: 95000 }
+  });
+  assert.equal(res.success, true);
+  assert.deepEqual(observedTimeouts, [95000]);
+});

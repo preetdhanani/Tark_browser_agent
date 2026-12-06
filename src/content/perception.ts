@@ -70,18 +70,85 @@ const CC_TOKEN_RE = /(?:^|[^a-z0-9])cc[-_ ]?(?:number|num|no|csc|cvv|cvc|exp|exp
 const CC_FIELD_RE = /(?:^|[^a-z0-9])(?:cvv|cvc|csc|kreditkarte|kreditkarten|cardnumber|cardnum|cardholder)(?:[^a-z0-9]|$)/i;
 const CC_WORD_RE = /(?:credit|debit|payment|bank)[-_ ]?card|card[-_ ]?(?:no|num|number|exp|expiry|expiration|month|year|cvv|cvc|csc|security|verification|code|pin|pan|holder|owner|digits|last4|brand|type)|(?:^|\s)card(?:\s|$)/i;
 const OTP_EXPLICIT_RE = /otp|2fa|twofa|mfa|(?:^|[^a-z0-9])tan(?:[^a-z0-9]|$)|one[-_ ]?time|verification|authenticator|passcode|(?:verification|verify|confirm(?:ation)?|security|auth|login|signin|sms|mobile|phone|pass)[-_ ]?code|(?:csrf|auth|access|session|bearer|refresh|api)[-_ ]?tokens?|(?:^|[^a-z0-9])tokens?(?:[^a-z0-9]|$)/i;
+const OTP_HOLDER_RE = /otp|2fa|twofa|mfa|(?:^|[^a-z0-9])tan(?:[^a-z0-9]|$)|one[-_ ]?time|verification|authenticator|passcode|(?:verification|verify|confirm(?:ation)?|security|auth|login|signin|sms|mobile|phone|pass)[-_ ]?code|(?:\d+|four|six|eight)[-_ ]?digit[-_ ]?code|(?:csrf|auth|access|session|bearer|refresh|api)[-_ ]?tokens?/i;
 const BENIGN_CODE_RE = /(?:postal|zip|post|area|country|currency|sort|qr|bar|promo|coupon|voucher|discount|source|src|editor|lang|language|programming|course|class|product|item|sku|order|tracking|airport|station|branch|bank|swift|bic|iban|color|colour|hex|error|status|http|invite|referral)[-_ ]?code|code[-_ ]?(?:editor|input|box|area|block|snippet|lang|language)/i;
 const SECRET_TOKEN_RE = /(?:csrf|auth|access|session|bearer|refresh|api)[-_ ]?tokens?/i;
 
+const NON_INPUT_HOLDER_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton']);
+
+function isNonInputTextHolder(el: Element, tagName: string): boolean {
+  if (tagName === 'input' || tagName === 'textarea') return false;
+  if ((el as HTMLElement).isContentEditable === true) return true;
+  const ce = typeof el.getAttribute === 'function' ? el.getAttribute('contenteditable') : null;
+  if (ce !== null) {
+    const lowerCe = ce.toLowerCase();
+    if (lowerCe === '' || lowerCe === 'true' || lowerCe === 'plaintext-only') return true;
+  }
+  const role = typeof el.getAttribute === 'function' ? (el.getAttribute('role') || '').toLowerCase() : '';
+  return NON_INPUT_HOLDER_ROLES.has(role);
+}
+
+function fieldLabelEvidence(el: Element): string {
+  const parts: string[] = [];
+  const push = (v: string | null | undefined) => {
+    const s = typeof v === 'string' ? v.trim().replace(/\s+/g, ' ') : '';
+    if (s) parts.push(s);
+  };
+  if (typeof el.getAttribute === 'function') {
+    push(el.getAttribute('name'));
+    push(el.id || el.getAttribute('id'));
+    push(el.getAttribute('autocomplete'));
+    push(el.getAttribute('aria-label'));
+    push(el.getAttribute('placeholder'));
+    push(el.getAttribute('title'));
+    const labelledBy = clean(el.getAttribute('aria-labelledby'));
+    if (labelledBy) {
+      for (const refId of labelledBy.split(/\s+/)) {
+        const refEl = lookupElementById(el, refId);
+        if (refEl) push(refEl.textContent);
+      }
+    }
+  } else {
+    push(el.id);
+  }
+  const assoc = associatedLabelText(el);
+  if (assoc) push(assoc);
+  const id = el.id || (typeof el.getAttribute === 'function' ? el.getAttribute('id') || '' : '');
+  const doc = el.ownerDocument || (typeof document !== 'undefined' ? document : null);
+  if (id && doc && typeof doc.querySelector === 'function') {
+    try {
+      const esc = id.replace(/["\\]/g, '\\$&');
+      const lbl = doc.querySelector(`label[for="${esc}"]`);
+      if (lbl) push(lbl.textContent);
+    } catch (err) {
+      void err;
+    }
+  }
+  if (typeof el.closest === 'function') {
+    try {
+      const parentLabel = el.closest('label');
+      if (parentLabel) push(parentLabel.textContent);
+    } catch (err) {
+      void err;
+    }
+  }
+  return parts.join(' ').toLowerCase();
+}
+
 export function computeFieldKind(el: Element, tagName: string, type: string): string | undefined {
-  if (tagName !== 'input' && tagName !== 'textarea') return undefined;
+  const isNativeField = tagName === 'input' || tagName === 'textarea';
+  const isHolder = !isNativeField && isNonInputTextHolder(el, tagName);
+  if (!isNativeField && !isHolder) return undefined;
   const lowerType = (type || '').toLowerCase();
-  const name = (el.getAttribute('name') || '').toLowerCase();
-  const id = (el.id || '').toLowerCase();
-  const autocomplete = (el.getAttribute('autocomplete') || '').toLowerCase();
-  const combined = `${name} ${id} ${autocomplete}`;
+  const combined = fieldLabelEvidence(el);
 
   if (lowerType === 'password' || combined.includes('password') || combined.includes('passwort')) return 'password';
+  if (isHolder) {
+    if (/(?:e-?mail|mail)[-_ ]?(?:code|otp|token)/i.test(combined)) return 'otp';
+    if (CC_TOKEN_RE.test(combined) || CC_FIELD_RE.test(combined) || CC_WORD_RE.test(combined)) return 'cc';
+    if (OTP_HOLDER_RE.test(combined)) return 'otp';
+    return undefined;
+  }
   if (tagName === 'textarea') {
     if (SECRET_TOKEN_RE.test(combined)) return 'otp';
     if (/address|street|city|zip|postal|postcode|plz|strasse|(?:^|[^a-z0-9])(?:wohn|geburts|arbeits)?orts?(?:[^a-z0-9]|$)/i.test(combined)) return 'address';
@@ -465,8 +532,12 @@ export function getElementSummary(
   const type = el.getAttribute('type') || '';
   const placeholder = el.getAttribute('placeholder') || '';
   const ariaLabel = el.getAttribute('aria-label') || '';
+  const fieldKind = computeFieldKind(el, tagName, type);
+  const isForbidden = fieldKind === 'password' || fieldKind === 'cc' || fieldKind === 'otp';
   const selectedOpt = tagName === 'select' ? selectedOptionText(el) : '';
-  const rawVisible = tagName === 'select' ? selectedOpt : visibleElementText(el);
+  const rawVisible = isForbidden && tagName !== 'input' && tagName !== 'textarea'
+    ? ''
+    : (tagName === 'select' ? selectedOpt : visibleElementText(el));
   const text = rawVisible.trim().replace(/\s+/g, ' ').slice(0, 60);
 
   const role = computeRole(el, tagName, type);
@@ -480,7 +551,6 @@ export function getElementSummary(
   const pressed = el.getAttribute('aria-pressed') === 'true';
   const invalid = el.getAttribute('aria-invalid') === 'true';
 
-  const fieldKind = computeFieldKind(el, tagName, type);
   const val = (el as HTMLInputElement).value;
   const valuePreview = (!fieldKind || !MASKED_FIELD_KINDS.has(fieldKind))
     && (tagName === 'input' || tagName === 'textarea')
@@ -489,7 +559,6 @@ export function getElementSummary(
     : '';
 
   const hrefDomain = computeHrefDomain(el, tagName, win && win.location ? win.location.href : undefined);
-  const isForbidden = fieldKind === 'password' || fieldKind === 'cc' || fieldKind === 'otp';
 
   let inViewport = true;
   try {

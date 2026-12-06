@@ -20,7 +20,7 @@ globalThis.chrome = {
   }
 } as unknown as typeof chrome;
 
-const { Storage, DEFAULT_SETTINGS, DEFAULT_PROVIDER_CONFIGS } = await import('../../src/shared/storage.ts');
+const { Storage, DEFAULT_SETTINGS, DEFAULT_PROVIDER_CONFIGS, saveCustomProvider } = await import('../../src/shared/storage.ts');
 
 test('Storage - DEFAULT_SETTINGS sanity check', () => {
   assert.equal(DEFAULT_SETTINGS.provider, 'ollama');
@@ -168,4 +168,84 @@ test('Storage - systemInstructions defaults to Tark and migrates legacy Tarka de
   assert.equal((await Storage.getSettings()).systemInstructions, 'Custom prompt for Tarka test');
 
   delete mockStorageData['agent_settings'];
+});
+
+test('Storage - saveSettings rejects plain HTTP with API key on built-in non-loopback host, but allows unrelated saves', async () => {
+  delete mockStorageData['agent_settings'];
+  await assert.rejects(
+    () => Storage.saveSettings({ provider: 'openai', baseUrl: 'http://remote.example/v1', apiKey: 'sk-secret' }),
+    /plain HTTP/
+  );
+  await Storage.saveSettings({ provider: 'openai', baseUrl: 'http://127.0.0.1:8080/v1', apiKey: 'sk-secret' });
+  mockStorageData['agent_settings'] = { provider: 'openai', baseUrl: 'http://legacy.example/v1', apiKey: 'sk-legacy' };
+  const saved = await Storage.saveSettings({ developerMode: true });
+  assert.equal(saved.developerMode, true);
+  delete mockStorageData['agent_settings'];
+});
+
+test('Storage - concurrent saveSettings serialize, saveCustomProvider does not deadlock, and lastError rejects', async () => {
+  delete mockStorageData['agent_settings'];
+  const origLocal = (globalThis.chrome as any).storage.local;
+  const origRuntime = (globalThis.chrome as any).runtime;
+  try {
+    (globalThis.chrome as any).storage.local = {
+      get: (keys: string[], cb: (items: Record<string, unknown>) => void) => {
+        setTimeout(() => {
+          const result: Record<string, unknown> = {};
+          keys.forEach((k) => { result[k] = mockStorageData[k]; });
+          cb(result);
+        }, 5);
+      },
+      set: (items: Record<string, unknown>, cb?: () => void) => {
+        setTimeout(() => {
+          Object.assign(mockStorageData, items);
+          if (cb) cb();
+        }, 5);
+      },
+      remove: (keys: string[], cb?: () => void) => {
+        setTimeout(() => {
+          for (const k of keys) delete mockStorageData[k];
+          if (cb) cb();
+        }, 5);
+      }
+    };
+
+    const [a, b] = await Promise.all([
+      Storage.saveSettings({ maxSteps: 111 }),
+      Storage.saveSettings({ developerMode: true })
+    ]);
+    assert.ok(a.maxSteps === 111 || b.maxSteps === 111);
+    const merged = await Storage.getSettings();
+    assert.equal(merged.maxSteps, 111);
+    assert.equal(merged.developerMode, true);
+
+    const cp = await saveCustomProvider({
+      id: 'local-gw',
+      displayName: 'Local Gateway',
+      protocol: 'openai',
+      baseUrl: 'https://gw.example/v1',
+      models: ['m1'],
+      keyMode: 'apiKey',
+      apiKey: 'k1'
+    });
+    assert.equal(cp.ok, true);
+    assert.ok(cp.settings?.customProviders?.['local-gw']);
+
+    (globalThis.chrome as any).runtime = { lastError: { message: 'QUOTA_BYTES exceeded' } };
+    await assert.rejects(() => Storage.getSettings(), /QUOTA_BYTES/);
+    await assert.rejects(() => Storage.saveSettings({ maxSteps: 50 }), /QUOTA_BYTES/);
+    await assert.rejects(() => Storage.deleteSession('c1'), /QUOTA_BYTES/);
+    (globalThis.chrome as any).runtime = { lastError: null };
+    const prevRemove = (globalThis.chrome as any).storage.local.remove;
+    (globalThis.chrome as any).storage.local.remove = (_keys: string[], cb?: () => void) => {
+      (globalThis.chrome as any).runtime = { lastError: { message: 'REMOVE_FAILED' } };
+      if (cb) cb();
+    };
+    await assert.rejects(() => Storage.deleteSession('c1'), /REMOVE_FAILED/);
+    (globalThis.chrome as any).storage.local.remove = prevRemove;
+  } finally {
+    (globalThis.chrome as any).storage.local = origLocal;
+    (globalThis.chrome as any).runtime = origRuntime;
+    delete mockStorageData['agent_settings'];
+  }
 });

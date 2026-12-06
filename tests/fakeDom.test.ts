@@ -538,7 +538,7 @@ test('typing sets the value that the next snapshot shows, and submit opens the p
   await r.send(snapshotMessage);
 
   const reply = await r.send(act({ action: 'type', element_id: 2, text: 'framework laptop 16', submit: true }));
-  assert.deepEqual(reply, { success: true, label: 'Suche', submitted: true, message: 'Typed "framework laptop 16" into element [2] ("Suche")' });
+  assert.deepEqual(reply, { success: true, label: 'Suche', submitted: true, message: 'Typed 19 characters into element [2] ("Suche")' });
   await r.landed();
   assert.equal(r.fc.tabs.get(101)?.url, LAPTOPS);
 
@@ -673,7 +673,7 @@ test('type with a missing or odd text answers what the real doType answers (a mi
       assert.deepEqual(await fakeTypeReply(spec, text), real, `${name}, text ${JSON.stringify(text)}`);
     }
   }
-  assert.match((realTypeReply(input('text', { label: 'x' }), undefined) as { message: string }).message, /^Typed "undefined" into element \[1\]/);
+  assert.match((realTypeReply(input('text', { label: 'x' }), undefined) as { message: string }).message, /^Typed 9 characters into element \[1\]/);
 });
 
 test('type with a submit that is truthy but not true submits and is answered as submitted, like the real doType', async () => {
@@ -743,7 +743,7 @@ test('the label a reply quotes is the first of aria-label, placeholder, text, na
   assert.equal((await r.send(act({ action: 'click', element_id: 4 }))).label, `${'x'.repeat(47)}\u2026`);
   // A field with nothing else to call it by is named by what was just typed into it, like the real one.
   const typed = await r.send(act({ action: 'type', element_id: 5, text: 'hello' }));
-  assert.deepEqual(typed, { success: true, label: 'hello', submitted: false, message: 'Typed "hello" into element [5] ("hello")' });
+  assert.deepEqual(typed, { success: true, label: 'hello', submitted: false, message: 'Typed 5 characters into element [5] ("hello")' });
 
   await r.send(act({ action: 'click', element_id: 6 }));
   await r.send(act({ action: 'click', element_id: 6 }));
