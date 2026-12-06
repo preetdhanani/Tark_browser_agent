@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Tark AI Browser Agent",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Autonomous AI Browser Agent for Local & Cloud LLMs (Ollama, OpenRouter, Gemini, OpenAI, Claude, NVIDIA NIM, and custom APIs).",
   "permissions": [
     "sidePanel",
