@@ -41,8 +41,9 @@ tests/e2e/verification-runs/
 # LinkedIn promo material (video, previews, render script), kept on disk only
 linkedin-promo/
 
-# Internal harnesses, benchmarks, drafts, and contributor notes (kept locally on disk only)
-tests/e2e/
+# Benchmarks, drafts, and contributor notes (kept locally on disk only)
+# The e2e harness itself is tracked; its screenshots, node_modules and
+# verification-runs stay out (see the rules above).
 tests/mcp/keyProxy.test.ts
 tests/mcp/metrics.test.ts
 tests/realCorpus.test.js

@@ -13,6 +13,7 @@
     "check:tests": "node scripts/checkTestCount.mjs",
     "quality": "node scripts/quality.mjs",
     "typecheck": "tsc --noEmit && tsc --noEmit -p src/content && tsc --noEmit -p tests",
+    "test:e2e": "node tests/e2e/smoke.mjs --build",
     "check": "for f in content/*.js sidepanel/*.js; do node --check \"$f\" || exit 1; done",
     "build": "node scripts/build.mjs",
     "evalscan": "node scripts/evalscan.mjs",
