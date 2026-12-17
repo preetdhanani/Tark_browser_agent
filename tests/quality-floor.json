@@ -13,14 +13,14 @@
     "counts src, sidepanel, content and scripts, and counts a catch with an empty body even when the",
     "braces are on separate lines."
   ],
-  "anyOrUnknown": 319,
-  "asCasts": 289,
-  "asUnknownAs": 24,
-  "emptyCatch": 69,
+  "anyOrUnknown": 116,
+  "asCasts": 39,
+  "asUnknownAs": 0,
+  "emptyCatch": 0,
   "comments": {
-    "src": 30,
-    "sidepanel": 3,
-    "content": 1,
+    "src": 0,
+    "sidepanel": 0,
+    "content": 0,
     "scripts": 0
   },
   "timers": {
@@ -29,42 +29,17 @@
       "setInterval": 1,
       "requestAnimationFrame": 0
     },
-    "src/background/browser/cdp.ts": {
-      "setTimeout": 2,
-      "setInterval": 0,
-      "requestAnimationFrame": 0
-    },
     "src/background/browser/execute.ts": {
       "setTimeout": 4,
       "setInterval": 0,
       "requestAnimationFrame": 0
     },
-    "src/background/browser/frames.ts": {
-      "setTimeout": 1,
-      "setInterval": 0,
-      "requestAnimationFrame": 0
-    },
     "src/background/browser/input.ts": {
-      "setTimeout": 6,
-      "setInterval": 0,
-      "requestAnimationFrame": 0
-    },
-    "src/background/browser/snapshot.ts": {
-      "setTimeout": 1,
-      "setInterval": 0,
-      "requestAnimationFrame": 0
-    },
-    "src/background/llm/deadline.ts": {
-      "setTimeout": 1,
+      "setTimeout": 2,
       "setInterval": 0,
       "requestAnimationFrame": 0
     },
     "src/background/mcp/server.ts": {
-      "setTimeout": 1,
-      "setInterval": 0,
-      "requestAnimationFrame": 0
-    },
-    "src/background/research/fetchText.ts": {
       "setTimeout": 1,
       "setInterval": 0,
       "requestAnimationFrame": 0

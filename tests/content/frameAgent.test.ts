@@ -27,7 +27,7 @@ function frameEl(rect: { left: number; top: number; width: number; height: numbe
 }
 
 const win: any = { innerWidth: 2000, innerHeight: 1100, getComputedStyle: () => ({ paddingLeft: '0px', paddingTop: '0px' }) };
-const docOf = (frames: any[]): any => ({ querySelectorAll: (s: string) => (s === 'iframe' ? frames : []) });
+const docOf = (frames: Array<any>): any => ({ querySelectorAll: (s: string) => (s === 'iframe' ? frames : []) });
 const pathOf = (f: any) => f.path;
 
 test('frameToScroll: a page that cannot move hands the scroll to its large frame', () => {
@@ -79,7 +79,9 @@ const frameWin = (w: number, h: number): any => ({ innerWidth: w, innerHeight: h
 
 test('FRAME_TEXT skips a frame too small to be content', async () => {
   const answer = await answerFrameMessage({ action: 'FRAME_TEXT' }, {} as any, frameWin(1, 1));
+  assert.ok(answer && 'text' in answer);
   assert.equal(answer.text, '');
+  assert.ok(answer.skipped !== undefined);
   assert.match(answer.skipped, /1x1/);
 });
 
@@ -90,7 +92,7 @@ test('answerFrameMessage answers only FRAME_* actions', async () => {
 });
 
 test('installFrameAgent does nothing in the top frame, and listens once in a frame', () => {
-  const listeners: any[] = [];
+  const listeners: Array<any> = [];
   const chrome = { runtime: { onMessage: { addListener: (fn: any) => listeners.push(fn) } } };
   const top: any = { chrome };
   top.top = top;

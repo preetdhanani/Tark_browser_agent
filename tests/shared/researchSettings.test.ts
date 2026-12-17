@@ -1,18 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import type { JsonObject } from '../../src/shared/json.ts';
 
 // The storage module reads chrome.storage.local; a plain object stands in for it.
-const stored: Record<string, unknown> = {};
+const stored: JsonObject = {};
 globalThis.chrome = {
   storage: {
     local: {
-      get: (keys: string[], cb: (items: Record<string, unknown>) => void) => {
-        const out: Record<string, unknown> = {};
+      get: (keys: Array<string>, cb: (items: JsonObject) => void) => {
+        const out: JsonObject = {};
         keys.forEach((k) => { out[k] = stored[k]; });
-        cb(JSON.parse(JSON.stringify(out)));
+        cb(structuredClone(out));
       },
-      set: (items: Record<string, unknown>, cb?: () => void) => {
-        Object.assign(stored, JSON.parse(JSON.stringify(items)));
+      set: (items: JsonObject, cb?: () => void) => {
+        Object.assign(stored, structuredClone(items));
         cb?.();
       }
     }

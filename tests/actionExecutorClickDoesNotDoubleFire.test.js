@@ -72,7 +72,6 @@ test('doClick still dispatches the realistic hover/press sequence before the cli
 });
 
 test('doClick falls back to a synthetic click only when el.click is not a function', () => {
-  let dispatchedClick = false;
   const fakeEl = { tagName: 'g' }; // no .click() - e.g. an SVG element in an older engine
   const { instance, dispatched } = loadActionExecutor(fakeEl);
   const result = instance.doClick(1);

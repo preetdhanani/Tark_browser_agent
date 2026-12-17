@@ -47,7 +47,7 @@ function makeRuntime(tabId: number, opts: { inScope?: boolean } = {}): RunRuntim
     } as any,
     emit: { enterNode: () => {}, setPhase: () => {} },
     clock: { now: () => 0, sleep: async () => {} },
-  } as unknown as RunRuntime;
+  };
 }
 
 test('SEC-7: executeAction refuses a restricted tab (chrome://) before dispatching', async (t) => {

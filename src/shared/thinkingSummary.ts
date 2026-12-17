@@ -18,7 +18,7 @@ function capWords(text: string, maxChars: number): string {
 }
 
 function collapseSpaces(raw: string): string {
-  return String(raw ?? '').replace(/\s+/g, ' ').trim();
+  return String(raw ?? '').replaceAll(/\s+/g, ' ').trim();
 }
 
 function stripLeadingFiller(text: string): string {
@@ -48,11 +48,11 @@ function excerptOf(raw: string, maxChars: number): string {
 
 export function capReasoning(raw: string, maxChars = REASONING_HISTORY_MAX_CHARS): string {
   const normalized = String(raw ?? '')
-    .replace(/\r\n?/g, '\n')
+    .replaceAll(/\r\n?/g, '\n')
     .split('\n')
-    .map((line) => line.replace(/[ \t]+/g, ' ').trim())
+    .map((line) => line.replaceAll(/[ \t]+/g, ' ').trim())
     .join('\n')
-    .replace(/\n{3,}/g, '\n\n')
+    .replaceAll(/\n{3,}/g, '\n\n')
     .trim();
   if (!normalized) return '';
   return capWords(normalized, maxChars);
@@ -65,8 +65,8 @@ export function summarizeThinking(thought: string, reasoning = ''): ThinkingDisp
     return { preview: '', full: '', truncated: false };
   }
 
-  let full = '';
-  let preview = '';
+  let full: string;
+  let preview: string;
 
   if (cleanThought && cleanReasoning) {
     const tLow = cleanThought.toLowerCase();

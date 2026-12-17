@@ -10,7 +10,7 @@ import { InputDispatcher } from '../../src/background/browser/input.ts';
 // Chromium with puppeteer-core; these tests pin the wire shape.
 
 function setup(tag = 'input') {
-  const keyEvents: any[] = [];
+  const keyEvents: Array<any> = [];
   const fc = fakeChrome({
     debugger: {
       commands: {

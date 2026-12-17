@@ -13,7 +13,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { FRAME_ANSWER_MS, embeddedFrames, frameIdAtPath, frameMasksHold, maskEmbeddedFrames, readFrameTexts, readFrameTextsDetailed, unmaskEmbeddedFrames, type FramePort } from '../../src/background/browser/frames.ts';
+import { FRAME_ANSWER_MS, chromeFramePort, embeddedFrames, frameIdAtPath, frameMasksHold, maskEmbeddedFrames, readFrameTexts, readFrameTextsDetailed, unmaskEmbeddedFrames } from '../../src/background/browser/frames.ts';
+import type { FramePort } from '../../src/background/browser/frames.ts';
 
 interface FakeFrame {
   frameId: number;
@@ -25,9 +26,9 @@ interface FakeFrame {
   answers?: Record<string, (payload: any) => any>;
 }
 
-function fakePort(frames: FakeFrame[]) {
+function fakePort(frames: Array<FakeFrame>) {
   const sent: Array<{ frameId: number; documentId?: string; action: string; payload: any }> = [];
-  const injected: number[][] = [];
+  const injected: Array<Array<number>> = [];
   const port: FramePort = {
     async inAllFrames() {
       return [
@@ -50,7 +51,7 @@ function fakePort(frames: FakeFrame[]) {
 }
 
 test('embeddedFrames leaves out the top page and injects the agent where it is missing, once', async () => {
-  const frames: FakeFrame[] = [{ frameId: 5, documentId: 'd5', path: '0', agent: false }, { frameId: 6, documentId: 'd6', path: '1' }];
+  const frames: Array<FakeFrame> = [{ frameId: 5, documentId: 'd5', path: '0', agent: false }, { frameId: 6, documentId: 'd6', path: '1' }];
   const { port, injected } = fakePort(frames);
   const found = await embeddedFrames(1, port);
   assert.deepEqual(found.map((f) => [f.frameId, f.path, f.agent]), [[5, '0', true], [6, '1', true]]);
@@ -107,7 +108,7 @@ test('a frame confirmed after its child was not is still asked to cover that chi
 });
 
 test('frameMasksHold asks each confirmed frame in the same document, with the path it confirmed', async () => {
-  const frames: FakeFrame[] = [{ frameId: 5, documentId: 'd5', path: '0', answers: { FRAME_MASK_CHECK: (p) => ({ success: p.path === '0' }) } }];
+  const frames: Array<FakeFrame> = [{ frameId: 5, documentId: 'd5', path: '0', answers: { FRAME_MASK_CHECK: (p) => ({ success: p.path === '0' }) } }];
   const { port, sent } = fakePort(frames);
   const masks = { shownFramePaths: ['0'], masked: [{ frameId: 5, documentId: 'd5', path: '0' }] };
   assert.equal(await frameMasksHold(1, masks, port), true);
@@ -115,7 +116,7 @@ test('frameMasksHold asks each confirmed frame in the same document, with the pa
 });
 
 test('frameMasksHold is false for a frame that navigated (its old document finds nobody)', async () => {
-  const frames: FakeFrame[] = [{ frameId: 5, documentId: 'd5-new', path: '0', answers: { FRAME_MASK_CHECK: () => ({ success: true }) } }];
+  const frames: Array<FakeFrame> = [{ frameId: 5, documentId: 'd5-new', path: '0', answers: { FRAME_MASK_CHECK: () => ({ success: true }) } }];
   const { port } = fakePort(frames);
   assert.equal(await frameMasksHold(1, { shownFramePaths: ['0'], masked: [{ frameId: 5, documentId: 'd5', path: '0' }] }, port), false);
 });
@@ -151,4 +152,21 @@ test('readFrameTextsDetailed counts timed-out frames and uses 4000ms timeout (M4
   const res = await readFrameTextsDetailed(1, port);
   assert.deepEqual(res.texts, [{ origin: 'https://a.test', text: 'Hi' }]);
   assert.equal(res.timedOutCount, 1);
+});
+
+test('chromeFramePort rejects inAllFrames and returns null on send when signal aborts', async (t) => {
+  const prevChrome = (globalThis as any).chrome;
+  t.after(() => { (globalThis as any).chrome = prevChrome; });
+  (globalThis as any).chrome = {
+    scripting: { executeScript: () => new Promise(() => {}) },
+    tabs: { sendMessage: () => {} },
+    runtime: {}
+  };
+  const controller = new AbortController();
+  const port = chromeFramePort(controller.signal);
+  const probing = port.inAllFrames(101);
+  const sending = port.send(101, { frameId: 5 }, { action: 'FRAME_TEXT' }, 4000);
+  controller.abort(new Error('stopped'));
+  await assert.rejects(() => probing, /stopped|Aborted/i);
+  assert.equal(await sending, null);
 });

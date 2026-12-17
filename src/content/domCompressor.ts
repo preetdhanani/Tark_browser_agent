@@ -7,29 +7,10 @@ import {
   capPageText,
   PAGE_TEXT_CAP
 } from './pageText.ts';
-import {
-  generateDocId,
-  getElementFromMap,
-  isAttached,
-  resolveElementWithStatus,
-  type ElementMap,
-  type ResolveElementResult
-} from './refMap.ts';
-import {
-  associatedLabelText,
-  childImgAltTexts,
-  childSvgIconHints,
-  computeRole,
-  computeFieldKind,
-  computeFormKind,
-  computeHrefDomain,
-  getElementSummary as formatElementSummary,
-  getFocusedElementInfo,
-  siblingLabelText,
-  visibleElementText,
-  type FormattedElement,
-  type ElementInfoRecord
-} from './perception.ts';
+import { generateDocId, getElementFromMap, isAttached, resolveElementWithStatus } from './refMap.ts';
+import type { ElementMap, ResolveElementResult } from './refMap.ts';
+import { associatedLabelText, childImgAltTexts, childSvgIconHints, computeRole, computeFieldKind, computeFormKind, computeHrefDomain, getElementSummary as formatElementSummary, getFocusedElementInfo, siblingLabelText, visibleElementText } from './perception.ts';
+import type { FormattedElement, ElementInfoRecord } from './perception.ts';
 import {
   getCssPath,
   findInteractiveElements,
@@ -58,9 +39,9 @@ export interface DomSnapshot {
   elementCount: number;
   omittedCount: number;
   elementsText: string;
-  elements: FormattedElement[];
-  refs: number[];
-  shownRefs: number[];
+  elements: Array<FormattedElement>;
+  refs: Array<number>;
+  shownRefs: Array<number>;
   elementInfo: Record<string | number, ElementInfoRecord>;
   focused: ElementInfoRecord | null;
   pageText: string;
@@ -99,7 +80,7 @@ const FIND_FIELD_WEIGHTS: Array<[keyof FindFields, number]> = [
 
 const FIND_FILLER = new Set(['a', 'an', 'the', 'or', 'and', 'of', 'to', 'for', 'on', 'in', 'link', 'button', 'element', 'page', 'field', 'input', 'box', 'tab', 'icon', 'menu', 'item']);
 
-export function findQueryTokens(query: string): string[] {
+export function findQueryTokens(query: string): Array<string> {
   const raw = String(query).toLowerCase().match(FIND_TOKEN_RE);
   if (!raw) return [];
   const all = [...new Set(raw)];
@@ -107,7 +88,7 @@ export function findQueryTokens(query: string): string[] {
   return meaningful.length ? meaningful : all;
 }
 
-function fieldWords(value: string): string[] {
+function fieldWords(value: string): Array<string> {
   const raw = String(value ?? '').toLowerCase().match(FIND_TOKEN_RE) ?? [];
   return [...raw, ...raw.flatMap((t) => t.split(/(?<=\p{L})(?=\p{N})|(?<=\p{N})(?=\p{L})/u))];
 }
@@ -121,10 +102,10 @@ function wordMatches(token: string, words: Set<string>): boolean {
 }
 
 function findNorm(text: string): string {
-  return String(text ?? '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  return String(text ?? '').toLowerCase().replaceAll(/[^\p{L}\p{N}]+/gu, ' ').trim();
 }
 
-export function scoreFindCandidate(fields: FindFields, tokens: string[]): number {
+export function scoreFindCandidate(fields: FindFields, tokens: Array<string>): number {
   if (tokens.length === 0) return 0;
   const fieldTokens = new Map<keyof FindFields, Set<string>>();
   for (const [field] of FIND_FIELD_WEIGHTS) {
@@ -133,7 +114,8 @@ export function scoreFindCandidate(fields: FindFields, tokens: string[]): number
   let score = 0;
   for (const token of tokens) {
     for (const [field, weight] of FIND_FIELD_WEIGHTS) {
-      if (wordMatches(token, fieldTokens.get(field)!)) {
+      const words = fieldTokens.get(field);
+      if (words && wordMatches(token, words)) {
         score += weight;
         break;
       }
@@ -165,13 +147,13 @@ export function rankFindCandidates<T>(candidates: Array<FindCandidate<T>>, query
   return hits.map(({ item, score }) => ({ item, score }));
 }
 
-export function nearestFindLabels<T>(candidates: Array<FindCandidate<T>>, query: string, count: number = 5): string[] {
+export function nearestFindLabels<T>(candidates: Array<FindCandidate<T>>, query: string, count: number = 5): Array<string> {
   const tokens = findQueryTokens(query).filter((t) => t.length >= 3);
   const labelOf = (c: FindCandidate<T>): string => {
     const f = c.fields;
     return [f.text, f.ariaLabel, f.placeholder, f.name, f.title, f.alt].find((v) => String(v ?? '').trim() !== '') ?? '';
   };
-  let pool: Array<FindCandidate<T>> = [];
+  let pool: Array<FindCandidate<T>>;
   if (tokens.length > 0) {
     const relaxed = candidates.map((c, order) => {
       let hits = 0;
@@ -195,9 +177,9 @@ export function nearestFindLabels<T>(candidates: Array<FindCandidate<T>>, query:
   } else {
     pool = [...candidates].sort((a, b) => a.distance - b.distance);
   }
-  const labels: string[] = [];
+  const labels: Array<string> = [];
   for (const c of pool) {
-    const label = labelOf(c).replace(/\s+/g, ' ').trim().slice(0, 60);
+    const label = labelOf(c).replaceAll(/\s+/g, ' ').trim().slice(0, 60);
     if (label && !labels.includes(label)) labels.push(label);
     if (labels.length >= count) break;
   }
@@ -215,12 +197,12 @@ export interface FindElementsResult {
   foundCount: number;
   shownCount: number;
   tied: boolean;
-  matches: FindElementMatch[];
-  nearestLabels?: string[];
+  matches: Array<FindElementMatch>;
+  nearestLabels?: Array<string>;
 }
 
 export function formatFindMessage(result: {
-  query: string; foundCount: number; shownCount: number; matches: Array<{ line: string }>; nearestLabels?: string[];
+  query: string; foundCount: number; shownCount: number; matches: Array<{ line: string }>; nearestLabels?: Array<string>;
 }): string {
   if (result.foundCount === 0) {
     const labels = (result.nearestLabels ?? []).join(', ');
@@ -237,7 +219,7 @@ export class DOMCompressor {
   elementMap: ElementMap;
   counter: number;
   docId: string;
-  elements?: FormattedElement[];
+  elements?: Array<FormattedElement>;
   elementInfo: Record<string | number, ElementInfoRecord>;
   foundElements: Map<number, WeakRef<Element> | Element>;
   elementIds: WeakMap<Element, number>;
@@ -277,10 +259,11 @@ export class DOMCompressor {
     const pageHeight = Math.round((doc && doc.documentElement && doc.documentElement.scrollHeight) || 0);
     const viewportHeight = (win && win.innerHeight) || 0;
 
-    let domain = '';
+    let domain: string;
     try {
       domain = (win && win.location && win.location.hostname) || '';
     } catch {
+      domain = '';
     }
 
     if (maxElements === 0) {
@@ -302,7 +285,7 @@ export class DOMCompressor {
     }
 
     this.elementInfo = {};
-    for (const [id, ref] of [...this.elementMap.entries()]) {
+    for (const [id, ref] of Array.from(this.elementMap.entries())) {
       const existingEl = ref instanceof WeakRef ? ref.deref() : ref;
       if (!existingEl || !isAttached(existingEl, doc)) {
         this.elementMap.delete(id);
@@ -315,7 +298,7 @@ export class DOMCompressor {
     const listed = ordered.slice(0, maxElements);
     const omittedCount = ordered.length - listed.length;
 
-    const formattedElements: FormattedElement[] = [];
+    const formattedElements: Array<FormattedElement> = [];
 
     for (const el of listed) {
       const id = this.assignElementId(el);
@@ -339,12 +322,13 @@ export class DOMCompressor {
 
     const windowRefs = formattedElements.map((e) => e.id);
     const windowRefSet = new Set(windowRefs);
-    for (const id of [...this.foundElements.keys()]) {
+    for (const id of Array.from(this.foundElements.keys())) {
       if (windowRefSet.has(id)) {
         this.foundElements.delete(id);
         continue;
       }
-      const ref = this.foundElements.get(id)!;
+      const ref = this.foundElements.get(id);
+      if (!ref) continue;
       const el = ref instanceof WeakRef ? ref.deref() : ref;
       if (!el || !isAttached(el, doc)) {
         this.foundElements.delete(id);
@@ -412,7 +396,7 @@ export class DOMCompressor {
     return getCssPath(el, doc);
   }
 
-  findInteractiveElements(): Element[] {
+  findInteractiveElements(): Array<Element> {
     const doc = typeof document !== 'undefined' ? document : undefined;
     return findInteractiveElements(doc);
   }
@@ -424,7 +408,7 @@ export class DOMCompressor {
       const pos = viewportPosition(el, win);
       const tag = (el.tagName || '').toLowerCase();
       const type = ((el.getAttribute && el.getAttribute('type')) || '').toLowerCase();
-      const rawHref = typeof (el as any).href === 'string' ? (el as any).href : ((el.getAttribute && el.getAttribute('href')) || '');
+      const rawHref = 'href' in el && typeof el.href === 'string' ? el.href : ((el.getAttribute && el.getAttribute('href')) || '');
       let hrefPath = '';
       if (rawHref) {
         try {
@@ -456,7 +440,7 @@ export class DOMCompressor {
     const foundCount = ranked.length;
     const top = ranked.slice(0, FIND_MAX_MATCHES);
 
-    const matches: FindElementMatch[] = top.map(({ item, score }) => {
+    const matches: Array<FindElementMatch> = top.map(({ item, score }) => {
       const id = this.assignElementId(item);
       const entry: WeakRef<Element> | Element = typeof WeakRef !== 'undefined' ? new WeakRef(item) : item;
       this.elementMap.set(id, entry);

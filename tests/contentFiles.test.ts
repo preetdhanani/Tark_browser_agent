@@ -16,7 +16,7 @@ test('public/manifest.json content_scripts agree with contentFiles.ts lists', ()
   assert.ok(fs.existsSync(manifestPath), 'manifest.json must exist');
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
 
-  const scripts = manifest.content_scripts as Array<{ js?: string[]; world?: string }>;
+  const scripts = manifest.content_scripts as Array<{ js?: Array<string>; world?: string }>;
   assert.ok(Array.isArray(scripts), 'manifest.content_scripts must be an array');
 
   const isolatedEntry = scripts.find((s) => !s.world || s.world === 'ISOLATED');

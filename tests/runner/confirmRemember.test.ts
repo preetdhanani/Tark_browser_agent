@@ -10,6 +10,7 @@ import { AgentRunner } from '../../src/background/runner/AgentRunner.ts';
 import { TarkMCPClient } from '../../src/background/mcp/client.ts';
 import { runtimeRegistry } from '../../src/background/runner/runtimeRegistry.ts';
 import { chatKey } from '../../src/shared/storage.ts';
+import type { FakeChromeOptions } from '../helpers/fakeChrome.ts';
 import { fakeChrome } from '../helpers/fakeChrome.ts';
 import { createFakeStorage } from '../helpers/fakeStorageSession.ts';
 import { cdp } from '../../src/background/browser/cdp.ts';
@@ -28,8 +29,8 @@ const CARD: ActionConfirmationRequest = {
   pageUrl: 'https://shop.test/checkout',
 };
 
-function setup(t: any, tabId: number, store?: ReturnType<typeof createFakeStorage>, chromeOpts: Record<string, unknown> = {}) {
-  const restore = fakeChrome({ storage: store ?? true, ...chromeOpts } as any).install();
+function setup(t: any, tabId: number, store?: ReturnType<typeof createFakeStorage>, chromeOpts: FakeChromeOptions = {}) {
+  const restore = fakeChrome({ storage: store ?? true, ...chromeOpts }).install();
   t.after(restore);
   t.mock.method(cdp, 'detach', async () => {});
   const runner = new AgentRunner(tabId, 'default');
@@ -78,7 +79,7 @@ test('an approve without the checkbox, and a reject, are kept as confirm_review 
   await decide(runner, 'reject', undefined, { targetOrigin: 'https://other.test' });
   await decide(runner, 'approve', undefined, { targetOrigin: 'https://third.test' });
 
-  const rows = runner.history.filter((r) => r.type === 'confirm_review') as any[];
+  const rows = runner.history.filter((r) => r.type === 'confirm_review') as Array<any>;
   assert.equal(rows.length, 3, 'every decision is kept');
   assert.deepEqual(
     { variant: rows[0].variant, actionSummary: rows[0].actionSummary, decision: rows[0].decision, remembered: rows[0].remembered },
@@ -98,7 +99,7 @@ test('a new task and New chat clear the remembered origins', async (t) => {
   assert.equal(remembered('https://shop.test'), true);
 
   // A new task (startTask) clears the set: the next card for the same origin raises again.
-  t.mock.method(TarkMCPClient.prototype, 'startTask', async function () {});
+  t.mock.method(TarkMCPClient.prototype, 'startTask', async () => {});
   runner.claimForTask();
   await runner.startTask('Next task', 404);
   assert.equal(remembered('https://shop.test'), false, 'a new run starts with no remembered origin');

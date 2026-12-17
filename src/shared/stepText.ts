@@ -1,6 +1,15 @@
 
+import type { JsonObject } from './json.ts';
+
+const MODIFIER_NAMES: Map<string, string> = new Map([
+  ['ctrl', 'Ctrl'],
+  ['alt', 'Alt'],
+  ['shift', 'Shift'],
+  ['meta', 'Meta'],
+]);
+
 function short(value: unknown, max = 80): string {
-  const text = String(value ?? '').replace(/\s+/g, ' ').trim();
+  const text = String(value ?? '').replaceAll(/\s+/g, ' ').trim();
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
@@ -9,7 +18,7 @@ function isPoint(x: unknown, y: unknown): boolean {
   return real(x) && real(y);
 }
 
-export function describeStep(tool: string, args: Record<string, any> = {}, label = ''): string {
+export function describeStep(tool: string, args: JsonObject = {}, label = ''): string {
   const target = label ? short(label.replace(/^\s*\[\d+\]\s*/, '').replace(/^([a-z0-9-]+)\[[^\]]*\]/i, '$1'), 60) : '';
   const element = (id: unknown) => `element [${id}]${target ? ` ${target}` : ''}`;
   let what: string;
@@ -44,28 +53,30 @@ export function describeStep(tool: string, args: Record<string, any> = {}, label
       break;
     }
     case 'press_key': {
-      const mods = Array.isArray(args.modifiers) ? args.modifiers.map((m: unknown) => String(m)) : [];
-      const names: Record<string, string> = { ctrl: 'Ctrl', alt: 'Alt', shift: 'Shift', meta: 'Meta' };
+      const mods = Array.isArray(args.modifiers) ? args.modifiers.map(String) : [];
       const key = args.key === 'select_all' ? 'select all' : String(args.key ?? '');
-      what = `Pressing ${[...mods.map((m: string) => names[m] || m), key].join('+')}`;
+      what = `Pressing ${[...mods.map((m: string) => MODIFIER_NAMES.get(m) || m), key].join('+')}`;
       break;
     }
     case 'scroll': {
-      const dir = args.direction || 'down';
+      const dir = typeof args.direction === 'string' && args.direction ? args.direction : 'down';
+      const pages = typeof args.pages === 'number' ? args.pages : 0;
       const move = dir === 'top' || dir === 'bottom'
         ? `Scrolling to the ${dir}`
-        : `Scrolling ${dir}${Number.isInteger(args.pages) && args.pages > 1 ? ` (${args.pages} screens)` : ''}`;
+        : `Scrolling ${dir}${Number.isInteger(pages) && pages > 1 ? ` (${pages} screens)` : ''}`;
       what = `${move}${args.element_id !== undefined && args.element_id !== null ? ` the area of ${element(args.element_id)}` : isPoint(args.x, args.y) ? ` at (${args.x}, ${args.y}) on the screenshot` : ''}`;
       break;
     }
     case 'read_page': {
-      const part = Number.isInteger(args.part) && args.part > 1 ? ` (part ${args.part})` : '';
+      const partNum = typeof args.part === 'number' ? args.part : 0;
+      const part = Number.isInteger(partNum) && partNum > 1 ? ` (part ${partNum})` : '';
       what = args.element_id !== undefined && args.element_id !== null ? `Reading the text of ${element(args.element_id)}${part}` : `Reading the page text${part}`;
       break;
     }
     case 'web_search': what = `Searching the web for "${short(args.query, 80)}"`; break;
     case 'fetch_url': {
-      const part = Number.isInteger(args.part) && args.part > 1 ? ` (part ${args.part})` : '';
+      const partNum = typeof args.part === 'number' ? args.part : 0;
+      const part = Number.isInteger(partNum) && partNum > 1 ? ` (part ${partNum})` : '';
       const lines = typeof args.query === 'string' && args.query.trim() ? `, lines with "${short(args.query, 40)}"` : '';
       what = `Fetching ${short(args.url, 120)}${part}${lines}`;
       break;

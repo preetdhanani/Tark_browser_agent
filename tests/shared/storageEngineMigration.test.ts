@@ -1,17 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { isJsonObject } from '../../src/shared/json.ts';
+import type { JsonObject } from '../../src/shared/json.ts';
 
 // Mock global chrome object before loading storage module
-const mockStorageData: Record<string, unknown> = {};
+const mockStorageData: JsonObject = {};
 globalThis.chrome = {
   storage: {
     local: {
-      get: (keys: string[], cb: (items: Record<string, unknown>) => void) => {
-        const result: Record<string, unknown> = {};
+      get: (keys: Array<string>, cb: (items: JsonObject) => void) => {
+        const result: JsonObject = {};
         keys.forEach(k => { result[k] = mockStorageData[k]; });
         cb(result);
       },
-      set: (items: Record<string, unknown>, cb?: () => void) => {
+      set: (items: JsonObject, cb?: () => void) => {
         Object.assign(mockStorageData, items);
         if (cb) cb();
       }
@@ -53,13 +55,14 @@ test('Storage - saveSettings ignores engine property on save and does not persis
   const saved = await Storage.saveSettings({
     engine: 'legacy',
     maxSteps: 150
-  } as unknown as Record<string, unknown>);
+  } as JsonObject);
 
   assert.equal('engine' in saved, false);
   assert.equal((saved as any).engine, undefined);
   assert.equal(saved.maxSteps, 150);
 
-  const rawPersisted = mockStorageData['agent_settings'] as Record<string, unknown>;
+  const rawPersisted = mockStorageData['agent_settings'];
+  assert.ok(isJsonObject(rawPersisted));
   assert.equal('engine' in rawPersisted, false);
   assert.equal(rawPersisted.engine, undefined);
 

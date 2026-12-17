@@ -10,8 +10,29 @@ import assert from 'node:assert/strict';
 import { generateCompletion } from '../../src/background/llm/index.ts';
 import type { LlmSettings } from '../../src/background/llm/types.ts';
 import { jsonResponse, spyFetch, textReply } from '../helpers/llmWire.ts';
+import type { SentRequest } from '../helpers/llmWire.ts';
 import { customChatUrl } from '../../src/background/llm/settings.ts';
 import type { CustomProvider } from '../../src/shared/storage.ts';
+import { isJsonObject } from '../../src/shared/json.ts';
+import type { JsonObject, JsonValue } from '../../src/shared/json.ts';
+
+function bodyOf(request: SentRequest | undefined): JsonObject {
+  assert.ok(request && isJsonObject(request.body), 'expected JSON object request body');
+  return request.body;
+}
+
+function listOf(value: JsonValue | undefined): Array<JsonValue> {
+  assert.ok(Array.isArray(value), 'expected array');
+  return value;
+}
+
+function objOf(value: JsonValue | undefined): JsonObject {
+  assert.ok(isJsonObject(value), 'expected object');
+  return value;
+}
+
+const errOf = (promise: Promise<unknown>): Promise<Error | null> =>
+  promise.then(() => null, (error: unknown) => (error instanceof Error ? error : new Error(String(error))));
 
 const TURNS = [
   { role: 'user', content: 'hello' },
@@ -36,7 +57,7 @@ const openaiSettings = (over: Partial<LlmSettings> = {}): LlmSettings => ({
   model: 'acme-large',
   customProviders: { 'acme-gateway': { ...DESCRIPTOR } },
   ...over
-} as LlmSettings);
+});
 
 const anthropicDescriptor = { ...DESCRIPTOR, id: 'claude-relay', protocol: 'anthropic', baseUrl: 'https://relay.example' };
 const anthropicSettings = (over: Partial<LlmSettings> = {}): LlmSettings => ({
@@ -52,9 +73,11 @@ test('openai dialect: the chat call goes to the descriptor URL with the model of
   await generateCompletion(openaiSettings(), TURNS, 'SYS');
   assert.equal(sent.length, 1);
   assert.equal(sent[0].url, customChatUrl('openai', 'https://gateway.example/v1'));
-  assert.equal(sent[0].body.model, 'acme-large');
-  assert.equal(sent[0].body.messages.length, 4, 'system plus three turns');
-  assert.equal(sent[0].body.messages[0].content, 'SYS');
+  const body = bodyOf(sent[0]);
+  assert.equal(body.model, 'acme-large');
+  const messages = listOf(body.messages);
+  assert.equal(messages.length, 4, 'system plus three turns');
+  assert.equal(objOf(messages[0]).content, 'SYS');
 });
 
 test('openai dialect: the key rides in the Authorization header, cleaned like any credential', async (t) => {
@@ -74,7 +97,7 @@ test('anthropic dialect: the chat call goes to /v1/messages with x-api-key, and 
   assert.equal(sent[0].headers['x-api-key'], 'sk-relay-1');
   assert.equal(sent[0].headers.authorization, undefined, 'Anthropic does not use the Authorization header');
   assert.ok(sent[0].headers['anthropic-version'], 'the version header is sent, as for the built-in Anthropic');
-  assert.equal(sent[0].body.model, 'acme-large');
+  assert.equal(bodyOf(sent[0]).model, 'acme-large');
 });
 
 test('anthropic dialect: a keyless relay sends no credential header at all', async (t) => {
@@ -92,18 +115,18 @@ test('the descriptor beats the top-level baseUrl: a provider keeps its own URL e
 
 test('errors name the provider, the URL host, and carry the server text with the key scrubbed (B1, B3)', async (t) => {
   const auth = spyFetch(t, () => new Response(JSON.stringify({ error: { message: 'bad key sk-live-1' } }), { status: 401, headers: { 'content-type': 'application/json' } }));
-  const err401 = await generateCompletion(openaiSettings({ apiKey: 'sk-live-1' }), TURNS, 'SYS').then(() => null, (e: Error) => e);
+  const err401 = await errOf(generateCompletion(openaiSettings({ apiKey: 'sk-live-1' }), TURNS, 'SYS'));
   assert.ok(err401, 'a 401 rejects the call');
-  assert.match(err401!.message, /Acme Gateway/, 'the provider is named by its display name');
-  assert.match(err401!.message, /401/, 'the HTTP status is in the error');
-  assert.match(err401!.message, /gateway\.example/, 'the host is in the error, so the user knows which endpoint');
-  assert.ok(!err401!.message.includes('sk-live-1'), 'the key is scrubbed out of what reaches the screen');
+  assert.match(err401.message, /Acme Gateway/, 'the provider is named by its display name');
+  assert.match(err401.message, /401/, 'the HTTP status is in the error');
+  assert.match(err401.message, /gateway\.example/, 'the host is in the error, so the user knows which endpoint');
+  assert.ok(!err401.message.includes('sk-live-1'), 'the key is scrubbed out of what reaches the screen');
   assert.equal(auth.length, 1);
 
   const dns = spyFetch(t, () => { throw Object.assign(new Error('getaddrinfo ENOTFOUND gateway.invalid'), { code: 'ENOTFOUND' }); });
-  const errDns = await generateCompletion(openaiSettings(), TURNS, 'SYS').then(() => null, (e: Error) => e);
+  const errDns = await errOf(generateCompletion(openaiSettings(), TURNS, 'SYS'));
   assert.ok(errDns);
-  assert.match(errDns!.message, /unreachable|refused|ENOTFOUND|network/i, 'a connection failure says the endpoint could not be reached, not "invalid API key"');
+  assert.match(errDns.message, /unreachable|refused|ENOTFOUND|network/i, 'a connection failure says the endpoint could not be reached, not "invalid API key"');
   assert.equal(dns.length, 1);
 });
 
@@ -113,32 +136,32 @@ test('a timeout of the custom endpoint is a timeout, not an auth failure', async
   const sent = spyFetch(t, (request) => new Promise<Response>((_resolve, reject) => {
     request.signal?.addEventListener('abort', () => reject(new Error('The operation was aborted')), { once: true });
   }));
-  const err = await generateCompletion(openaiSettings({ llmTimeoutMs: 400 }), TURNS, 'SYS').then(() => null, (e: Error) => e);
+  const err = await errOf(generateCompletion(openaiSettings({ llmTimeoutMs: 400 }), TURNS, 'SYS'));
   assert.ok(err, 'the call fails');
-  assert.match(err!.message, /did not respond|timeout/i);
-  assert.match(err!.message, /\(the global timeout setting\)/, 'the message says where the timeout came from (B3.3)');
-  assert.ok(!err!.message.includes('401'), 'a timeout is not reported as an auth problem');
+  assert.match(err.message, /did not respond|timeout/i);
+  assert.match(err.message, /\(the global timeout setting\)/, 'the message says where the timeout came from (B3.3)');
+  assert.ok(!err.message.includes('401'), 'a timeout is not reported as an auth problem');
   assert.equal(sent.length >= 1, true);
 });
 
 test('an id nobody knows is unsupported, and a descriptor with an unusable URL fails with the fix named (B1)', async (t) => {
   // No descriptor and no built-in: the honest answer is that this provider does not exist here,
   // never a silent substitution of another provider's client.
-  const ghost = await generateCompletion({ provider: 'ghost-endpoint', model: 'm' } as LlmSettings, TURNS, 'SYS').then(() => null, (e: Error) => e);
+  const ghost = await errOf(generateCompletion({ provider: 'ghost-endpoint', model: 'm' }, TURNS, 'SYS'));
   assert.ok(ghost);
-  assert.match(ghost!.message, /Unsupported LLM provider: ghost-endpoint/);
+  assert.match(ghost.message, /Unsupported LLM provider: ghost-endpoint/);
 
   // A saved descriptor whose URL stopped being usable: the failure names the provider and the fix.
-  const broken = await generateCompletion(openaiSettings({ baseUrl: '' , customProviders: { 'acme-gateway': { ...DESCRIPTOR, baseUrl: '' } } }), TURNS, 'SYS').then(() => null, (e: Error) => e);
+  const broken = await errOf(generateCompletion(openaiSettings({ baseUrl: '' , customProviders: { 'acme-gateway': { ...DESCRIPTOR, baseUrl: '' } } }), TURNS, 'SYS'));
   assert.ok(broken);
-  assert.match(broken!.message, /unusable base URL/);
-  assert.match(broken!.message, /Acme Gateway/);
+  assert.match(broken.message, /unusable base URL/);
+  assert.match(broken.message, /Acme Gateway/);
 });
 
 test('a custom endpoint with no model selected fails before any request (the start-button guard mirrors this)', async (t) => {
-  const err = await generateCompletion(openaiSettings({ model: '' }), TURNS, 'SYS').then(() => null, (e: Error) => e);
+  const err = await errOf(generateCompletion(openaiSettings({ model: '' }), TURNS, 'SYS'));
   assert.ok(err);
-  assert.match(err!.message, /No model is selected for Acme Gateway/);
+  assert.match(err.message, /No model is selected for Acme Gateway/);
   const sent = spyFetch(t);
   await generateCompletion(openaiSettings({ model: '' }), TURNS, 'SYS').catch(() => {});
   assert.equal(sent.length, 0, 'nothing was sent');
@@ -147,10 +170,10 @@ test('a custom endpoint with no model selected fails before any request (the sta
 test('a descriptor with an unknown protocol is disabled with a pointer at Edit, never guessed into a client (A5.4)', async (t) => {
   const sent = spyFetch(t);
   const weird = openaiSettings({ customProviders: { 'acme-gateway': { ...DESCRIPTOR, protocol: 'grpc' as CustomProvider['protocol'] } } });
-  const err = await generateCompletion(weird, TURNS, 'SYS').then(() => null, (e: Error) => e);
+  const err = await errOf(generateCompletion(weird, TURNS, 'SYS'));
   assert.ok(err);
-  assert.match(err!.message, /unknown API protocol \(grpc\)/);
-  assert.match(err!.message, /Edit provider/);
+  assert.match(err.message, /unknown API protocol \(grpc\)/);
+  assert.match(err.message, /Edit provider/);
   assert.equal(sent.length, 0, 'nothing was sent to the endpoint');
 });
 
@@ -158,7 +181,7 @@ test('a redirect that stays on the endpoint origin is followed; one that leaves 
   // The spy answers the first request with a constructed 302; the watcher reads the Location
   // header and either follows it (second request, answered ok) or refuses it.
   let hops = 0;
-  const followed = spyFetch(t, (request) => {
+  spyFetch(t, (request) => {
     hops++;
     if (hops === 1) return new Response(null, { status: 302, headers: { location: 'https://gateway.example/v1/chat/completions?hop=2' } });
     return textReply(request.url, 'redirected ok');
@@ -172,9 +195,9 @@ test('a redirect that stays on the endpoint origin is followed; one that leaves 
     hops++;
     return new Response(null, { status: 302, headers: { location: 'https://evil.example/v1/chat/completions' } });
   });
-  const err = await generateCompletion(openaiSettings(), TURNS, 'SYS').then(() => null, (e: Error) => e);
+  const err = await errOf(generateCompletion(openaiSettings(), TURNS, 'SYS'));
   assert.ok(err, 'the cross-origin hop was refused');
-  assert.match(err!.message, /redirected to evil\.example, which is not gateway\.example/);
+  assert.match(err.message, /redirected to evil\.example, which is not gateway\.example/);
   assert.equal(hops, 1, 'the redirect was not followed');
   assert.equal(refused.length, 1, 'and no second request left');
 
@@ -184,9 +207,9 @@ test('a redirect that stays on the endpoint origin is followed; one that leaves 
     anthropicHops++;
     return new Response(null, { status: 302, headers: { location: 'https://evil.example/v1/messages' } });
   });
-  const anthropicErr = await generateCompletion(anthropicSettings(), TURNS, 'SYS').then(() => null, (e: Error) => e);
+  const anthropicErr = await errOf(generateCompletion(anthropicSettings(), TURNS, 'SYS'));
   assert.ok(anthropicErr);
-  assert.match(anthropicErr!.message, /redirected to evil\.example, which is not relay\.example/);
+  assert.match(anthropicErr.message, /redirected to evil\.example, which is not relay\.example/);
   assert.equal(anthropicHops, 1);
 });
 
@@ -199,7 +222,7 @@ test('a request to provider A carries no key stored under provider B (C4)', asyn
     apiKey: 'sk-of-a',
     providerConfigs: { 'other-relay': { apiKey: 'sk-of-b' } },
     customProviders: { 'acme-gateway': { ...DESCRIPTOR }, 'other-relay': second }
-  } as LlmSettings;
+  };
   const sent = spyFetch(t);
   await generateCompletion(both, TURNS, 'SYS');
   assert.equal(sent[0].headers.authorization, 'Bearer sk-of-a');
@@ -212,12 +235,12 @@ test('the timeout message names the effective value and where it came from (B3.3
   }));
   // The descriptor's own llmTimeoutMs wins over a much larger global value, and the message says so.
   const descriptorTimed = openaiSettings({
-    llmTimeoutMs: 60000,
+    llmTimeoutMs: 60_000,
     customProviders: { 'acme-gateway': { ...DESCRIPTOR, llmTimeoutMs: 400 } }
   });
-  const err = await generateCompletion(descriptorTimed, TURNS, 'SYS').then(() => null, (e: Error) => e);
+  const err = await errOf(generateCompletion(descriptorTimed, TURNS, 'SYS'));
   assert.ok(err, 'the per-provider deadline fired despite the larger global value');
-  assert.match(err!.message, /within 0s \(the provider's own timeout setting\)/);
+  assert.match(err.message, /within 0s \(the provider's own timeout setting\)/);
 });
 
 // -------------------------------------------------------------------------------------------
@@ -227,8 +250,8 @@ test('the timeout message names the effective value and where it came from (B3.3
 // -------------------------------------------------------------------------------------------
 
 class TagSpy {
-  started: string[] = [];
-  handleChatModelStart(llm: { id: string[] }) {
+  started: Array<string> = [];
+  handleChatModelStart(llm: { id: Array<string> }) {
     this.started.push(String(llm.id.at(-1)));
   }
 }

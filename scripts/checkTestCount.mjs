@@ -4,9 +4,8 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const ROOT = path.resolve(import.meta.dirname, '..');
 const FLOOR_FILE = path.join(ROOT, 'tests', 'test-count-floor.json');
 const TEST_FILE_RE = /\.test\.(?:js|ts)$/;
 const FALLBACK_GLOBS = ['tests/**/*.test.js', 'tests/**/*.test.ts'];
@@ -20,12 +19,12 @@ export function collectTestFiles(root = ROOT, gitEnv = process.env) {
   if (git.status !== 0 || typeof git.stdout !== 'string') return [...FALLBACK_GLOBS];
   const unique = new Set();
   for (const entry of git.stdout.split('\0')) {
-    const normalized = entry.replace(/\\/g, '/').trim();
+    const normalized = entry.replaceAll('\\', '/').trim();
     if (!normalized || !TEST_FILE_RE.test(normalized)) continue;
     const full = path.join(root, ...normalized.split('/'));
     if (fs.existsSync(full) && fs.statSync(full).isFile()) unique.add(normalized);
   }
-  return [...unique].sort();
+  return [...unique].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
 export function main(argv = process.argv.slice(2)) {
@@ -81,6 +80,6 @@ export function main(argv = process.argv.slice(2)) {
 const isMain = Boolean(
   process.argv[1] &&
   fs.existsSync(process.argv[1]) &&
-  fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))
+  fs.realpathSync(process.argv[1]) === fs.realpathSync(import.meta.filename)
 );
 if (isMain) main();

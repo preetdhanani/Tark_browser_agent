@@ -13,7 +13,7 @@ Logger.setDeveloperMode(true);
 
 test('SEC-10: sidepanel.html loads no resource from any external host', () => {
   const html = fs.readFileSync(new URL('../../sidepanel/sidepanel.html', import.meta.url), 'utf8');
-  const externals: string[] = [];
+  const externals: Array<string> = [];
   for (const match of html.matchAll(/(?:src|href)\s*=\s*["']([^"']+)["']/gi)) {
     const url = match[1];
     if (/^(https?:)?\/\//i.test(url)) externals.push(url);
@@ -52,11 +52,11 @@ test('SEC-11: a log message string itself is redacted before it is kept', () => 
 
 test('SEC-11: the console line a log call prints is redacted like the stored entry', (t) => {
   uniqueStore();
-  const printed: unknown[][] = [];
+  const printed: Array<Array<unknown>> = [];
   const methods = ['info', 'warn', 'error', 'debug'] as const;
   const originals = methods.map((m) => [m, console[m]] as const);
   t.after(() => { for (const [m, fn] of originals) console[m] = fn; });
-  for (const m of methods) (console as any)[m] = (...args: unknown[]) => { printed.push([m, ...args]); };
+  for (const m of methods) (console as any)[m] = (...args: Array<unknown>) => { printed.push([m, ...args]); };
 
   Logger.info('Test', 'provider echoed authorization=Bearer sk-synthetic-abcdef123456', { body: 'password=hunter2&next=kept' });
   Logger.warn('Test', 'the reply carried password=topsecret-value');
@@ -76,11 +76,11 @@ test('SEC-11: the console line a log call prints is redacted like the stored ent
 
 test('SEC-11: the silent variants print redacted console lines too', (t) => {
   uniqueStore();
-  const printed: unknown[][] = [];
+  const printed: Array<Array<unknown>> = [];
   const originals = [['debug', console.debug], ['warn', console.warn]] as const;
   t.after(() => { for (const [m, fn] of originals) (console as any)[m] = fn; });
-  console.debug = (...args: unknown[]) => { printed.push(args); };
-  console.warn = (...args: unknown[]) => { printed.push(args); };
+  console.debug = (...args: Array<unknown>) => { printed.push(args); };
+  console.warn = (...args: Array<unknown>) => { printed.push(args); };
 
   Logger.debugSilent('Test', 'quiet note with token Bearer sk-silent-token-2468');
   Logger.warnSilent('Test', 'quiet warn with password=silent-secret');

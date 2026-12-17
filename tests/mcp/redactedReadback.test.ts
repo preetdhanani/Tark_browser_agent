@@ -10,7 +10,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fieldReadBack, observationLine } from '../../src/background/mcp/server.ts';
-import type { EffectDetail } from '../../src/background/types.ts';
 
 const MARKER = '[REDACTED: populated]';
 

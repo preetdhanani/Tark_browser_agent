@@ -18,7 +18,7 @@ export const REDACTED = 'REDACTED';
 const CONTEXT_TAGS = new Set(['LI', 'ARTICLE', 'TR', 'SECTION']);
 
 function oneLine(text: unknown, max = LABEL_MAX): string {
-  const t = String(text ?? '').replace(/\s+/g, ' ').trim();
+  const t = String(text ?? '').replaceAll(/\s+/g, ' ').trim();
   return t.length > max ? `${t.slice(0, max - 1)}…` : t;
 }
 
@@ -35,7 +35,7 @@ export function linkUrl(raw: string | null, base: string): string | null {
   if (here && url.hash && url.origin === here.origin && url.pathname === here.pathname && url.search === here.search) return null;
   url.username = '';
   url.password = '';
-  for (const key of [...new Set(url.searchParams.keys())]) {
+  for (const key of new Set(url.searchParams.keys())) {
     if (SECRET_PARAM.test(key)) url.searchParams.set(key, REDACTED);
   }
   const href = url.href;
@@ -43,16 +43,20 @@ export function linkUrl(raw: string | null, base: string): string | null {
 }
 
 function isRendered(el: Element): boolean {
-  const rect = typeof (el as any).getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
+  const rect = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
   return !rect || rect.width > 0 || rect.height > 0;
 }
 
-function contextOf(link: Element, label: string, lines: Map<Element, string[]>): string {
+function elementInnerOrText(el: Element): string {
+  return ('innerText' in el && typeof el.innerText === 'string' ? el.innerText : undefined) ?? el.textContent ?? '';
+}
+
+function contextOf(link: Element, label: string, lines: Map<Element, Array<string>>): string {
   for (let el = link.parentElement; el; el = el.parentElement) {
     if (!CONTEXT_TAGS.has(el.tagName)) continue;
     let own = lines.get(el);
     if (!own) {
-      own = normalizePageText(String((el as HTMLElement).innerText ?? el.textContent ?? '')).split('\n').slice(0, 4);
+      own = normalizePageText(elementInnerOrText(el)).split('\n').slice(0, 4);
       lines.set(el, own);
     }
     const first = own.find((line) => line && line !== label);
@@ -61,7 +65,7 @@ function contextOf(link: Element, label: string, lines: Map<Element, string[]>):
   return '';
 }
 
-export function collectLinks(root: Element | null | undefined, base: string): PageLink[] {
+export function collectLinks(root: Element | null | undefined, base: string): Array<PageLink> {
   if (!root || typeof root.querySelectorAll !== 'function') return [];
   const self = root.tagName === 'A' && typeof root.getAttribute === 'function' && root.getAttribute('href') !== null ? [root] : [];
   const anchors = [...self, ...Array.from(root.querySelectorAll('a[href]'))].slice(0, LINKS_SCAN_MAX);
@@ -71,18 +75,18 @@ export function collectLinks(root: Element | null | undefined, base: string): Pa
     if (!isRendered(a)) continue;
     const url = linkUrl(a.getAttribute('href'), base);
     if (!url || seen.has(url)) continue;
-    const label = oneLine((a as HTMLElement).innerText ?? a.textContent ?? '') || oneLine(a.getAttribute('aria-label')) || oneLine(a.getAttribute('title'));
+    const label = oneLine(elementInnerOrText(a)) || oneLine(a.getAttribute('aria-label')) || oneLine(a.getAttribute('title'));
     if (!label || label === url || url.startsWith(label)) continue;
     seen.add(url);
     found.push({ label, context: '', url, el: a });
   }
   const counts = new Map<string, number>();
   for (const link of found) counts.set(link.label, (counts.get(link.label) || 0) + 1);
-  const lines = new Map<Element, string[]>();
+  const lines = new Map<Element, Array<string>>();
   return found.map(({ el, ...link }) => ((counts.get(link.label) || 0) > 1 ? { ...link, context: contextOf(el, link.label, lines) } : link));
 }
 
-export function linksBlock(links: PageLink[], text: string, part: { start: number; end: number }): string {
+export function linksBlock(links: Array<PageLink>, text: string, part: { start: number; end: number }): string {
   const placed: Array<{ at: number; line: string }> = [];
   const next = new Map<string, number>();
   for (const link of links) {
@@ -92,7 +96,7 @@ export function linksBlock(links: PageLink[], text: string, part: { start: numbe
     next.set(anchor, at + anchor.length);
     if (at < part.start || at >= part.end) continue;
     const label = link.context ? `${link.label} (${link.context})` : link.label;
-    placed.push({ at, line: `- ${label.replace(/[\[\]]/g, '')}: ${link.url}` });
+    placed.push({ at, line: `- ${label.replaceAll(/[[\]]/g, '')}: ${link.url}` });
   }
   if (!placed.length) return '';
   placed.sort((a, b) => a.at - b.at);

@@ -11,8 +11,17 @@ class BaseCallbackHandler {
   }
 }
 import { generateCompletion } from '../../src/background/llm/index.ts';
+import { isLlmCallback } from '../../src/background/llm/factory.ts';
 import type { LlmSettings } from '../../src/background/llm/types.ts';
 import { spyFetch } from '../helpers/llmWire.ts';
+import type { SentRequest } from '../helpers/llmWire.ts';
+import { isJsonObject } from '../../src/shared/json.ts';
+import type { JsonObject } from '../../src/shared/json.ts';
+
+function bodyOf(request: SentRequest | undefined): JsonObject {
+  assert.ok(request && isJsonObject(request.body), 'expected JSON object request body');
+  return request.body;
+}
 
 const TURNS = [
   { role: 'user', content: 'hello' },
@@ -59,7 +68,8 @@ test('the default model of each provider, and the model of the settings (trimmed
   const modelSent = async (settings: LlmSettings) => {
     await generateCompletion({ apiKey: 'sk-test-123', ...settings }, TURNS, 'SYS');
     const request = sent.at(-1)!;
-    return request.body.model ?? request.url.match(/models\/([^:]+):/)?.[1];
+    const model = isJsonObject(request.body) ? request.body.model : undefined;
+    return model ?? request.url.match(/models\/([^:]+):/)?.[1];
   };
   assert.equal(await modelSent({ provider: 'openrouter' }), 'anthropic/claude-3.5-sonnet');
   assert.equal(await modelSent({ provider: 'openai' }), 'gpt-4o-mini');
@@ -90,11 +100,11 @@ test('the temperature is the settings\' own, 0 included, and 0.1 when there is n
   const sent = spyFetch(t);
   for (const provider of ['openrouter', 'openai', 'openai_compatible', 'anthropic', 'nvidia']) {
     await generateCompletion({ provider, apiKey: 'sk-test-123' }, TURNS, 'SYS');
-    assert.equal(sent.at(-1)!.body.temperature, 0.1, `${provider}: default`);
+    assert.equal(bodyOf(sent.at(-1)).temperature, 0.1, `${provider}: default`);
     await generateCompletion({ provider, apiKey: 'sk-test-123', temperature: 0 }, TURNS, 'SYS');
-    assert.equal(sent.at(-1)!.body.temperature, 0, `${provider}: zero is kept`);
+    assert.equal(bodyOf(sent.at(-1)).temperature, 0, `${provider}: zero is kept`);
     await generateCompletion({ provider, apiKey: 'sk-test-123', temperature: 0.7 }, TURNS, 'SYS');
-    assert.equal(sent.at(-1)!.body.temperature, 0.7, `${provider}: 0.7`);
+    assert.equal(bodyOf(sent.at(-1)).temperature, 0.7, `${provider}: 0.7`);
   }
 });
 
@@ -103,7 +113,7 @@ test('the OpenAI family sends the turns as they are, after the system prompt', a
   for (const provider of ['openrouter', 'nvidia']) {
     sent.length = 0;
     await generateCompletion({ provider, apiKey: 'sk-test-123' }, TURNS, 'SYS');
-    assert.deepEqual(sent[0].body.messages, [
+    assert.deepEqual(bodyOf(sent[0]).messages, [
       { role: 'system', content: 'SYS' },
       { role: 'user', content: 'hello' },
       { role: 'assistant', content: 'prev' },
@@ -143,11 +153,27 @@ test('a chat model is built for every call: two calls do not share a client', as
 test('callbacks in the options are handed to the model, for opt-in tracing', async (t) => {
   spyFetch(t);
   for (const provider of ['openai', 'anthropic', 'gemini', 'nvidia']) {
-    const started: string[] = [];
+    const started: Array<string> = [];
     const handler = BaseCallbackHandler.fromMethods({
       handleChatModelStart: (llm) => { started.push(String(llm.id.at(-1))); }
     });
     await generateCompletion({ provider, apiKey: 'sk-test-123' }, TURNS, 'SYS', { callbacks: [handler] });
     assert.equal(started.length, 1, `${provider}: the handler saw the call`);
   }
+});
+
+test('isLlmCallback accepts only objects with a callable handler field', () => {
+  assert.equal(isLlmCallback({}), false, 'empty object');
+  assert.equal(isLlmCallback(null), false, 'null');
+  assert.equal(isLlmCallback(undefined), false, 'undefined');
+  assert.equal(isLlmCallback([]), false, 'array');
+  assert.equal(isLlmCallback(Object.assign([], { handleLLMError: () => {} })), false, 'array with handler');
+  assert.equal(isLlmCallback('callback'), false, 'string');
+  assert.equal(isLlmCallback({ handleLLMError: true }), false, 'non-function handleLLMError');
+  assert.equal(isLlmCallback({ handleChatModelStart: 'start' }), false, 'non-function handleChatModelStart');
+  assert.equal(isLlmCallback({ handleLLMError: null, handleChatModelStart: 1 }), false, 'both fields non-function');
+  assert.equal(isLlmCallback({ handleLLMError: () => {} }), true, 'handleLLMError function');
+  assert.equal(isLlmCallback({ handleChatModelStart: () => {} }), true, 'handleChatModelStart function');
+  assert.equal(isLlmCallback({ handleLLMError: () => {}, handleChatModelStart: () => {} }), true, 'both functions');
+  assert.equal(isLlmCallback({ other: () => {} }), false, 'unrelated function');
 });

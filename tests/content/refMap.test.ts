@@ -21,15 +21,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import {
-  generateDocId,
-  getElementFromMap,
-  resolveElementWithStatus,
-  type ElementMap
-} from '../../src/content/refMap.ts';
+import { generateDocId, getElementFromMap, resolveElementWithStatus } from '../../src/content/refMap.ts';
+import type { ElementMap } from '../../src/content/refMap.ts';
 
 /** A document that knows which elements are attached to it. */
-function fakeDoc(attached: any[] = []) {
+function fakeDoc(attached: Array<any> = []) {
   return {
     contains: (node: any) => attached.includes(node)
   } as unknown as Document;
@@ -149,6 +145,6 @@ test('a crypto that throws still gives a document id, not a crash', () => {
 });
 
 test('a crypto that is not there still gives a document id, not a crash', () => {
-  const id = generateDocId(null as unknown as Crypto);
+  const id = generateDocId(null);
   assert.ok(id, 'there is still a document id');
 });

@@ -9,10 +9,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
-const THIS_FILE = fileURLToPath(import.meta.url);
+const THIS_FILE = import.meta.filename;
 
-function walk(dir: string, extensions: string[] = ['.ts', '.js', '.mjs', '.json', '.html']): string[] {
-  const results: string[] = [];
+function walk(dir: string, extensions: Array<string> = ['.ts', '.js', '.mjs', '.json', '.html']): Array<string> {
+  const results: Array<string> = [];
   if (!fs.existsSync(dir)) return results;
   const entries = fs.readdirSync(dir, { withFileTypes: true });
   for (const entry of entries) {
@@ -48,7 +48,7 @@ test('1. legacy files and background directory do not exist on disk', () => {
 test('2. no occurrences of AgentEngine identifier in src, sidepanel, or tests', () => {
   const dirs = ['src', 'sidepanel', 'tests'].map((d) => path.join(ROOT, d));
   const files = dirs.flatMap((d) => walk(d)).filter((f) => f !== THIS_FILE && !f.includes('/tests/e2e/node_modules/'));
-  const violations: string[] = [];
+  const violations: Array<string> = [];
 
   for (const file of files) {
     const content = fs.readFileSync(file, 'utf8');
@@ -68,7 +68,7 @@ test('3. no occurrences of activeEngineKind or runtime reads of settings.engine'
     !f.endsWith('tests/shared/storageEngineMigration.test.ts') &&
     !f.includes('/tests/e2e/node_modules/')
   );
-  const violations: string[] = [];
+  const violations: Array<string> = [];
 
   for (const file of files) {
     const content = fs.readFileSync(file, 'utf8');
@@ -82,7 +82,7 @@ test('3. no occurrences of activeEngineKind or runtime reads of settings.engine'
 test('4. no imports referencing background/ or ../background/ in src or tests', () => {
   const dirs = ['src', 'tests'].map((d) => path.join(ROOT, d));
   const files = dirs.flatMap((d) => walk(d)).filter((f) => f !== THIS_FILE && !f.includes('/tests/e2e/node_modules/'));
-  const violations: string[] = [];
+  const violations: Array<string> = [];
 
   for (const file of files) {
     const content = fs.readFileSync(file, 'utf8');
@@ -115,7 +115,7 @@ test('5. tests/test-count-floor.json floor is valid and enforced by npm run chec
   // (BUG-47). The checker parses the node --test summary and fails on a drop;
   // these asserts keep it wired.
   const checker = fs.readFileSync(path.join(ROOT, 'scripts', 'checkTestCount.mjs'), 'utf8');
-  assert.ok(checker.includes('tap.match(/^# tests (\\d+)\\s*$/m)'), 'the checker must parse the node --test summary');
+  assert.ok(checker.includes(String.raw`tap.match(/^# tests (\d+)\s*$/m)`), 'the checker must parse the node --test summary');
   assert.match(checker, /process\.exit\(1\)/, 'the checker must fail when the count drops');
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   assert.equal(pkg.scripts['check:tests'], 'node scripts/checkTestCount.mjs', 'the floor check must stay wired into npm scripts');
@@ -151,7 +151,7 @@ test('6. the pre-MCP action registry and the verbs no MCP tool reaches stay dele
   ];
   const dirs = ['src', 'sidepanel', 'content', 'scripts'].map((d) => path.join(ROOT, d));
   const files = dirs.flatMap((d) => walk(d));
-  const violations: string[] = [];
+  const violations: Array<string> = [];
   for (const file of files) {
     const content = fs.readFileSync(file, 'utf8');
     for (const [re, what] of banned) {

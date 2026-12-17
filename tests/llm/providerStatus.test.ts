@@ -21,7 +21,7 @@ const MESSAGES = [{ role: 'user', content: 'hi' }];
 const TOOLS = [{ name: 'navigate', description: 'Go to a URL', inputSchema: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] } }];
 const KEY = 'sk-test-1234567890';
 
-const SETTINGS: Record<string, LlmSettings> = {
+const SETTINGS = {
   openrouter: { provider: 'openrouter', apiKey: KEY, model: 'anthropic/claude-3.5-sonnet' },
   openai: { provider: 'openai', apiKey: KEY, model: 'gpt-4o-mini', baseUrl: 'https://api.openai.com' },
   anthropic: { provider: 'anthropic', apiKey: KEY, model: 'claude-3-5-sonnet-20241022' },
@@ -29,7 +29,7 @@ const SETTINGS: Record<string, LlmSettings> = {
   nvidia: { provider: 'nvidia', apiKey: KEY, model: 'meta/llama-3.3-70b-instruct', baseUrl: 'https://integrate.api.nvidia.com/v1' },
   ollama: { provider: 'ollama', model: 'qwen2.5:7b', baseUrl: 'http://localhost:11434' },
   agent_router: { provider: 'agent_router', apiKey: KEY, model: 'claude-3-5-sonnet', baseUrl: 'https://agentrouter.org/v1' }
-};
+} satisfies Record<string, LlmSettings>;
 
 const CUSTOM_DESCRIPTOR: CustomProvider = {
   id: 'acme-gateway',
@@ -41,21 +41,22 @@ const CUSTOM_DESCRIPTOR: CustomProvider = {
   createdAt: 1,
   updatedAt: 1
 };
-const CUSTOM_SETTINGS: LlmSettings = {
+const CUSTOM_SETTINGS = {
   provider: 'acme-gateway',
   model: 'acme-large',
   customProviders: { 'acme-gateway': { ...CUSTOM_DESCRIPTOR } }
-} as LlmSettings;
+};
 
 type T = { after: (fn: () => void) => void };
 
-const failureOf = (promise: Promise<unknown>) => promise.then(() => assert.fail('the call was expected to fail'), (error: Error) => error);
+const failureOf = (promise: Promise<unknown>): Promise<Error> =>
+  promise.then(() => assert.fail('the call was expected to fail'), (error: unknown) => (error instanceof Error ? error : new Error(String(error))));
 
 async function statusOfCall(t: T, settings: LlmSettings, reply: () => Response) {
   spyFetch(t, reply);
   const error = await failureOf(generateCompletion(settings, MESSAGES, 'system'));
   assert.ok(error instanceof ProviderError, `${settings.provider}: the boundary throws a ProviderError, got ${error?.constructor?.name}`);
-  return error as ProviderError;
+  return error;
 }
 
 test('the classification table: status decides, text matches only fill the gaps', () => {
@@ -123,8 +124,8 @@ test('a network failure (nobody answered) comes out as a transient ProviderError
   spyFetch(t, () => { throw new TypeError('Failed to fetch'); });
   const error = await failureOf(generateCompletion(SETTINGS.openai, MESSAGES, 'system'));
   assert.ok(error instanceof ProviderError);
-  assert.equal((error as ProviderError).status, undefined);
-  assert.equal((error as ProviderError).kind, 'transient');
+  assert.equal(error.status, undefined);
+  assert.equal(error.kind, 'transient');
 });
 
 test('a custom endpoint: a 503 comes out as a transient ProviderError', async (t) => {
@@ -138,11 +139,10 @@ test('ollama: a 500 comes out as a transient ProviderError, and its retry-after 
   spyFetch(t, () => new Response('runner died', { status: 500, headers: { 'retry-after': '3' } }));
   const error = await failureOf(callOllama(SETTINGS.ollama, MESSAGES, 'SYS'));
   assert.ok(error instanceof ProviderError, `ollama throws a ProviderError, got ${error?.constructor?.name}`);
-  const providerError = error as ProviderError;
-  assert.equal(providerError.status, 500);
-  assert.equal(providerError.kind, 'transient');
-  assert.equal(providerError.retryAfterMs, 3000);
-  assert.match(providerError.message, /Ollama API error \(500\)/);
+  assert.equal(error.status, 500);
+  assert.equal(error.kind, 'transient');
+  assert.equal(error.retryAfterMs, 3000);
+  assert.match(error.message, /Ollama API error \(500\)/);
 });
 
 test('agent_router: a 401 on the first endpoint ends the call as an auth ProviderError', async (t) => {
@@ -153,10 +153,9 @@ test('agent_router: a 401 on the first endpoint ends the call as an auth Provide
   });
   const error = await failureOf(callAgentRouter(SETTINGS.agent_router, MESSAGES, 'SYS'));
   assert.ok(error instanceof ProviderError, `agent_router throws a ProviderError, got ${error?.constructor?.name}`);
-  const providerError = error as ProviderError;
-  assert.equal(providerError.status, 401);
-  assert.equal(providerError.kind, 'auth');
-  assert.match(providerError.message, /^AgentRouter API connection error: AgentRouter Authentication Error \(401\)/);
+  assert.equal(error.status, 401);
+  assert.equal(error.kind, 'auth');
+  assert.match(error.message, /^AgentRouter API connection error: AgentRouter Authentication Error \(401\)/);
 });
 
 // -----------------------------------------------------------------------------------------

@@ -19,13 +19,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 
 import { extractPageTextFromDocument, extractFullPageTextFromDocument, PAGE_TEXT_CAP, PAGE_TEXT_EMPTY_MARKER } from '../../src/content/pageText.ts';
-import { el, fakeDocument, fakeWindow, parseHtml, type FakeElement } from '../helpers/fakeElementTree.ts';
+import { el, fakeDocument, fakeWindow, parseHtml } from '../helpers/fakeElementTree.ts';
+import type { FakeDocument, FakeElement } from '../helpers/fakeElementTree.ts';
 
-const extract = (body: FakeElement, win = fakeWindow(), docExtra: Record<string, unknown> = {}) =>
+const extract = (body: FakeElement, win = fakeWindow(), docExtra: Partial<FakeDocument> = {}) =>
   extractPageTextFromDocument(fakeDocument(body, docExtra) as unknown as Document, win as unknown as Window);
 
 // A name made of letters only, so lines never differ by a digit alone (repeated runs of those collapse).
-const letters = (i: number) => i.toString(26).replace(/\d/g, (d) => 'qrstuvwxyz'[Number(d)]);
+const letters = (i: number) => i.toString(26).replaceAll(/\d/g, (d) => 'qrstuvwxyz'[Number(d)]);
 
 // ---------------------------------------------------------------------------------------------
 // The frame.work configurator, as the live page is built
@@ -36,13 +37,18 @@ const SHIPPING = 'Free shipping on laptop and desktop orders';
 const DELIVERY = 'Ships within 5 business days - Deliveries to Europe are currently delayed by up to 7 days due to global freight disruptions.';
 
 /** The visible batch list of an option, and the hidden dropdown copies of it that the page keeps in the DOM. */
-function batchItems(copy: number): FakeElement[] {
+function batchItems(copy: number): Array<FakeElement> {
   const status = (n: number) => (n <= 2 ? 'Shipped' : n <= 9 ? 'Ships December - Sold Out' : 'Ships Q1 - Sold Out');
   return Array.from({ length: 17 }, (_, i) => el('li', {}, `Batch ${i + 1 + copy * 17} ${status(i + 1)}`));
 }
 
+interface FrameworkConfiguratorResult {
+  body: FakeElement;
+  hiddenItems: number;
+}
+
 /** frame.work's configurator: 12 option <li>s with ~5.7K hidden duplicate batch <li>s, the price block in <span>s in <div>s. */
-function frameworkConfigurator(): { body: FakeElement; hiddenItems: number } {
+function frameworkConfigurator(): FrameworkConfiguratorResult {
   let hiddenItems = 0;
   const options = Array.from({ length: 12 }, (_, o) => {
     const hidden = Array.from({ length: 28 }, (_, copy) => {
@@ -186,7 +192,7 @@ test('a block that straddles the window is opened and only its children in the w
   const scrollY = 6000;
   const children = Array.from({ length: 200 }, (_, i) =>
     el('div', { top: i * 100 - scrollY, height: 100 }, `Row ${letters(i)} ${'filler words for length '.repeat(3)}`));
-  const text = extract(el('body', {}, el('main', { top: -scrollY, height: 20000 }, el('div', { top: -scrollY, height: 20000 }, ...children))), fakeWindow({ scrollY }));
+  const text = extract(el('body', {}, el('main', { top: -scrollY, height: 20_000 }, el('div', { top: -scrollY, height: 20_000 }, ...children))), fakeWindow({ scrollY }));
   assert.ok(text.includes(`Row ${letters(62)} `));
   assert.ok(!text.includes(`Row ${letters(5)} `));
 });
@@ -212,7 +218,7 @@ test('a page that is not scrolled is read from the top, also when it is long', (
 });
 
 test('a scrolled page with nothing in the window keeps the whole text', () => {
-  const scrollY = 50000;
+  const scrollY = 50_000;
   const text = extract(tallPage(200, scrollY), fakeWindow({ scrollY }));
   assert.match(text, new RegExp(`^Block ${letters(0)} `));
 });
@@ -291,4 +297,48 @@ test('visible dialog and alert portals outside <main> are surfaced while hidden 
   const winScrolled = { ...fakeWindow({ scrollY: 6000, innerHeight: 800 }), getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1', position: 'static' }) };
   const scrolledText = extract(body, winScrolled);
   assert.match(scrolledText, /^Submission Accepted\nRuntime: 4 ms/, 'portal overlay still appears when scrolled');
+});
+
+test('masked non-input holders are redacted in page text while hidden masked holders stay silent and password inputs keep normal innerText', () => {
+  const cardHolder = el('div', { attrs: { contenteditable: 'true', 'aria-label': 'Card number' } }, '4111222233334444');
+  const otpHolder = el('span', { attrs: { role: 'textbox', 'aria-label': 'One-time code' } }, '987654');
+  const hiddenOtp = el('div', { attrs: { role: 'textbox', 'aria-label': 'Verification code', style: 'visibility: hidden' } }, '555111');
+  const shadowHost = el('div', {});
+  const shadowOtp = el('div', { attrs: { role: 'textbox', 'aria-label': 'Email OTP' } }, '321654');
+  (shadowHost as any).shadowRoot = { childNodes: [shadowOtp] };
+  const passwordInput = el('input', { attrs: { type: 'password', 'aria-label': 'Password' } });
+
+  const body = el('body', {},
+    el('main', {},
+      el('h1', {}, 'Checkout'),
+      cardHolder,
+      otpHolder,
+      hiddenOtp,
+      shadowHost,
+      passwordInput
+    )
+  );
+  const win = {
+    ...fakeWindow(),
+    getComputedStyle: (node: any) => {
+      const style = node?.attrs?.style || '';
+      return { display: 'block', visibility: style.includes('hidden') ? 'hidden' : 'visible' };
+    }
+  };
+  const text = extract(body, win);
+  assert.ok(text.includes('Checkout'));
+  assert.ok(text.includes('[field redacted: populated]'));
+  assert.ok(!text.includes('4111222233334444'), 'card holder digits must not leak');
+  assert.ok(!text.includes('987654'), 'otp holder digits must not leak');
+  assert.ok(!text.includes('555111'), 'hidden otp digits must not leak');
+  assert.ok(!text.includes('321654'), 'shadow otp digits must not leak');
+
+  const loginBody = el('body', {},
+    el('main', {},
+      el('p', {}, 'Sign in to continue'),
+      el('input', { attrs: { type: 'password' } })
+    )
+  );
+  const loginText = extract(loginBody, win);
+  assert.equal(loginText, 'Sign in to continue');
 });

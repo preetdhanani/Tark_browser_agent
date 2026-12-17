@@ -23,7 +23,7 @@ import { ActionExecutor } from '../../src/content/actionExecutor.ts';
 /** A fake document holding the two overlay containers and nothing else. */
 function fakeDoc() {
   const nodes = new Map<string, any>();
-  const body = { tagName: 'BODY', children: [] as any[], appendChild(node: any) { this.children.push(node); } };
+  const body = { tagName: 'BODY', children: [] as Array<any>, appendChild(node: any) { this.children.push(node); } };
   const doc: any = {
     body,
     documentElement: body,
@@ -33,7 +33,7 @@ function fakeDoc() {
         id: '',
         className: '',
         style: {},
-        children: [] as any[],
+        children: [] as Array<any>,
         appendChild(child: any) { node.children.push(child); },
         setAttribute(name: string, value: string) { node[name] = value; },
         getAttribute(name: string) { return node[name] ?? null; },
@@ -136,7 +136,7 @@ function bootContent(executor: any): (request: any) => Promise<any> {
 }
 
 test('content.js answers HIDE_AGENT_UI and SHOW_AGENT_UI through the executor global', async () => {
-  const calls: string[] = [];
+  const calls: Array<string> = [];
   const send = bootContent({
     hideAgentUi: () => calls.push('hide'),
     showAgentUi: () => calls.push('show')

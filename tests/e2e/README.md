@@ -74,8 +74,8 @@ matches how the run ended, and nothing threw on the way. It always runs on a rea
 ## The click lab: which scale a model points with
 
 ```
-npm run click-lab
-npm run click-lab -- --real --repeat=2
+node tests/e2e/click-lab.mjs
+node tests/e2e/click-lab.mjs --real --repeat=2
 ```
 
 Vision models do not agree on what a click coordinate means.
@@ -84,7 +84,8 @@ Read on the wrong scale, every coordinate click lands hundreds of pixels off, an
 The lab shows a model small pages with one known target each (a cookie bar, a consent modal, a small button in a shadow root, a 28 px close icon, one date in a dense row), and with `--real` the cookie banners of a few real sites.
 It asks the model to click the target with the extension's click tool and reports, for each answer, on which scale it lands inside the target.
 Measured on Nemotron 3.5 Super VL: 0 of 10 answers hit as pixels, 22 of 25 hit as 0-1000 or as a fraction, 10 of 10 on real banners (bahn.de, stackoverflow.com, bbc.com inside an iframe, booking.com, reddit.com).
-The scale the extension uses per model is `coordinateSpaceOf` in `src/background/llm/coordinates.ts`; a near miss of a few pixels is moved onto the control by `snapPoint` in `src/content/screenshotPrivacy.ts`.
+The scale the extension uses per model is `coordinateSpaceOf` in `src/background/llm/coordinates.ts`.
+A near miss of a few pixels is moved onto the control by `snapPoint` in `src/content/screenshotPrivacy.ts`.
 
 ## The panel in the screenshots is Chrome's real one
 

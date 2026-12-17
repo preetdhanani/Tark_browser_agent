@@ -56,21 +56,21 @@ function historyOf({ steps, answer, audit = null, outcome = undefined }) {
       thought: '',
       action: { action: step.action, element_id: 1 },
       rawResponse: '{}'
-    });
-    rows.push(
-      step.success
+    }, step.success
         ? { type: 'execution_result', step: i + 1, success: true, message: 'ok' }
-        : { type: 'execution_result', step: i + 1, success: false, error: step.error || 'Element [1] no longer resolvable in DOM.' }
-    );
+        : { type: 'execution_result', step: i + 1, success: false, error: step.error || 'Element [1] no longer resolvable in DOM.' });
   });
-  rows.push({ type: 'finish', answer, ...(audit ? { audit } : {}), ...(outcome !== undefined ? { outcome } : {}) });
+  const finishRow = { type: 'finish', answer };
+  if (audit) finishRow.audit = audit;
+  if (outcome !== undefined) finishRow.outcome = outcome;
+  rows.push(finishRow);
   return rows;
 }
 
 /** The card of a run, from the rows it left behind. */
 function cardOf(spec) {
   const turns = buildTurns(historyOf(spec));
-  return renderFinishCard(turns[turns.length - 1]);
+  return renderFinishCard(turns.at(-1));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -175,7 +175,7 @@ test('a run that ended before it finished stays a partial card, even when a step
   rows[rows.length - 1] = { type: 'partial_result', answer: 'Task was stopped by user.', reason: 'stopped' };
 
   const turns = buildTurns(rows);
-  const card = renderFinishCard(turns[turns.length - 1]);
+  const card = renderFinishCard(turns.at(-1));
 
   assert.match(card, /finish-card partial/, 'the card is a partial card');
   assert.doesNotMatch(card, /finish-card failed/, 'and not a failed one');
@@ -214,7 +214,7 @@ test('an error entry also marks the turn as failed', () => {
 
 /** The declarations of the rule whose selector list holds `selector`, or ''. */
 function ruleWith(selector) {
-  for (const match of CSS.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^}]*)\}/g)) {
+  for (const match of CSS.replaceAll(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^}]*)\}/g)) {
     if (match[1].split(',').map((part) => part.trim()).includes(selector)) return match[2];
   }
   return '';
@@ -358,8 +358,8 @@ test('a finish with runStats shows one compact line: model calls, steps, tokens 
   assert.doesNotMatch(card, /finish-stats/, 'no stats line when the run carried none');
 
   const turns = buildTurns(historyOf({ steps: [{ action: 'read_page', success: true }], answer: 'The price is 1.399,00 EUR.', outcome: 'done' }));
-  turns[turns.length - 1].runStats = { level: 'medium', modelCalls: 12, stepsUsed: 8, tokensIn: 4321, tokensOut: 1234 };
-  const withStats = renderFinishCard(turns[turns.length - 1]);
+  turns.at(-1).runStats = { level: 'medium', modelCalls: 12, stepsUsed: 8, tokensIn: 4321, tokensOut: 1234 };
+  const withStats = renderFinishCard(turns.at(-1));
   assert.match(withStats, /class="finish-stats"/, 'the stats line is there');
   assert.match(withStats, /12 model calls/);
   assert.match(withStats, /8 steps/);
@@ -380,10 +380,10 @@ test('the partial card shows the run stats line too, and a partial stats object 
 
   // Defensively: a stats object with nothing usable renders no line at all.
   const rows2 = historyOf({ steps: [{ action: 'click', success: true }], answer: 'Done.' });
-  rows2[rows2.length - 1].runStats = { modelCalls: 0, stepsUsed: 0 };
+  rows2.at(-1).runStats = { modelCalls: 0, stepsUsed: 0 };
   assert.doesNotMatch(renderFinishCard(buildTurns(rows2)[0]), /finish-stats/);
   const rows3 = historyOf({ steps: [{ action: 'click', success: true }], answer: 'Done.' });
-  rows3[rows3.length - 1].runStats = 'garbage';
+  rows3.at(-1).runStats = 'garbage';
   assert.doesNotMatch(renderFinishCard(buildTurns(rows3)[0]), /finish-stats/);
 });
 
@@ -445,8 +445,8 @@ test('the code span has a stylesheet rule built from theme tokens, so it reads i
 
 test('renderRunStats wraps each stat in .finish-stat (nowrap in CSS) joined by non-breaking dot so tokens out never orphan-wraps', () => {
   const turns = buildTurns(historyOf({ steps: [{ action: 'read_page', success: true }], answer: 'Done.', outcome: 'done' }));
-  turns[turns.length - 1].runStats = { level: 'medium', modelCalls: 12, stepsUsed: 8, tokensIn: 4321, tokensOut: 1234 };
-  const withStats = renderFinishCard(turns[turns.length - 1]);
+  turns.at(-1).runStats = { level: 'medium', modelCalls: 12, stepsUsed: 8, tokensIn: 4321, tokensOut: 1234 };
+  const withStats = renderFinishCard(turns.at(-1));
   assert.match(withStats, /<span class="finish-stat">12 model calls<\/span>&nbsp;· <span class="finish-stat">8 steps<\/span>&nbsp;· <span class="finish-stat">4\.3K tokens in<\/span>&nbsp;· <span class="finish-stat">1\.2K tokens out<\/span>/);
 
   const statAt = CSS.indexOf('.finish-stat {');

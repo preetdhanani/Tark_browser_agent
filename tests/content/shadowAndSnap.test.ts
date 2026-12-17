@@ -37,7 +37,7 @@ class Node {
   tag: string;
   attrs: Record<string, string>;
   rect: Rect;
-  children: Node[] = [];
+  children: Array<Node> = [];
   parentElement: Node | null = null;
   parentNode: any = null;
   shadowRoot: Root | null = null;
@@ -58,14 +58,17 @@ class Node {
   setAttribute(name: string, value: string) { this.attrs[name] = value; }
   getBoundingClientRect() { return { ...this.rect, right: this.rect.left + this.rect.width, bottom: this.rect.top + this.rect.height }; }
   closest(selector: string): Node | null {
-    for (let n: Node | null = this; n; n = n.parentElement) if (selector.split(',').some((s) => matchesPart(n!, s))) return n;
+    for (let n: Node | null = this; n; n = n.parentElement) {
+      const current = n;
+      if (selector.split(',').some((s) => matchesPart(current, s))) return current;
+    }
     return null;
   }
-  add(...kids: Node[]) {
+  add(...kids: Array<Node>) {
     for (const kid of kids) { kid.parentElement = this; kid.parentNode = this; this.children.push(kid); }
     return this;
   }
-  attachShadow(...kids: Node[]) {
+  attachShadow(...kids: Array<Node>) {
     this.shadowRoot = new Root(this);
     for (const kid of kids) { kid.parentNode = this.shadowRoot; this.shadowRoot.children.push(kid); }
     return this;
@@ -74,7 +77,7 @@ class Node {
 }
 
 class Root {
-  children: Node[] = [];
+  children: Array<Node> = [];
   host: Node;
   constructor(host: Node) { this.host = host; }
   querySelectorAll(sel: string) { return descendants(this.children).filter((n) => sel.split(',').some((s) => matchesPart(n, s))); }
@@ -83,14 +86,14 @@ class Root {
 }
 
 /** The light descendants in tree order (not into shadow roots, like the real API). */
-function descendants(list: Node[]): Node[] {
-  const out: Node[] = [];
-  for (const n of list) { out.push(n); out.push(...descendants(n.children)); }
+function descendants(list: Array<Node>): Array<Node> {
+  const out: Array<Node> = [];
+  for (const n of list) { out.push(n, ...descendants(n.children)); }
   return out;
 }
 
 /** The last (topmost) element in tree order whose box holds the point, not entering shadow roots. */
-function topAt(list: Node[], x: number, y: number): Node | null {
+function topAt(list: Array<Node>, x: number, y: number): Node | null {
   let hit: Node | null = null;
   for (const n of descendants(list)) {
     const r = n.rect;
@@ -110,7 +113,7 @@ function page(body: Node) {
     elementFromPoint: (x: number, y: number) => topAt([body], x, y)
   };
   for (const n of descendants([body])) n.ownerDocument = doc;
-  const walkShadow = (list: Node[]) => {
+  const walkShadow = (list: Array<Node>) => {
     for (const n of descendants(list)) if (n.shadowRoot) { for (const m of descendants(n.shadowRoot.children)) m.ownerDocument = doc; walkShadow(n.shadowRoot.children); }
   };
   walkShadow([body]);
@@ -152,9 +155,9 @@ test('a point on the banner just next to a small button is moved onto the button
   // 6 px right of "Allow all cookies", on the panel around it.
   const snap = snapPoint(doc, 1186, 720);
   assert.ok(snap, 'snapped');
-  assert.deepEqual({ x: snap!.x, y: snap!.y }, { x: 1110, y: 720 }, 'the center of the button');
-  assert.match(snap!.what, /Allow all cookies/);
-  assert.equal(snap!.distance, 6);
+  assert.deepEqual({ x: snap.x, y: snap.y }, { x: 1110, y: 720 }, 'the center of the button');
+  assert.match(snap.what, /Allow all cookies/);
+  assert.equal(snap.distance, 6);
   assert.ok(accept);
 });
 

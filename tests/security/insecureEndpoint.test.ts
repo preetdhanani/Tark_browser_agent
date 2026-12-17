@@ -9,7 +9,8 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { saveCustomProvider, Storage } from '../../src/shared/storage.ts';
+import { saveCustomProvider } from '../../src/shared/storage.ts';
+import type { JsonObject } from '../../src/shared/json.ts';
 import { createCustomProviderCall } from '../../src/background/llm/factory.ts';
 import { callProviderWithTools, fetchAvailableModels } from '../../src/background/llm/index.ts';
 import { createFakeStorage } from '../helpers/fakeStorageSession.ts';
@@ -52,7 +53,7 @@ test('SEC-9: a loopback http endpoint keeps working with a key (the user\'s own 
   withStorage();
   for (const baseUrl of ['http://127.0.0.1:11435/api', 'http://localhost:11434/api', 'http://[::1]:8080/v1']) {
     const result = await saveCustomProvider({
-      id: 'local-' + baseUrl.replace(/[^a-z0-9]+/gi, '-'),
+      id: 'local-' + baseUrl.replaceAll(/[^a-z0-9]+/gi, '-'),
       protocol: 'openai',
       baseUrl,
       apiKey: 'sk-synthetic-key-123',
@@ -139,7 +140,7 @@ const TOOL_DESCRIPTOR = (baseUrl: string) => ({
   updatedAt: 0,
 });
 
-const toolSettings = (descriptor: ReturnType<typeof TOOL_DESCRIPTOR> & { allowInsecureHttp?: boolean }, over: Record<string, unknown> = {}) => ({
+const toolSettings = (descriptor: ReturnType<typeof TOOL_DESCRIPTOR> & { allowInsecureHttp?: boolean }, over: JsonObject = {}) => ({
   provider: 'tool-gw',
   model: 'm',
   customProviders: { 'tool-gw': descriptor },

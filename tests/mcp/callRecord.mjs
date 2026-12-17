@@ -20,8 +20,11 @@ export function collapseChatResponse(text) {
   if (failed) return failed;
   if (objects.length === 1) return objects[0];
   const join = (key) => objects.map((object) => (object.message && typeof object.message[key] === 'string' ? object.message[key] : '')).join('');
-  const last = objects[objects.length - 1];
-  return { ...last, message: { ...last.message, content: join('content'), ...(join('thinking') ? { thinking: join('thinking') } : {}) } };
+  const last = objects.at(-1);
+  const message = { ...last.message, content: join('content') };
+  const thinking = join('thinking');
+  if (thinking) message.thinking = thinking;
+  return { ...last, message };
 }
 
 /**
@@ -124,7 +127,7 @@ function withoutRunState(text) {
 /** The run state a request carries on its last message, or null. */
 function runStateOf(messages) {
   const list = Array.isArray(messages) ? messages : [];
-  const last = list[list.length - 1];
+  const last = list.at(-1);
   if (!last) return null;
   const text = Array.isArray(last.content)
     ? last.content.filter((b) => b && b.type === 'text').map((b) => b.text).join('\n')

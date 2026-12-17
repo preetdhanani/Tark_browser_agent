@@ -1,4 +1,7 @@
 
+import { isJsonObject } from './json.ts';
+import type { JsonObject } from './json.ts';
+
 const SUMMARY_FIELDS = ['summary', 'answer', 'text', 'result', 'content'] as const;
 
 const EVIDENCE_FIELDS = ['evidence', 'details', 'reasoning', 'notes'] as const;
@@ -25,13 +28,13 @@ export function extractReadableAnswer(raw: string): ExtractedAnswer {
     return { text, evidence: '', wasJson: false };
   }
 
-  let parsed: any;
+  let parsed: unknown;
   try {
     parsed = JSON.parse(text);
   } catch {
     return { text, evidence: '', wasJson: false };
   }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+  if (!isJsonObject(parsed)) {
     return { text, evidence: '', wasJson: false };
   }
 
@@ -46,17 +49,19 @@ export function extractReadableAnswer(raw: string): ExtractedAnswer {
   return { text: summary, evidence, wasJson: true };
 }
 
-function unwrap(obj: Record<string, any>): Record<string, any> {
+function unwrap(obj: JsonObject): JsonObject {
   const keys = Object.keys(obj);
   if (keys.length !== 1) return obj;
-  const only = obj[keys[0]];
-  if (!only || typeof only !== 'object' || Array.isArray(only)) return obj;
+  const firstKey = keys[0];
+  if (firstKey === undefined) return obj;
+  const only = obj[firstKey];
+  if (!isJsonObject(only)) return obj;
   return unwrap(only);
 }
 
-function firstString(obj: Record<string, any>, fields: readonly string[]): string {
+function firstString(obj: JsonObject, fields: ReadonlyArray<string>): string {
   for (const field of fields) {
-    const max = (EVIDENCE_FIELDS as readonly string[]).includes(field) ? MAX_EVIDENCE_CHARS : MAX_ANSWER_CHARS;
+    const max = (EVIDENCE_FIELDS as ReadonlyArray<string>).includes(field) ? MAX_EVIDENCE_CHARS : MAX_ANSWER_CHARS;
     const value = obj[field];
     if (typeof value === 'string' && value.trim()) {
       return cap(value.trim(), max);

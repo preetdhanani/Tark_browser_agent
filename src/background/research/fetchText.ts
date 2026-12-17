@@ -1,9 +1,10 @@
 import { pageTextPart } from '../../shared/textPaging.ts';
+import { createIdleWatchdog } from '../timing.ts';
 import { wrapUntrusted, sourceOf } from '../mcp/untrusted.ts';
 import { readHtml } from './htmlText.ts';
 import { checkWorkerFetchUrl } from './urlPolicy.ts';
 
-export const FETCH_TIMEOUT_MS = 15000;
+export const FETCH_TIMEOUT_MS = 15_000;
 export const FETCH_MAX_BYTES = 2 * 1024 * 1024;
 
 export interface FetchDeps {
@@ -33,7 +34,7 @@ export class FetchFailure extends Error {}
 const BINARY_TYPE = /^(image|audio|video|font)\/|^application\/(zip|gzip|x-gzip|x-tar|x-xz|zstd|x-zstd|x-bzip2|x-7z-compressed|pdf|octet-stream|vnd\.|x-msdownload|x-apple-diskimage|wasm|java-archive)/i;
 
 function charsetOf(contentType: string): string {
-  return /charset\s*=\s*"?([\w.:-]+)/i.exec(contentType)?.[1] || 'utf-8';
+  return /charset\s*=\s*"?([\w.:-]+)/i.exec(contentType)?.[1] || 'utf8';
 }
 
 function decode(bytes: Uint8Array, contentType: string): string {
@@ -44,18 +45,19 @@ function decode(bytes: Uint8Array, contentType: string): string {
   }
 }
 
-async function readCapped(response: Response, maxBytes: number): Promise<{ bytes: Uint8Array; truncated: boolean }> {
+async function readCapped(response: Response, maxBytes: number, onChunk?: () => void): Promise<{ bytes: Uint8Array; truncated: boolean }> {
   const body = response.body;
   if (!body || typeof body.getReader !== 'function') {
     const all = new Uint8Array(await response.arrayBuffer());
     return all.length > maxBytes ? { bytes: all.slice(0, maxBytes), truncated: true } : { bytes: all, truncated: false };
   }
   const reader = body.getReader();
-  const chunks: Uint8Array[] = [];
+  const chunks: Array<Uint8Array> = [];
   let total = 0;
   let truncated = false;
   for (;;) {
     const { done, value } = await reader.read();
+    onChunk?.();
     if (done) break;
     if (!value) continue;
     const room = maxBytes - total;
@@ -83,12 +85,8 @@ export async function fetchCapped(url: string, deps: FetchDeps = {}, accept = '*
   const timeoutMs = deps.timeoutMs ?? FETCH_TIMEOUT_MS;
   const maxBytes = deps.maxBytes ?? FETCH_MAX_BYTES;
   const followRedirects = deps.redirects === 'follow';
-  const controller = new AbortController();
-  let timedOut = false;
-  const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
-  const onStop = () => controller.abort();
-  if (deps.signal?.aborted) controller.abort();
-  deps.signal?.addEventListener('abort', onStop, { once: true });
+  const timeoutMessage = `${url} did not answer within ${timeoutMs >= 1000 ? `${Math.round(timeoutMs / 1000)} s` : `${timeoutMs} ms`}.`;
+  const watchdog = createIdleWatchdog(timeoutMs, deps.signal, () => new FetchFailure(timeoutMessage));
   try {
     const response = await fetchImpl(url, {
       method: 'GET',
@@ -98,8 +96,9 @@ export async function fetchCapped(url: string, deps: FetchDeps = {}, accept = '*
       referrerPolicy: 'no-referrer',
       cache: 'no-store',
       headers: { Accept: accept },
-      signal: controller.signal
+      signal: watchdog.signal
     });
+    watchdog.touch();
     if (!followRedirects && response.type === 'opaqueredirect') {
       await response.body?.cancel().catch(() => {});
       if (deps.toolName === 'web_search') {
@@ -125,7 +124,7 @@ export async function fetchCapped(url: string, deps: FetchDeps = {}, accept = '*
       }
     }
     const contentType = response.headers.get('content-type') || '';
-    const { bytes, truncated } = await readCapped(response, maxBytes);
+    const { bytes, truncated } = await readCapped(response, maxBytes, watchdog.touch);
     const sniff = bytes.subarray(0, Math.min(bytes.length, 4096));
     const binary = (BINARY_TYPE.test(contentType) && !/json|xml|text|octet-stream/i.test(contentType)) || sniff.includes(0);
     return {
@@ -139,14 +138,14 @@ export async function fetchCapped(url: string, deps: FetchDeps = {}, accept = '*
       truncated,
       binary
     };
-  } catch (err: any) {
-    if (err instanceof FetchFailure) throw err;
-    if (timedOut) throw new FetchFailure(`${url} did not answer within ${timeoutMs >= 1000 ? `${Math.round(timeoutMs / 1000)} s` : `${timeoutMs} ms`}.`);
+  } catch (error: unknown) {
+    if (error instanceof FetchFailure) throw error;
+    if (watchdog.signal.reason instanceof FetchFailure) throw watchdog.signal.reason;
     if (deps.signal?.aborted) throw new FetchFailure('the fetch was stopped.');
-    throw new FetchFailure(`${url} could not be fetched (${String(err?.message || err).slice(0, 160)}). Check the address, or search for the right one with web_search.`);
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new FetchFailure(`${url} could not be fetched (${detail.slice(0, 160)}). Check the address, or search for the right one with web_search.`);
   } finally {
-    clearTimeout(timer);
-    deps.signal?.removeEventListener('abort', onStop);
+    watchdog.stop();
   }
 }
 
@@ -170,16 +169,21 @@ export function prettyJson(text: string): string {
 }
 
 function plainText(text: string): string {
-  return text.replace(/\r\n?/g, '\n').replace(/[ \t]+$/gm, '').replace(/\n{3,}/g, '\n\n').trim();
+  return text.replaceAll(/\r\n?/g, '\n').replaceAll(/[ \t]+$/gm, '').replaceAll(/\n{3,}/g, '\n\n').trim();
 }
 
-export function queryWords(query: string): string[] {
-  return [...new Set(String(query || '').toLowerCase().split(/[^\p{L}\p{N}._/-]+/u).map((w) => w.replace(/^[._/-]+|[._/-]+$/g, '')).filter((w) => w.length >= 2))];
+export function queryWords(query: string): Array<string> {
+  return [...new Set(String(query || '').toLowerCase().split(/[^\p{L}\p{N}._/-]+/u).map((w) => w.replaceAll(/^[._/-]+|[._/-]+$/g, '')).filter((w) => w.length >= 2))];
 }
 
-export function matchingLines(text: string, words: string[]): { lines: string[]; total: number } {
+export interface LineMatches {
+  lines: Array<string>;
+  total: number;
+}
+
+export function matchingLines(text: string, words: Array<string>): LineMatches {
   const all = text.split('\n');
-  const lines: string[] = [];
+  const lines: Array<string> = [];
   all.forEach((line, i) => {
     const lower = line.toLowerCase();
     if (line.trim() && words.some((w) => lower.includes(w))) lines.push(`L${i + 1}: ${line}`);
@@ -217,8 +221,8 @@ export async function fetchUrl(args: { url?: unknown; part?: unknown; query?: un
   let fetched: Fetched;
   try {
     fetched = await fetchCapped(url, deps, 'text/html,application/xhtml+xml,application/json,text/plain;q=0.9,*/*;q=0.8');
-  } catch (err: any) {
-    return { text: `Error: ${err instanceof FetchFailure ? err.message : String(err?.message || err)}`, isError: true };
+  } catch (error: unknown) {
+    return { text: `Error: ${error instanceof FetchFailure ? error.message : error instanceof Error ? error.message : String(error)}`, isError: true };
   }
 
   const finalUrl = fetched.finalUrl;
@@ -264,7 +268,7 @@ export async function fetchUrl(args: { url?: unknown; part?: unknown; query?: un
     return { text: `Error: this text has only ${paged.count} part${paged.count === 1 ? '' : 's'}, so there is no part ${part}. Read part 1 to ${paged.count}.`, isError: true, label };
   }
   const cut = fetched.truncated ? ` The document is longer than ${sizeText(fetched.bytes)}; only that much was read.` : '';
-  const safeTitle = title ? wrapUntrusted(sourceOf(finalUrl), title.replace(/\s+/g, ' ').trim()) : '';
+  const safeTitle = title ? wrapUntrusted(sourceOf(finalUrl), title.replaceAll(/\s+/g, ' ').trim()) : '';
   const head = `Fetched ${finalUrl} (HTTP ${fetched.status}, ${type}, ${sizeText(fetched.bytes)}).${cut}${safeTitle ? `\nTitle:\n${safeTitle}` : ''}${matchNote}\nText (${paged.note}):`;
   return { text: `${head}\n${wrapUntrusted(sourceOf(finalUrl), paged.text || '(no text)')}`, label };
 }

@@ -1,12 +1,11 @@
 import type { LlmSettings } from './types.ts';
 
-export const DEFAULT_LLM_TIMEOUT_MS = 120000;
+export const DEFAULT_LLM_TIMEOUT_MS = 120_000;
 
-export const DEFAULT_NVIDIA_LLM_TIMEOUT_MS = 300000;
+export const DEFAULT_NVIDIA_LLM_TIMEOUT_MS = 300_000;
 
 export const NVIDIA_BASE_URL = 'https://integrate.api.nvidia.com/v1';
 
-// JavaScript timers clamp larger delays, so keep every timeout at this limit.
 const MAX_TIMER_MS = 2 ** 31 - 1;
 
 export const SDK_TIMEOUT_MS = MAX_TIMER_MS;
@@ -17,7 +16,7 @@ export function providerOf(settings: LlmSettings): string {
 
 export function getApiKey(settings: LlmSettings, provider: string): string {
   const raw = (settings.apiKey || settings.providerConfigs?.[provider]?.apiKey || '').trim();
-  return raw.replace(/^Bearer\s+/i, '').replace(/^["']|["']$/g, '').trim();
+  return raw.replace(/^Bearer\s+/i, '').replaceAll(/^["']|["']$/g, '').trim();
 }
 
 export function baseUrlOf(settings: LlmSettings): string {
@@ -95,7 +94,7 @@ export function customModelsUrl(protocol: ProviderProtocol, baseUrl: string | un
   return protocol === 'anthropic' ? `${base}/v1/models` : `${base}/models`;
 }
 
-export const DEFAULT_MAX_TOKENS = 16384;
+export const DEFAULT_MAX_TOKENS = 16_384;
 
 export function maxTokensOf(settings: LlmSettings): number {
   return Number(settings.maxTokens) > 0 ? Number(settings.maxTokens) : DEFAULT_MAX_TOKENS;
@@ -143,7 +142,7 @@ export function stripHostPort(host: string): string {
   return h;
 }
 
-export function parseIpv4Octets(host: string): number[] | null {
+export function parseIpv4Octets(host: string): Array<number> | null {
   const parts = host.split('.');
   if (parts.length !== 4 || !parts.every((p) => /^\d{1,3}$/.test(p))) return null;
   const octets = parts.map(Number);

@@ -2,12 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { installGlobals, withGlobals } from './helpers/contentGlobals.ts';
 
+function assertGlobal(name: string, expected: number | string): void {
+  assert.equal(Object.getOwnPropertyDescriptor(globalThis, name)?.value, expected);
+}
+
 test('installGlobals installs new properties and restore deletes them', () => {
   const propName = '__sf_test_nonexistent_prop__';
   assert.equal(propName in globalThis, false);
 
   const restore = installGlobals({ [propName]: 42 });
-  assert.equal((globalThis as Record<string, unknown>)[propName], 42);
+  assertGlobal(propName, 42);
 
   restore();
   assert.equal(propName in globalThis, false);
@@ -26,21 +30,21 @@ test('installGlobals preserves and restores pre-existing descriptors and values'
   assert.equal(originalDesc?.enumerable, false);
 
   const restore = installGlobals({ [propName]: 'overridden' });
-  assert.equal((globalThis as Record<string, unknown>)[propName], 'overridden');
+  assertGlobal(propName, 'overridden');
 
   restore();
-  assert.equal((globalThis as Record<string, unknown>)[propName], 'original');
+  assertGlobal(propName, 'original');
   const restoredDesc = Object.getOwnPropertyDescriptor(globalThis, propName);
   assert.equal(restoredDesc?.enumerable, false);
 
-  delete (globalThis as Record<string, unknown>)[propName];
+  Reflect.deleteProperty(globalThis, propName);
 });
 
 test('withGlobals executes synchronously and cleans up, even on error', () => {
   const propName = '__sf_test_sync_prop__';
 
   const res = withGlobals({ [propName]: 'syncVal' }, () => {
-    assert.equal((globalThis as Record<string, unknown>)[propName], 'syncVal');
+    assertGlobal(propName, 'syncVal');
     return 'done';
   });
   assert.equal(res, 'done');
@@ -48,7 +52,7 @@ test('withGlobals executes synchronously and cleans up, even on error', () => {
 
   assert.throws(() => {
     withGlobals({ [propName]: 'errVal' }, () => {
-      assert.equal((globalThis as Record<string, unknown>)[propName], 'errVal');
+      assertGlobal(propName, 'errVal');
       throw new Error('sync explosion');
     });
   }, /sync explosion/);
@@ -59,8 +63,8 @@ test('withGlobals executes asynchronously and cleans up on resolve and reject', 
   const propName = '__sf_test_async_prop__';
 
   const res = await withGlobals({ [propName]: 'asyncVal' }, async () => {
-    await new Promise((r) => setTimeout(r, 5));
-    assert.equal((globalThis as Record<string, unknown>)[propName], 'asyncVal');
+    await new Promise<void>((r) => { setTimeout(r, 5); });
+    assertGlobal(propName, 'asyncVal');
     return 'asyncDone';
   });
   assert.equal(res, 'asyncDone');
@@ -68,8 +72,8 @@ test('withGlobals executes asynchronously and cleans up on resolve and reject', 
 
   await assert.rejects(
     () => withGlobals({ [propName]: 'asyncErrVal' }, async () => {
-      await new Promise((r) => setTimeout(r, 5));
-      assert.equal((globalThis as Record<string, unknown>)[propName], 'asyncErrVal');
+      await new Promise<void>((r) => { setTimeout(r, 5); });
+      assertGlobal(propName, 'asyncErrVal');
       throw new Error('async explosion');
     }),
     /async explosion/
@@ -80,7 +84,7 @@ test('withGlobals executes asynchronously and cleans up on resolve and reject', 
 test('installGlobals restore function is idempotent', () => {
   const propName = '__sf_test_idempotent_prop__';
   const restore = installGlobals({ [propName]: 'test' });
-  assert.equal((globalThis as Record<string, unknown>)[propName], 'test');
+  assertGlobal(propName, 'test');
 
   restore();
   assert.equal(propName in globalThis, false);

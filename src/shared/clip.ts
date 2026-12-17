@@ -17,7 +17,7 @@ function splitsSurrogatePair(text: string, at: number): boolean {
   if (at <= 0 || at >= text.length) return false;
   const high = text.charCodeAt(at - 1);
   const low = text.charCodeAt(at);
-  return high >= 0xd800 && high <= 0xdbff && low >= 0xdc00 && low <= 0xdfff;
+  return high >= 0xd8_00 && high <= 0xdb_ff && low >= 0xdc_00 && low <= 0xdf_ff;
 }
 
 export function cutPoint(text: string, cap: number, from = 0): number {
@@ -54,8 +54,8 @@ export function clipWithNote(text: string, cap: number, options: ClipOptions = {
 
 export interface TextPart { start: number; end: number }
 
-export function splitIntoParts(text: string, size: number): TextPart[] {
-  const parts: TextPart[] = [];
+export function splitIntoParts(text: string, size: number): Array<TextPart> {
+  const parts: Array<TextPart> = [];
   let start = 0;
   while (start < text.length) {
     const end = cutPoint(text, size, start);

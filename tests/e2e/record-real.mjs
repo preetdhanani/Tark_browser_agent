@@ -24,20 +24,17 @@
  * Needs Chromium at CHROMIUM_PATH (default /Applications/Chromium.app/Contents/MacOS/Chromium).
  * The recorder fetches the live web on purpose; the replay job never does.
  */
-import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
-import { fileURLToPath } from 'node:url';
 import {
   CORPUS_DIR, HTML_CAP, TEXT_CAP, HTML_TRUNCATION_MARK, TEXT_TRUNCATION_MARK,
   loadManifest, scrubPersonalData, scrubUrl, capWithMark, capWithMarkBytes, pageFilePaths,
   parseChromiumArgs
 } from './lib/realCorpus.mjs';
 
-const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CHROMIUM = process.env.CHROMIUM_PATH || '/Applications/Chromium.app/Contents/MacOS/Chromium';
 const CHROMIUM_ARGS = parseChromiumArgs();
 
@@ -46,12 +43,12 @@ const args = Object.fromEntries(process.argv.slice(2).map((a) => {
   return m ? [m[1], m[2] === undefined ? true : m[2]] : [a, true];
 }));
 const ONLY = args.only ? String(args.only).split(',') : null;
-const GOTO_TIMEOUT = Number(args.timeout || 45000);
+const GOTO_TIMEOUT = Number(args.timeout || 45_000);
 // After "load", scripts and lazy content keep settling. A fixed settle keeps the corpus
 // reproducible without waiting for a network idle that analytics pages never reach.
 const SETTLE_MS = 3000;
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
 
 const cleanups = [];
 let cleaning = null;
@@ -82,9 +79,11 @@ async function main() {
   let puppeteer;
   try {
     puppeteer = (await import('puppeteer-core')).default;
-  } catch (err) {
-    if (err && err.code === 'ERR_MODULE_NOT_FOUND') throw new Error('puppeteer-core is not installed. Run: cd tests/e2e && npm ci');
-    throw err;
+  } catch (error) {
+    if (error && error.code === 'ERR_MODULE_NOT_FOUND') {
+      throw new Error('puppeteer-core is not installed. Run: cd tests/e2e && npm ci', { cause: error });
+    }
+    throw error;
   }
 
   const profileDir = makeTempDir('tark-record-');
@@ -152,9 +151,9 @@ async function main() {
       fs.writeFileSync(files.meta, `${JSON.stringify(meta, null, 2)}\n`);
       console.log(`recorded ${page.name}: ${meta.htmlUncompressedBytes} B DOM (${gz.length} B gzipped), ${meta.textLength} chars of text <- ${url}`);
       recorded.push(page.name);
-    } catch (err) {
-      failed.push({ name: page.name, url: page.url, error: String(err && err.message || err).split('\n')[0] });
-      console.warn(`FAILED  ${page.name}: ${failed[failed.length - 1].error}`);
+    } catch (error) {
+      failed.push({ name: page.name, url: page.url, error: String(error && error.message || error).split('\n')[0] });
+      console.warn(`FAILED  ${page.name}: ${failed.at(-1).error}`);
     } finally {
       await tab.close().catch(() => {});
     }
@@ -171,8 +170,8 @@ async function main() {
 
 try {
   await main();
-} catch (err) {
-  console.error(`error: ${err && err.message ? err.message : err}`);
+} catch (error) {
+  console.error(`error: ${error && error.message ? error.message : error}`);
   process.exitCode = 1;
 } finally {
   await cleanup();

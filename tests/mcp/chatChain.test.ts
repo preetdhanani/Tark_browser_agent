@@ -21,7 +21,7 @@ import type { HistoryEntry } from '../../src/background/types.ts';
 const goal = (turn: number, prompt: string): HistoryEntry => ({ type: 'user_goal', turn, prompt, timestamp: '10:00', isNewRun: true });
 const step = (n: number): HistoryEntry => ({ type: 'agent_response', step: n, thought: '', action: { action: 'read_page' }, rawResponse: '{}' });
 
-function chat(): HistoryEntry[] {
+function chat(): Array<HistoryEntry> {
   return [
     goal(1, 'How many certifications does this page list?'),
     step(1),
@@ -54,7 +54,7 @@ test('every earlier turn is in the chain, oldest first, with how it ended', () =
 
 test('the goals stay outside the untrusted envelope, the answers and files are inside it', () => {
   const block = chainBlock(chat());
-  const outside = block.replace(new RegExp(`${UNTRUSTED_PREFIX}[\\s\\S]*?\\${UNTRUSTED_END.replace(']', '\\]')}`, 'g'), '');
+  const outside = block.replaceAll(new RegExp(`${UNTRUSTED_PREFIX}[\\s\\S]*?\\${UNTRUSTED_END.replace(']', String.raw`\]`)}`, 'g'), '');
   assert.match(outside, /You asked: How many certifications does this page list\?/);
   assert.doesNotMatch(outside, /10 certifications/, 'an answer is never outside the envelope');
   assert.doesNotMatch(outside, /certs\.json/, 'a file is never outside the envelope');
@@ -62,7 +62,7 @@ test('the goals stay outside the untrusted envelope, the answers and files are i
 });
 
 test('a long answer is cut to 1,500 characters and a long file to 4,000', () => {
-  const history: HistoryEntry[] = [
+  const history: Array<HistoryEntry> = [
     goal(1, 'Long'),
     { type: 'finish', answer: 'a'.repeat(5000), outcome: 'done', files: [{ name: 'big.txt', mime: 'text/plain', content: 'f'.repeat(9000) }] }
   ];
@@ -80,7 +80,7 @@ test('an empty chat has no chain and nothing to compact', () => {
 });
 
 test('after a Compact the chain is the summary plus the turns after it', () => {
-  const history: HistoryEntry[] = [
+  const history: Array<HistoryEntry> = [
     ...chat().slice(0, 4),
     { type: 'chat_compacted', summary: 'The user asked how many certifications the page lists: 10.', summarizedTurns: 1, timestamp: '10:05' },
     goal(2, 'Multiply it by 7.'),
@@ -98,13 +98,13 @@ test('after a Compact the chain is the summary plus the turns after it', () => {
   assert.match(chainBlock(justCompacted), /Summary of 1 earlier turn/);
   assert.equal(hasEarlierTurn(justCompacted), false);
   // Only the LAST compacted row counts.
-  const twice: HistoryEntry[] = [...history, { type: 'chat_compacted', summary: 'Second summary.', summarizedTurns: 2, timestamp: '10:09' }];
+  const twice: Array<HistoryEntry> = [...history, { type: 'chat_compacted', summary: 'Second summary.', summarizedTurns: 2, timestamp: '10:09' }];
   assert.equal(lastSummary(twice)?.summary, 'Second summary.');
   assert.doesNotMatch(chainBlock(twice), /The user asked how many/);
 });
 
 test('the input of a Compact leaves the oldest turns out first when it is too long', () => {
-  const history: HistoryEntry[] = [];
+  const history: Array<HistoryEntry> = [];
   for (let i = 1; i <= 6; i++) history.push(goal(i, `Goal ${i}`), { type: 'finish', answer: `${i}`.repeat(1000), outcome: 'done' });
   const all = compactionInput(history, 1_000_000);
   assert.match(all, /Turn 1 \(done\)/);
@@ -120,4 +120,14 @@ test('the next turn is one above the highest, whatever the history lost', () => 
   // A history whose oldest turns were trimmed (the snapshot budget) still continues the count.
   assert.equal(nextTurnNumber([goal(7, 'x'), { type: 'finish', answer: 'y' }]), 8);
   assert.equal(nextTurnNumber([{ type: 'chat_compacted', summary: 's', summarizedTurns: 4, timestamp: '' }]), 5);
+});
+
+test('chainBlock and chainTokens scale answer cap with context window', () => {
+  const longAnswer = 'w'.repeat(9000);
+  const history: Array<HistoryEntry> = [goal(1, 'Summarize'), { type: 'finish', answer: longAnswer, outcome: 'done' }];
+  const defaultBlock = chainBlock(history);
+  assert.ok(defaultBlock.includes(`${'w'.repeat(3999)}…`));
+  const scaledBlock = chainBlock(history, 128_000);
+  assert.ok(scaledBlock.includes(longAnswer), 'large context window keeps full 9000-char answer');
+  assert.ok(chainTokens(history, 128_000) > chainTokens(history));
 });

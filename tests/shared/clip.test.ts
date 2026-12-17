@@ -65,7 +65,9 @@ test('cutPoint and splitIntoParts: the parts cover the whole text at line bounda
   for (const p of parts) assert.ok(p.end - p.start <= 3000);
   assert.equal(parts.map((p) => text.slice(p.start, p.end)).join('\n'), text);
   assert.equal(parts[0].start, 0);
-  assert.equal(parts[parts.length - 1].end, text.length);
+  const lastPart = parts.at(-1);
+  assert.ok(lastPart);
+  assert.equal(lastPart.end, text.length);
   assert.deepEqual(splitIntoParts('', 3000), [{ start: 0, end: 0 }]);
 });
 

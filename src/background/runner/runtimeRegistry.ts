@@ -1,4 +1,6 @@
+import type { JsonObject, JsonValue } from '../../shared/json.ts';
 import type { Settings } from '../../shared/storage.ts';
+import type { SnapshotOptions, SnapshotResult } from '../browser/snapshot.ts';
 import type { TabSummary, OpenTabResult, SwitchTabResult, CloseTabResult } from '../browser/tabSession.ts';
 import type {
   ControlSnapshot, Effect, EffectDetail, OneShot, GateContext, GateDecision,
@@ -28,7 +30,7 @@ export interface LlmPort {
     provider: string;
     model: string;
     usage?: { tokensIn: number; tokensOut: number };
-    meta: Record<string, unknown>;
+    meta: JsonObject;
   }>;
 }
 
@@ -38,8 +40,8 @@ export interface ExecResult {
   error?: string;
   label?: string;
   submitted?: boolean;
-  result?: unknown;
-  resultData?: unknown;
+  result?: JsonValue;
+  resultData?: JsonValue;
   via: 'cdp' | 'synthetic' | 'background';
   effect: Effect;
   urlAfter?: string;
@@ -54,7 +56,7 @@ export interface ExecResult {
 
 export interface BrowserPort {
   tabInfo(tabId: number): Promise<{ url: string; title: string; windowId: number; groupId: number; status: string; active?: boolean } | null>;
-  snapshot(tabId: number, opts: { showBadges: boolean; maxElements: number }): Promise<unknown>;
+  snapshot(tabId: number, opts: SnapshotOptions): Promise<SnapshotResult>;
   navigate(tabId: number, url: string): Promise<void>;
   reload(tabId: number): Promise<void>;
   goBack(tabId: number): Promise<void>;
@@ -67,7 +69,7 @@ export interface BrowserPort {
   clearBadges(tabId: number): Promise<void>;
   isTabInScope(tabId: number): Promise<boolean>;
   openTab?(url: string): Promise<OpenTabResult>;
-  listTabs?(): Promise<TabSummary[]>;
+  listTabs?(): Promise<Array<TabSummary>>;
   switchTab?(tabId: number): Promise<SwitchTabResult>;
   closeTab?(tabId: number): Promise<CloseTabResult>;
 }
@@ -113,8 +115,8 @@ export interface RunRuntime {
   isOriginApproved?: (origin: string) => boolean;
   markInteractionStart?: (tabId: number) => void;
   markInteractionEnd?: (tabId: number) => void;
-  consumeChildTab?: () => { tabId: number; ready: Promise<number | null> } | null;
-  typedTexts?: string[];
+  consumeChildTab?: () => { tabId: number; ready: Promise<number | null>; cancel?: () => void } | null;
+  typedTexts?: Array<string>;
   navigatedFrom?: { site: string; before: string } | null;
 }
 

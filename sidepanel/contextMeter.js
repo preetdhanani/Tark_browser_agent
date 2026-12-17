@@ -46,7 +46,7 @@ export function levelOf(pct) {
 
 export function meterView(context, { busy = false, model = '', pending = false } = {}) {
   const c = context || {};
-  const windowTokens = Number(c.window) > 0 ? Number(c.window) : 262144;
+  const windowTokens = Number(c.window) > 0 ? Number(c.window) : 262_144;
   const used = Math.max(0, Number(c.used) || 0);
   const pct = percentOf(used, windowTokens);
   const level = levelOf(pct);
@@ -100,7 +100,7 @@ export function ringSvg(view) {
 
 
 function esc(value) {
-  return String(value ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+  return String(value ?? '').replaceAll(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
 }
 
 

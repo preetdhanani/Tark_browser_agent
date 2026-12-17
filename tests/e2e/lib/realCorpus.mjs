@@ -14,9 +14,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { fileURLToPath } from 'node:url';
 
-const HERE = path.dirname(fileURLToPath(import.meta.url));
+const HERE = import.meta.dirname;
 export const CORPUS_DIR = path.resolve(HERE, '..', '..', 'fixtures', 'real');
 
 /** The corpus must hold at least this many recorded real pages (ticket acceptance). */
@@ -63,9 +62,9 @@ const SENSITIVE_PARAMS = /^(?:session|sessionid|sid|token|auth|apikey|api_key|ke
 /** Replaces email addresses, phone-like digit runs and opaque tokens with markers. */
 export function scrubPersonalData(text) {
   return String(text || '')
-    .replace(EMAIL_LIKE, '[email]')
-    .replace(LONG_DIGIT_RUN, (m) => (m.replace(/\D/g, '').length >= 9 ? '[number]' : m))
-    .replace(TOKEN_LIKE, '[token]');
+    .replaceAll(EMAIL_LIKE, '[email]')
+    .replaceAll(LONG_DIGIT_RUN, (m) => (m.replaceAll(/\D/g, '').length >= 9 ? '[number]' : m))
+    .replaceAll(TOKEN_LIKE, '[token]');
 }
 
 /** Keeps only the path and the query parameters that carry no session state. */
@@ -115,9 +114,9 @@ export function capWithMarkBytes(text, maxBytes, mark) {
  */
 export function stripScripts(html) {
   return String(html || '')
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '')
-    .replace(/<script\b[^>]*\/?>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+    .replaceAll(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '')
+    .replaceAll(/<script\b[^>]*\/?>/gi, '')
+    .replaceAll(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -180,8 +179,8 @@ export function evaluateExpectations(expectations, snapshot) {
       let re;
       try {
         re = new RegExp(exp.regex, 'i');
-      } catch (err) {
-        problems.push(`element-label-matches regex is invalid: ${err.message}`);
+      } catch (error) {
+        problems.push(`element-label-matches regex is invalid: ${error.message}`);
         continue;
       }
       if (!re.test(elementsText)) {
@@ -241,11 +240,9 @@ export function auditCorpus(dir = CORPUS_DIR, { requireBaseline = true } = {}) {
   let manifest;
   try {
     manifest = loadManifest(dir);
-  } catch (err) {
-    return { pages: [], problems: [{ problem: `${MANIFEST_FILE} is missing or unreadable: ${err.message}` }] };
+  } catch (error) {
+    return { pages: [], problems: [{ problem: `${MANIFEST_FILE} is missing or unreadable: ${error.message}` }] };
   }
-  const pages = (manifest.pages || []).map((p) => p.name);
-
   const recorded = [];
   for (const page of manifest.pages || []) {
     const files = pageFilePaths(dir, page.name);
@@ -256,8 +253,8 @@ export function auditCorpus(dir = CORPUS_DIR, { requireBaseline = true } = {}) {
     let pageData;
     try {
       pageData = readCorpusPage(dir, page.name);
-    } catch (err) {
-      problems.push({ page: page.name, problem: `recorded files are unreadable: ${err.message}` });
+    } catch (error) {
+      problems.push({ page: page.name, problem: `recorded files are unreadable: ${error.message}` });
       continue;
     }
     recorded.push(page.name);
@@ -286,8 +283,8 @@ export function auditCorpus(dir = CORPUS_DIR, { requireBaseline = true } = {}) {
   let expectations;
   try {
     expectations = loadExpectations(dir);
-  } catch (err) {
-    problems.push({ problem: `${EXPECTATIONS_FILE} is missing or unreadable: ${err.message}` });
+  } catch (error) {
+    problems.push({ problem: `${EXPECTATIONS_FILE} is missing or unreadable: ${error.message}` });
   }
   if (expectations) {
     for (const [name, list] of Object.entries(expectations.pages || {})) {
@@ -304,8 +301,8 @@ export function auditCorpus(dir = CORPUS_DIR, { requireBaseline = true } = {}) {
   let baseline;
   try {
     baseline = loadBaseline(dir);
-  } catch (err) {
-    if (requireBaseline) problems.push({ problem: `${BASELINE_FILE} is missing or unreadable: ${err.message}` });
+  } catch (error) {
+    if (requireBaseline) problems.push({ problem: `${BASELINE_FILE} is missing or unreadable: ${error.message}` });
   }
   if (baseline && requireBaseline) {
     // The per-page entry check only applies when the audit demands a usable baseline (the

@@ -1,3 +1,5 @@
+import { isJsonObject } from './json.ts';
+
 export const IMAGE_TOKENS = 1500;
 
 export const CHARS_PER_TOKEN = 4;
@@ -6,7 +8,19 @@ export function estimateTextTokens(text: string): number {
   return Math.ceil(String(text ?? '').length / CHARS_PER_TOKEN);
 }
 
-export function estimatePromptTokens(messages: any[], tools: any[] = []): number {
+export interface PromptContentBlock {
+  type?: string;
+  text?: string;
+  image_url?: { url?: string } | string;
+}
+
+export interface PromptMessageLike {
+  role?: string;
+  content?: string | Array<PromptContentBlock> | null;
+  tool_calls?: Array<object>;
+}
+
+export function estimatePromptTokens(messages: Array<PromptMessageLike>, tools: Array<object> = []): number {
   let chars = 0;
   let images = 0;
   for (const message of messages || []) {
@@ -26,10 +40,10 @@ export function estimatePromptTokens(messages: any[], tools: any[] = []): number
 }
 
 export function parseTokenCount(text: string): number | null {
-  const raw = String(text ?? '').trim().replace(/[\s,_]/g, '');
+  const raw = String(text ?? '').trim().replaceAll(/[\s,_]/g, '');
   const m = /^(\d+(?:\.\d+)?)([kKmM]?)$/.exec(raw);
   if (!m) return null;
-  const unit = m[2].toLowerCase() === 'k' ? 1_000 : m[2].toLowerCase() === 'm' ? 1_000_000 : 1;
+  const unit = m[2].toLowerCase() === 'k' ? 1000 : m[2].toLowerCase() === 'm' ? 1_000_000 : 1;
   const value = Math.round(Number(m[1]) * unit);
   return Number.isFinite(value) && value > 0 ? value : null;
 }
@@ -39,7 +53,7 @@ export function formatTokens(n: number): string {
   if (v >= 1024 && v % 1_048_576 === 0) return `${v / 1_048_576}M`;
   if (v >= 1024 && v % 1024 === 0 && v < 1_048_576) return `${v / 1024}K`;
   if (v >= 1_000_000) return `${trimmed(v / 1_000_000)}M`;
-  if (v >= 1_000) return `${trimmed(v / 1_000)}K`;
+  if (v >= 1000) return `${trimmed(v / 1000)}K`;
   return String(v);
 }
 
@@ -51,12 +65,12 @@ function trimmed(x: number): string {
 export const CONTEXT_FIELDS = ['context_length', 'max_model_len', 'context_window', 'max_context_length'] as const;
 
 export function contextLengthOf(entry: unknown): number | null {
-  if (!entry || typeof entry !== 'object') return null;
-  const e = entry as Record<string, any>;
+  if (!isJsonObject(entry)) return null;
   for (const field of CONTEXT_FIELDS) {
-    const n = Number(e[field]);
+    const n = Number(entry[field]);
     if (Number.isFinite(n) && n > 0) return Math.round(n);
   }
-  const top = Number(e.top_provider?.context_length);
+  const topProvider = entry.top_provider;
+  const top = isJsonObject(topProvider) ? Number(topProvider.context_length) : Number.NaN;
   return Number.isFinite(top) && top > 0 ? Math.round(top) : null;
 }

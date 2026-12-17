@@ -100,7 +100,7 @@ test('SEC-4: the worker-fetch rule keeps ordinary public addresses working', () 
 test('SEC-4: fetch_url refuses a private address before any request is made', async () => {
   let fetched = 0;
   const outcome = await fetchUrl({ url: 'http://169.254.169.254/latest/meta-data/' }, {
-    fetchImpl: (async () => { fetched += 1; return new Response('secret', { status: 200 }); }) as typeof fetch,
+    fetchImpl: async () => { fetched += 1; return new Response('secret', { status: 200 }); },
   });
   assert.equal(outcome.isError, true);
   assert.match(outcome.text, /refused/);
@@ -110,8 +110,8 @@ test('SEC-4: fetch_url refuses a private address before any request is made', as
 test('SEC-4: fetch_url refuses a redirecting address, and the redirect target is never contacted', async () => {
   // The fetch API cannot show the intermediate hops of a followed chain, so fetch_url follows no
   // redirect: the answer comes back as an opaqueredirect and is refused with the way out.
-  const called: string[] = [];
-  const inits: RequestInit[] = [];
+  const called: Array<string> = [];
+  const inits: Array<RequestInit> = [];
   const fetchImpl = (async (input: string | URL, init: RequestInit = {}) => {
     called.push(String(input));
     inits.push(init);

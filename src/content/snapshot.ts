@@ -108,7 +108,7 @@ export function isVisible(el: Element): boolean {
 
 export function getCssPath(
   el: Element,
-  doc: Document = typeof document !== 'undefined' ? document : (null as unknown as Document)
+  doc: Document | null = typeof document !== 'undefined' ? document : null
 ): string {
   if (!el || el.nodeType !== 1) return '';
   const cssObj = typeof CSS !== 'undefined' ? CSS : undefined;
@@ -116,7 +116,7 @@ export function getCssPath(
 
   if (el.id) return `#${escapeCss(el.id)}`;
 
-  const path: string[] = [];
+  const path: Array<string> = [];
   let current: Element | null = el;
   const body = doc ? doc.body : null;
 
@@ -140,8 +140,12 @@ export function getCssPath(
   return path.join(' > ');
 }
 
-function labeledControl(label: Element, doc: Pick<Document, 'getElementById'>): Element | null {
-  const control = (label as HTMLLabelElement).control;
+function hasControl(label: Element): label is HTMLLabelElement {
+  return (label.tagName || '').toLowerCase() === 'label' && 'control' in label;
+}
+
+function labeledControl(label: Element, doc: Scope): Element | null {
+  const control = hasControl(label) ? label.control : null;
   if (control && control.nodeType === 1) return control;
   const forId = label.getAttribute('for');
   if (forId && typeof doc.getElementById === 'function') {
@@ -175,10 +179,10 @@ function composedParent(el: Element): Element | null {
 
 type Scope = Pick<Document, 'querySelectorAll'> & Partial<Pick<Document, 'getElementById'>>;
 
-function openShadowRoots(root: Scope): Scope[] {
-  const out: Scope[] = [];
+function openShadowRoots(root: Scope): Array<Scope> {
+  const out: Array<Scope> = [];
   for (const el of Array.from(root.querySelectorAll('*'))) {
-    const shadow = (el as Element).shadowRoot as unknown as Scope | null | undefined;
+    const shadow: Scope | null = el.shadowRoot;
     if (shadow && typeof shadow.querySelectorAll === 'function') out.push(shadow, ...openShadowRoots(shadow));
   }
   return out;
@@ -188,8 +192,8 @@ function composedOrder(doc: Scope): Map<Element, number> {
   const order = new Map<Element, number>();
   const visit = (root: Scope): void => {
     for (const el of Array.from(root.querySelectorAll('*'))) {
-      order.set(el as Element, order.size);
-      const shadow = (el as Element).shadowRoot as unknown as Scope | null | undefined;
+      order.set(el, order.size);
+      const shadow: Scope | null = el.shadowRoot;
       if (shadow && typeof shadow.querySelectorAll === 'function') visit(shadow);
     }
   };
@@ -198,14 +202,16 @@ function composedOrder(doc: Scope): Map<Element, number> {
 }
 
 function isClickableLeaf(el: Element, win?: Window | null): boolean {
-  const children = (el as Element & { children?: ArrayLike<Element> }).children;
+  const children = el.children;
   if (children && children.length > 0) return false;
-  const text = ((el as HTMLElement).innerText || el.textContent || '').trim();
+  const text = (('innerText' in el && typeof el.innerText === 'string' ? el.innerText : '') || el.textContent || '').trim();
   if (!text) return false;
-  const styleReader = win && typeof win.getComputedStyle === 'function' ? win.getComputedStyle : (typeof window !== 'undefined' ? window.getComputedStyle : undefined);
-  if (!styleReader) return false;
+  const styleWin = win && typeof win.getComputedStyle === 'function'
+    ? win
+    : (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function' ? window : undefined);
+  if (!styleWin) return false;
   try {
-    return styleReader(el).cursor === 'pointer';
+    return styleWin.getComputedStyle(el).cursor === 'pointer';
   } catch {
     return false;
   }
@@ -214,7 +220,7 @@ function isClickableLeaf(el: Element, win?: Window | null): boolean {
 const DOCUMENT_POSITION_FOLLOWING = 4;
 const DOCUMENT_POSITION_PRECEDING = 2;
 
-function inDocumentOrder(elements: Element[]): Element[] {
+function inDocumentOrder(elements: Array<Element>): Array<Element> {
   if (elements.length < 2) return elements;
   const probe = elements[0] as Element & { compareDocumentPosition?: (other: Element) => number };
   if (typeof probe.compareDocumentPosition !== 'function') return elements;
@@ -227,10 +233,10 @@ function inDocumentOrder(elements: Element[]): Element[] {
 }
 
 export function findInteractiveElements(
-  doc: Document = typeof document !== 'undefined' ? document : (null as unknown as Document)
-): Element[] {
+  doc: Document | null = typeof document !== 'undefined' ? document : null
+): Array<Element> {
   if (!doc || typeof doc.querySelectorAll !== 'function') return [];
-  const listed: Element[] = [];
+  const listed: Array<Element> = [];
   const kept = new Set<Element>();
   const add = (el: Element): void => {
     if (kept.has(el)) return;
@@ -238,7 +244,8 @@ export function findInteractiveElements(
     kept.add(el);
   };
   const shadows = openShadowRoots(doc);
-  for (const scope of [doc as Scope, ...shadows]) collectFrom(scope, doc, add, kept, scope !== doc);
+  const scopes: Array<Scope> = [doc, ...shadows];
+  for (const scope of scopes) collectFrom(scope, doc, add, kept, scope !== doc);
 
   if (shadows.length === 0) return inDocumentOrder(listed);
   const order = composedOrder(doc);
@@ -262,7 +269,7 @@ function hasAtomicListedAncestor(el: Element, kept: Set<Element>): boolean {
 }
 
 function collectFrom(scope: Scope, doc: Document, add: (el: Element) => void, kept: Set<Element>, inShadow = false): void {
-  const idScope = typeof scope.getElementById === 'function' ? (scope as Pick<Document, 'getElementById'>) : doc;
+  const idScope: Scope = typeof scope.getElementById === 'function' ? scope : doc;
   for (const el of Array.from(scope.querySelectorAll(INTERACTIVE_SELECTOR))) {
     if (isVisible(el) && !(inShadow && hasAtomicListedAncestor(el, kept))) add(el);
   }
@@ -285,10 +292,15 @@ function collectFrom(scope: Scope, doc: Document, add: (el: Element) => void, ke
   }
 }
 
+export interface ViewportPosition {
+  inViewport: boolean;
+  distance: number;
+}
+
 export function viewportPosition(
   el: Element,
   win?: Window | null
-): { inViewport: boolean; distance: number } {
+): ViewportPosition {
   try {
     const rect = el.getBoundingClientRect();
     const vw = (win && win.innerWidth) || 0;
@@ -305,8 +317,8 @@ export function viewportPosition(
   }
 }
 
-export function orderByViewport(elements: Element[], win?: Window | null): Element[] {
-  const inside: Element[] = [];
+export function orderByViewport(elements: Array<Element>, win?: Window | null): Array<Element> {
+  const inside: Array<Element> = [];
   const outside: Array<{ el: Element; distance: number }> = [];
   for (const el of elements) {
     const pos = viewportPosition(el, win);

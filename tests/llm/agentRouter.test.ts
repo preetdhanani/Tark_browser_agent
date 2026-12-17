@@ -22,6 +22,23 @@ import { agentRouterHeaders } from '../../src/background/llm/models.ts';
 import type { LlmSettings } from '../../src/background/llm/types.ts';
 import { hangUntilAborted, jsonResponse, settledWithin, spyFetch, textReply, waitForRequests } from '../helpers/llmWire.ts';
 import type { SentRequest } from '../helpers/llmWire.ts';
+import { isJsonObject } from '../../src/shared/json.ts';
+import type { JsonObject, JsonValue } from '../../src/shared/json.ts';
+
+function bodyOf(request: SentRequest | undefined): JsonObject {
+  assert.ok(request && isJsonObject(request.body), 'expected JSON object request body');
+  return request.body;
+}
+
+function listOf(value: JsonValue | undefined): Array<JsonValue> {
+  assert.ok(Array.isArray(value), 'expected array');
+  return value;
+}
+
+function objOf(value: JsonValue | undefined): JsonObject {
+  assert.ok(isJsonObject(value), 'expected object');
+  return value;
+}
 
 Logger.setDeveloperMode(true);
 
@@ -51,14 +68,14 @@ const emptyMessages = () => jsonResponse({ id: 'msg_1', type: 'message', role: '
 const emptyCompletion = () => jsonResponse({ id: 'c1', object: 'chat.completion', created: 1, model: 'm', choices: [{ index: 0, message: { role: 'assistant', content: '' }, finish_reason: 'stop' }] });
 
 /** Answers the Messages endpoint with `first` and the Chat Completions endpoint with `second` (a normal reply when it is left out). */
-function endpoints(t: T, first: Maker, second: Maker = (request) => textReply(request.url)): SentRequest[] {
+function endpoints(t: T, first: Maker, second: Maker = (request) => textReply(request.url)): Array<SentRequest> {
   return spyFetch(t, (request) => (isMessages(request) ? first(request) : second(request)));
 }
 
 const ask = (settings: Partial<LlmSettings> = {}, options: Parameters<typeof callAgentRouter>[3] = {}) =>
   callAgentRouter({ ...SETTINGS, ...settings }, TURNS, 'SYS', options);
 
-async function logsOf(run: () => Promise<unknown>): Promise<string[]> {
+async function logsOf(run: () => Promise<string | void>): Promise<Array<string>> {
   const from = Logger.getLogsHistory().length;
   await run().catch(() => {});
   return Logger.getLogsHistory().slice(from).map((entry) => `${entry.level} ${entry.module} ${entry.message}${entry.data ? ` | ${entry.data}` : ''}`);
@@ -76,8 +93,8 @@ test('the wire image in models.ts is the one this file pins', () => {
     'anthropic-beta': WIRE_HEADERS['anthropic-beta'],
     'anthropic-dangerous-direct-browser-access': 'true'
   });
-  assert.equal((agentRouterHeaders(KEY) as Record<string, unknown>)['User-Agent'], undefined, 'no other client is impersonated (SEC-8)');
-  assert.equal((agentRouterHeaders(KEY) as Record<string, unknown>)['x-app'], undefined);
+  assert.equal('User-Agent' in agentRouterHeaders(KEY), false, 'no other client is impersonated (SEC-8)');
+  assert.equal('x-app' in agentRouterHeaders(KEY), false);
 });
 
 test('the Messages request goes to <base>/v1/messages with exactly the old headers, and the old body plus stream:true', async (t) => {
@@ -96,7 +113,7 @@ test('the Messages request goes to <base>/v1/messages with exactly the old heade
       { role: 'assistant', content: 'prev' },
       { role: 'user', content: 'next' }
     ],
-    max_tokens: 16384,
+    max_tokens: 16_384,
     temperature: 0.1,
     stream: true
   });
@@ -135,25 +152,28 @@ test('the base URL is optional, trimmed, and always ends in /v1 for both endpoin
 test('the model, the temperature and the max tokens are the settings\', with the old defaults', async (t) => {
   const sent = endpoints(t, () => new Response('nope', { status: 500 }));
   await ask({ model: '  deepseek-r1 ', temperature: 0, maxTokens: 2048 });
-  assert.equal(sent[0].body.model, 'deepseek-r1');
-  assert.equal(sent[0].body.temperature, 0, 'a temperature of 0 is not replaced by the default');
-  assert.equal(sent[0].body.max_tokens, 2048);
-  assert.equal(sent[1].body.model, 'deepseek-r1');
-  assert.equal(sent[1].body.temperature, 0);
-  assert.ok(!('max_tokens' in sent[1].body), 'the fallback has no max tokens');
+  const body0 = bodyOf(sent[0]);
+  const body1 = bodyOf(sent[1]);
+  assert.equal(body0.model, 'deepseek-r1');
+  assert.equal(body0.temperature, 0, 'a temperature of 0 is not replaced by the default');
+  assert.equal(body0.max_tokens, 2048);
+  assert.equal(body1.model, 'deepseek-r1');
+  assert.equal(body1.temperature, 0);
+  assert.ok(!('max_tokens' in body1), 'the fallback has no max tokens');
 
   sent.length = 0;
   await ask({ model: '', temperature: undefined, maxTokens: 0 });
-  assert.equal(sent[0].body.model, 'claude-3-5-sonnet');
-  assert.equal(sent[0].body.temperature, 0.1);
-  assert.equal(sent[0].body.max_tokens, 16384);
+  const resetBody = bodyOf(sent[0]);
+  assert.equal(resetBody.model, 'claude-3-5-sonnet');
+  assert.equal(resetBody.temperature, 0.1);
+  assert.equal(resetBody.max_tokens, 16_384);
 });
 
 test('a stored max tokens of any size is sent: the SDK\'s guard against requests that could take over 10 minutes does not apply', async (t) => {
   const sent = spyFetch(t);
-  for (const maxTokens of [22000, 64000]) {
+  for (const maxTokens of [22_000, 64_000]) {
     assert.equal(await ask({ maxTokens }), '{"action":"done"}', String(maxTokens));
-    assert.equal(sent.at(-1)!.body.max_tokens, maxTokens);
+    assert.equal(bodyOf(sent.at(-1)).max_tokens, maxTokens);
   }
 });
 
@@ -171,8 +191,9 @@ test('the key: the top-level key wins, the saved key is the fallback, both are t
 test('every turn that is not the assistant\'s is sent as the user\'s, and the system prompt is not a message', async (t) => {
   const sent = spyFetch(t);
   await callAgentRouter(SETTINGS, [{ role: 'system', content: 'a' }, { role: 'assistant', content: 'b' }, { role: 'tool', content: 'c' }], 'SYS');
-  assert.deepEqual(sent[0].body.messages.map((m: { role: string }) => m.role), ['user', 'assistant', 'user']);
-  assert.equal(sent[0].body.system, 'SYS');
+  const body = bodyOf(sent[0]);
+  assert.deepEqual(listOf(body.messages).map((m) => objOf(m).role), ['user', 'assistant', 'user']);
+  assert.equal(body.system, 'SYS');
 });
 
 test('a model is built for every call: two calls do not share a client or a key', async (t) => {
@@ -312,7 +333,7 @@ test('a Pause, a Stop or the deadline is not logged as a failed request: generat
     const sent = spyFetch(t, hangUntilAborted);
     let failed: unknown;
     const logs = await logsOf(async () => {
-      const call = ask({}, { signal: task.signal }).catch((error) => { failed = error; });
+      const call = ask({}, { signal: task.signal }).catch((error: unknown) => { failed = error; });
       await waitForRequests(sent);
       task.abort(reason);
       await call;
@@ -352,7 +373,7 @@ test('an empty answer from the fallback too is an error with the payload', async
 test('when both endpoints fail, the error is the fallback\'s own, and the first error is in the log', async (t) => {
   endpoints(t, () => new Response('first: overloaded', { status: 529 }), () => new Response('{"detail":"second: bad gateway"}', { status: 502 }));
   let error: unknown;
-  const logs = await logsOf(() => ask().catch((e) => { error = e; throw e; }));
+  const logs = await logsOf(() => ask().catch((error_: unknown) => { error = error_; throw error_; }));
 
   assert.equal((error as Error).message, 'AgentRouter API connection error: AgentRouter API Error (502): {"detail":"second: bad gateway"}', 'the fallback\'s status and its raw body');
   assert.match(logs.find((line) => /Messages endpoint failed/.test(line)) ?? '', /AgentRouter API Error \(529\): first: overloaded/);
@@ -390,11 +411,11 @@ test('the missing-key text is thrown as it always was, before anything is built 
 
 test('the key is taken out of every text, also when the server echoes it back', async (t) => {
   endpoints(t, () => new Response(`bad key ${KEY}`, { status: 401 }));
-  const auth = await ask().catch((e: Error) => e);
+  const auth = await ask().catch((error: unknown) => error);
   assert.match((auth as Error).message, /Authentication Error \(401\): bad key \[redacted\]$/);
 
   endpoints(t, () => new Response('first', { status: 500 }), () => new Response(`Bearer ${KEY} is not allowed`, { status: 500 }));
-  const api = await ask().catch((e: Error) => e);
+  const api = await ask().catch((error: unknown) => error);
   assert.match((api as Error).message, /API Error \(500\): Bearer \[redacted\] is not allowed$/);
 
   const logs = await logsOf(() => ask());

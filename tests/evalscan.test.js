@@ -69,12 +69,19 @@ const MUST_NOT_REPORT = [
 ];
 
 test('reports every way of reaching eval or the Function constructor', () => {
-  const missed = MUST_REPORT.filter(([, code]) => kindsOf(code).length === 0).map(([name]) => name);
+  const missed = [];
+  for (const [name, code] of MUST_REPORT) {
+    if (kindsOf(code).length === 0) missed.push(name);
+  }
   assert.deepEqual(missed, [], `these shapes slipped through the scan: ${missed.join('; ')}`);
 });
 
 test('does not report uses that cannot create code, nor the words in comments and strings', () => {
-  const wrong = MUST_NOT_REPORT.map(([name, code]) => [name, kindsOf(code)]).filter(([, kinds]) => kinds.length > 0);
+  const wrong = [];
+  for (const [name, code] of MUST_NOT_REPORT) {
+    const kinds = kindsOf(code);
+    if (kinds.length > 0) wrong.push([name, kinds]);
+  }
   assert.deepEqual(wrong, [], `false alarms: ${JSON.stringify(wrong)}`);
 });
 

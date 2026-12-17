@@ -11,15 +11,15 @@ export const DELIVERY_LIKE = /\b(?:shipping|shipment\w*|deliver\w*|arriv\w*|vers
 export function collapseRepeatedRunsOnce(text: string): string {
   const matchLead = text.match(/^\s*/);
   const lead = matchLead ? matchLead[0] : '';
-  const words: string[] = [];
-  const gaps: string[] = [];
+  const words: Array<string> = [];
+  const gaps: Array<string> = [];
   for (const [, word, gap] of text.matchAll(/(\S+)(\s*)/g)) {
     words.push(word);
     gaps.push(gap);
   }
   const n = words.length;
   if (n < REPEAT_MIN_RUN) return text;
-  const shapes = words.map((word) => word.replace(/\d+/g, '#'));
+  const shapes = words.map((word) => word.replaceAll(/\d+/g, '#'));
 
   const sameShape = (a: number, b: number, size: number) => {
     for (let t = 0; t < size; t++) {
@@ -104,7 +104,7 @@ export function normalizePageText(text: string): string {
   return text
     .split(/\r?\n|\r/)
     .map((line) => {
-      const cells = line.replace(/^\t/, '').split('\t').map((cell) => cell.replace(/[\s\u00a0]+/g, ' ').trim());
+      const cells = line.replace(/^\t/, '').split('\t').map((cell) => cell.replaceAll(/[\s\u00a0]+/g, ' ').trim());
       return cells.some(Boolean) ? cells.join(' | ') : '';
     })
     .filter(Boolean)
@@ -117,7 +117,7 @@ export interface PageTextPart { text: string; note: string; last: boolean; count
 
 export function clampPageChars(maxChars?: number): number {
   if (typeof maxChars !== 'number' || !Number.isFinite(maxChars)) return PAGE_TEXT_PART;
-  return Math.min(24000, Math.max(500, Math.floor(maxChars)));
+  return Math.min(24_000, Math.max(500, Math.floor(maxChars)));
 }
 
 export function pageTextPart(text: string, number: number, nextTool = 'read_page', maxChars = PAGE_TEXT_PART): PageTextPart {

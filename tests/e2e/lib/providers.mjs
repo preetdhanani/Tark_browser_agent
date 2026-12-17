@@ -20,7 +20,7 @@ export const NVIDIA_DEFAULT_MODEL = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
 export const DEFAULT_PROVIDER = 'lisa';
 
 /** NIM answers a tool round in seconds; 120 s (not the 300 s default) bounds a call stuck in a queue. */
-const REAL_LLM_TIMEOUT_MS = 120000;
+const REAL_LLM_TIMEOUT_MS = 120_000;
 
 const PROFILES = {
   lisa: {
@@ -47,7 +47,7 @@ export const REAL_PROVIDER_NAMES = Object.keys(PROFILES);
 
 /** A key as people paste it: trimmed, without quotes and without a "Bearer " prefix. */
 export function cleanKey(raw) {
-  return String(raw || '').trim().replace(/^["']|["']$/g, '').replace(/^Bearer\s+/i, '').trim();
+  return String(raw || '').trim().replaceAll(/^["']|["']$/g, '').replace(/^Bearer\s+/i, '').trim();
 }
 
 /**
@@ -96,12 +96,14 @@ export function proxiedBaseUrl(provider, proxyUrl) {
 export function providerSettings(provider, proxyUrl, model, customProviders = {}) {
   const baseUrl = proxiedBaseUrl(provider, proxyUrl);
   const id = provider.builtin || provider.custom.id;
-  const config = { baseUrl, apiKey: PLACEHOLDER_KEY, model, ...(provider.builtin ? { llmTimeoutMs: provider.llmTimeoutMs } : {}) };
-  return {
+  const config = { baseUrl, apiKey: PLACEHOLDER_KEY, model };
+  if (provider.builtin) config.llmTimeoutMs = provider.llmTimeoutMs;
+  const out = {
     provider: id,
     baseUrl,
     apiKey: PLACEHOLDER_KEY,
-    providerConfigs: { [id]: config },
-    ...(provider.custom ? { customProviders } : {})
+    providerConfigs: { [id]: config }
   };
+  if (provider.custom) out.customProviders = customProviders;
+  return out;
 }

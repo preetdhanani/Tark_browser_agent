@@ -1,6 +1,9 @@
 
 import { describeRestrictedUrl } from './tabs.ts';
 import { FRAME_AGENT_FILE } from './contentFiles.ts';
+import { isJsonObject, readJsonBoolean, readJsonString } from '../../shared/json.ts';
+import type { JsonObject, JsonValue } from '../../shared/json.ts';
+import { raceTimeout } from '../timing.ts';
 
 export const TOP_FRAME = { frameId: 0 } as const;
 
@@ -16,68 +19,140 @@ export interface EmbeddedFrame {
   href: string;
 }
 
-export interface FramePort {
-  inAllFrames(tabId: number): Promise<Array<{ frameId: number; documentId?: string; result: any }>>;
-  injectAgent(tabId: number, frameIds: number[]): Promise<void>;
-  send(tabId: number, target: { frameId: number; documentId?: string }, message: unknown, timeoutMs: number): Promise<any>;
+export interface FrameProbeResult {
+  depth: number;
+  path: string;
+  agent: boolean;
+  href: string;
 }
 
-export function chromeFramePort(): FramePort {
+export interface FrameInfoRow {
+  frameId: number;
+  documentId?: string;
+  result: FrameProbeResult | null | undefined;
+}
+
+export interface FrameTextEntry {
+  origin: string;
+  text: string;
+  links?: Array<JsonValue>;
+}
+
+export interface MaskedFrameEntry {
+  frameId: number;
+  documentId?: string;
+  path?: string;
+}
+
+export interface FramePort {
+  inAllFrames(tabId: number): Promise<Array<FrameInfoRow>>;
+  injectAgent(tabId: number, frameIds: Array<number>): Promise<void>;
+  send(tabId: number, target: { frameId: number; documentId?: string }, message: JsonObject, timeoutMs: number): Promise<JsonObject | null>;
+}
+
+export function chromeFramePort(signal?: AbortSignal): FramePort {
   return {
     async inAllFrames(tabId) {
-      if (typeof chrome === 'undefined' || !chrome.scripting?.executeScript) return [];
-      const results = await chrome.scripting.executeScript({
-        target: { tabId, allFrames: true },
-        // Chrome serializes this function into the page, so it cannot use bundled code.
-        func: () => {
-          const page = globalThis as any;
-          const path: number[] = [];
-          let w = page;
-          try {
-            while (w !== w.top && path.length < 32) {
-              const parent = w.parent;
-              let index = -1;
-              for (let i = 0; i < parent.length; i++) {
-                if (parent[i] === w) {
-                  index = i;
-                  break;
+      if (typeof chrome === 'undefined' || !chrome.scripting?.executeScript || signal?.aborted) return [];
+      const results = await raceTimeout<Array<chrome.scripting.InjectionResult<FrameProbeResult>>>(
+        FRAME_ANSWER_MS,
+        signal,
+        (finish, fail) => {
+          void (async () => {
+            try {
+              finish(await Promise.resolve(chrome.scripting.executeScript({
+                target: { tabId, allFrames: true },
+                func: (): FrameProbeResult => {
+                  interface FrameWindow {
+                    top?: FrameWindow;
+                    parent?: FrameWindow;
+                    length?: number;
+                    location?: { href?: string };
+                    __tarkFrameAgent?: boolean;
+                    [index: number]: FrameWindow | undefined;
+                  }
+                  const isFrameWin = (w: FrameWindow | typeof globalThis | undefined): w is FrameWindow =>
+                    Boolean(w && typeof w === 'object' && 'location' in w);
+                  const page: FrameWindow | typeof globalThis = globalThis;
+                  if (!isFrameWin(page)) return { depth: -1, path: '', agent: false, href: '' };
+                  const path: Array<number> = [];
+                  let w: FrameWindow = page;
+                  try {
+                    while (w.top && w !== w.top && path.length < 32) {
+                      const parent = w.parent;
+                      if (!parent) return { depth: -1, path: '', agent: false, href: '' };
+                      const len = typeof parent.length === 'number' ? parent.length : 0;
+                      let index = -1;
+                      for (let i = 0; i < len; i++) {
+                        if (parent[i] === w) {
+                          index = i;
+                          break;
+                        }
+                      }
+                      if (index < 0) return { depth: -1, path: '', agent: false, href: '' };
+                      path.unshift(index);
+                      w = parent;
+                    }
+                  } catch {
+                    return { depth: -1, path: '', agent: false, href: '' };
+                  }
+                  let href: string;
+                  try {
+                    href = page.location?.href ? String(page.location.href) : '';
+                  } catch {
+                    href = '';
+                  }
+                  return { depth: path.length, path: path.join('.'), agent: page.__tarkFrameAgent === true, href };
                 }
-              }
-              if (index < 0) return { depth: -1, path: '', agent: false, href: '' };
-              path.unshift(index);
-              w = parent;
+              })));
+            } catch (error) {
+              fail(error instanceof Error ? error : new Error(String(error)));
             }
-          } catch (_) {
-            return { depth: -1, path: '', agent: false, href: '' };
-          }
-          let href = '';
-          try {
-            href = String(page.location.href);
-          } catch (_) {}
-          return { depth: path.length, path: path.join('.'), agent: page.__tarkFrameAgent === true, href };
-        }
-      });
-      return (results || []).map((r: any) => ({ frameId: r.frameId, documentId: r.documentId, result: r.result }));
+          })();
+        },
+        () => new Error('Frame probe timed out')
+      );
+      return (results || []).map((r) => ({ frameId: r.frameId, documentId: r.documentId, result: r.result ?? null }));
     },
     async injectAgent(tabId, frameIds) {
-      if (!frameIds.length || typeof chrome === 'undefined' || !chrome.scripting?.executeScript) return;
-      await chrome.scripting.executeScript({ target: { tabId, frameIds }, files: [FRAME_AGENT_FILE] });
+      if (!frameIds.length || typeof chrome === 'undefined' || !chrome.scripting?.executeScript || signal?.aborted) return;
+      await raceTimeout<void>(
+        FRAME_ANSWER_MS,
+        signal,
+        (finish, fail) => {
+          void (async () => {
+            try {
+              await Promise.resolve(chrome.scripting.executeScript({ target: { tabId, frameIds }, files: [FRAME_AGENT_FILE] }));
+              finish(undefined);
+            } catch (error) {
+              fail(error instanceof Error ? error : new Error(String(error)));
+            }
+          })();
+        },
+        () => new Error('Frame agent injection timed out')
+      );
     },
     async send(tabId, target, message, timeoutMs) {
-      if (typeof chrome === 'undefined' || !chrome.tabs?.sendMessage) return null;
+      if (typeof chrome === 'undefined' || !chrome.tabs?.sendMessage || signal?.aborted) return null;
       const options = target.documentId ? { documentId: target.documentId } : { frameId: target.frameId };
-      return await new Promise<any>((resolve) => {
-        const timer = setTimeout(() => resolve(null), timeoutMs);
-        try {
-          chrome.tabs.sendMessage(tabId, message, options, (response) => {
-            clearTimeout(timer);
-            resolve(chrome.runtime?.lastError ? null : response ?? null);
-          });
-        } catch (_) {
-          clearTimeout(timer);
-          resolve(null);
-        }
-      });
+      return await raceTimeout<JsonObject | null>(
+        timeoutMs,
+        signal,
+        (finish) => {
+          try {
+            chrome.tabs.sendMessage(tabId, message, options, (response: JsonValue | undefined) => {
+              if (chrome.runtime?.lastError) {
+                finish(null);
+                return;
+              }
+              finish(isJsonObject(response) ? response : null);
+            });
+          } catch {
+            finish(null);
+          }
+        },
+        () => new Error('Frame message timed out')
+      ).catch(() => null);
     }
   };
 }
@@ -87,12 +162,24 @@ export function isScriptableFrameUrl(href: string): boolean {
   return !describeRestrictedUrl(href);
 }
 
-export async function embeddedFrames(tabId: number, port: FramePort = chromeFramePort()): Promise<EmbeddedFrame[]> {
-  const list = async () => {
+export async function embeddedFrames(tabId: number, port: FramePort = chromeFramePort()): Promise<Array<EmbeddedFrame>> {
+  const list = async (): Promise<Array<EmbeddedFrame>> => {
     const rows = await port.inAllFrames(tabId).catch(() => []);
-    return rows
-      .filter((r) => r && r.frameId !== 0 && r.result && Number(r.result.depth) > 0)
-      .map((r) => ({ frameId: r.frameId, documentId: r.documentId, depth: Number(r.result.depth), path: String(r.result.path || ''), agent: r.result.agent === true, href: String(r.result.href || '') }));
+    const out: Array<EmbeddedFrame> = [];
+    for (const r of rows) {
+      if (!r || r.frameId === 0 || !r.result) continue;
+      const depth = Number(r.result.depth);
+      if (!(depth > 0)) continue;
+      out.push({
+        frameId: r.frameId,
+        documentId: r.documentId,
+        depth,
+        path: String(r.result.path || ''),
+        agent: r.result.agent === true,
+        href: String(r.result.href || '')
+      });
+    }
+    return out;
   };
   let frames = await list();
   const missing = frames.filter((f) => !f.agent && isScriptableFrameUrl(f.href)).map((f) => f.frameId);
@@ -106,35 +193,40 @@ export async function embeddedFrames(tabId: number, port: FramePort = chromeFram
 export async function readFrameTextsDetailed(
   tabId: number,
   port: FramePort = chromeFramePort()
-): Promise<{ texts: Array<{ origin: string; text: string; links?: unknown[] }>; timedOutCount: number }> {
+): Promise<{ texts: Array<FrameTextEntry>; timedOutCount: number }> {
   const frames = (await embeddedFrames(tabId, port)).filter((f) => f.agent && isScriptableFrameUrl(f.href));
   const answers = await Promise.all(frames.map((f) => port.send(tabId, f, { action: 'FRAME_TEXT' }, FRAME_ANSWER_MS)));
-  const texts: Array<{ origin: string; text: string; links?: unknown[] }> = [];
+  const texts: Array<FrameTextEntry> = [];
   let timedOutCount = 0;
   answers.forEach((a) => {
     if (!a) {
       timedOutCount++;
       return;
     }
-    const text = a.success && typeof a.text === 'string' ? a.text.trim() : '';
-    if (text) texts.push({ origin: String(a.origin || 'another site'), text, ...(Array.isArray(a.links) && a.links.length ? { links: a.links } : {}) });
+    const rawText = readJsonBoolean(a, 'success') ? readJsonString(a, 'text') : undefined;
+    const text = rawText ? rawText.trim() : '';
+    if (text) {
+      const entry: FrameTextEntry = { origin: readJsonString(a, 'origin') || 'another site', text };
+      if (Array.isArray(a.links) && a.links.length) entry.links = a.links;
+      texts.push(entry);
+    }
   });
   return { texts, timedOutCount };
 }
 
-export async function readFrameTexts(tabId: number, port: FramePort = chromeFramePort()): Promise<Array<{ origin: string; text: string; links?: unknown[] }>> {
+export async function readFrameTexts(tabId: number, port: FramePort = chromeFramePort()): Promise<Array<FrameTextEntry>> {
   return (await readFrameTextsDetailed(tabId, port)).texts;
 }
 
 export interface FrameMasks {
-  shownFramePaths: string[];
-  masked: Array<{ frameId: number; documentId?: string; path?: string }>;
+  shownFramePaths: Array<string>;
+  masked: Array<MaskedFrameEntry>;
 }
 
 export async function maskEmbeddedFrames(tabId: number, port: FramePort = chromeFramePort()): Promise<FrameMasks> {
   const frames = (await embeddedFrames(tabId, port)).filter((f) => f.agent);
-  const confirmed: string[] = [];
-  const masked: FrameMasks['masked'] = [];
+  const confirmed: Array<string> = [];
+  const masked: Array<MaskedFrameEntry> = [];
   const depths = [...new Set(frames.map((f) => f.depth))].sort((a, b) => b - a);
   for (const depth of depths) {
     const level = frames.filter((f) => f.depth === depth);
@@ -142,8 +234,11 @@ export async function maskEmbeddedFrames(tabId: number, port: FramePort = chrome
     const answers = await Promise.all(level.map((f) => port.send(tabId, f, { action: 'FRAME_MASK', payload: { shownFramePaths } }, FRAME_ANSWER_MS)));
     level.forEach((f, i) => {
       const answer = answers[i];
-      const path = answer && answer.success === true && typeof answer.path === 'string' && answer.path !== '' ? answer.path : null;
-      masked.push({ frameId: f.frameId, documentId: f.documentId, ...(path ? { path } : {}) });
+      const rawPath = answer && readJsonBoolean(answer, 'success') === true ? readJsonString(answer, 'path') : undefined;
+      const path = rawPath && rawPath !== '' ? rawPath : null;
+      const item: MaskedFrameEntry = { frameId: f.frameId, documentId: f.documentId };
+      if (path) item.path = path;
+      masked.push(item);
       if (path) confirmed.push(path);
     });
   }
@@ -154,7 +249,7 @@ export async function frameMasksHold(tabId: number, masks: FrameMasks, port: Fra
   const confirmed = masks.masked.filter((m) => m.path && masks.shownFramePaths.includes(m.path));
   if (masks.shownFramePaths.length > 0 && confirmed.length < masks.shownFramePaths.length) return false;
   const answers = await Promise.all(confirmed.map((m) => port.send(tabId, m, { action: 'FRAME_MASK_CHECK', payload: { path: m.path } }, FRAME_ANSWER_MS)));
-  return answers.every((a) => a && a.success === true);
+  return answers.every((a) => Boolean(a && readJsonBoolean(a, 'success') === true));
 }
 
 export async function unmaskEmbeddedFrames(tabId: number, masks: FrameMasks, port: FramePort = chromeFramePort()): Promise<void> {

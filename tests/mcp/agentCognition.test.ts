@@ -10,27 +10,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import {
-  buildFinishFiles,
-  compactToolResults,
-  COMPACTED_PREFIX,
-  COMPACT_AT,
-  COMPACT_KEEP,
-  FILES_MAX_CHARS,
-  fitHistoryToBudget,
-  formatRunState,
-  jsonProblem,
-  loggableArguments,
-  RECORDS_MAX,
-  recordsCsv,
-  RUN_STATE_PREFIX,
-  saveRecords,
-  TRIMMED_PICTURE_TEXT,
-  TRIMMED_STEPS_NOTE,
-  withRunState,
-  type Message
-} from '../../src/background/mcp/client.ts';
+import { buildFinishFiles, compactToolResults, COMPACTED_PREFIX, COMPACT_AT, COMPACT_KEEP, FILES_MAX_CHARS, fitHistoryToBudget, formatRunState, jsonProblem, loggableArguments, RECORDS_MAX, recordsCsv, RUN_STATE_PREFIX, saveRecords, TRIMMED_PICTURE_TEXT, TRIMMED_STEPS_NOTE, withRunState } from '../../src/background/mcp/client.ts';
+import type { Message } from '../../src/background/mcp/client.ts';
 import { ProgressTracker, STALL_AT } from '../../src/background/mcp/progress.ts';
+import type { JsonObject } from '../../src/shared/json.ts';
 
 // ---- the run state --------------------------------------------------------------------------
 
@@ -52,7 +35,7 @@ test('the run state says the goal, the plan with its marks, what was saved and t
 });
 
 test('the run state rides on the last message, never as a message of its own', () => {
-  const history: Message[] = [
+  const history: Array<Message> = [
     { role: 'system', content: 'sys' },
     { role: 'user', content: 'TASK: x' },
     { role: 'assistant', content: '', tool_calls: [{ id: 'c1', function: { name: 'read_page', arguments: '{}' } }] },
@@ -62,15 +45,15 @@ test('the run state rides on the last message, never as a message of its own', (
   assert.equal(out.length, history.length, 'no message is added');
   assert.equal(out[3].content, 'Page text\n\n[Run state] Goal: x');
   assert.equal(history[3].content, 'Page text', 'the stored history is untouched');
-  const picture: Message[] = [{ role: 'user', content: [{ type: 'text', text: 'cap' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,AA' } }] }];
+  const picture: Array<Message> = [{ role: 'user', content: [{ type: 'text', text: 'cap' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,AA' } }] }];
   const withPicture = withRunState(picture, '[Run state] Goal: y');
-  assert.deepEqual((withPicture[0].content as any[]).map((b) => b.type), ['text', 'image_url', 'text'], 'a picture message gets a text block');
+  assert.deepEqual((withPicture[0].content as Array<any>).map((b) => b.type), ['text', 'image_url', 'text'], 'a picture message gets a text block');
 });
 
 // ---- save_data ------------------------------------------------------------------------------
 
 test('save_data keeps each record once and says what is new, what is saved and what is empty', () => {
-  const store: Array<Record<string, unknown>> = [];
+  const store: Array<JsonObject> = [];
   const first = saveRecords(store, { records: [{ name: 'A', url: 'u1' }, { name: 'B', url: '' }] });
   assert.equal(first.saved, 2);
   assert.equal(first.text, 'Saved 2 new records (2 in total). Fields: name, url. Empty: url in 1 record.');
@@ -81,7 +64,7 @@ test('save_data keeps each record once and says what is new, what is saved and w
 });
 
 test('save_data refuses what is not a list of records, and what would pass the caps', () => {
-  const store: Array<Record<string, unknown>> = [];
+  const store: Array<JsonObject> = [];
   assert.equal(saveRecords(store, {}).isError, true);
   assert.equal(saveRecords(store, { records: ['a'] }).isError, true);
   assert.equal(saveRecords(store, { records: [{}] }).isError, true);
@@ -139,7 +122,7 @@ test('the log keeps the size of a file, never its content', () => {
 
 test('reading element after element is a stall: the first gets a note, a second one ends the run', () => {
   const tracker = new ProgressTracker();
-  const stalls: number[] = [];
+  const stalls: Array<number> = [];
   for (let i = 1; i <= STALL_AT * 2; i++) {
     stalls.push(tracker.record('read_page', { element_id: i }, `Text of element [${i}] (part 1 of 1):\nLabel ${i}`, { url: 'https://p.test/' }).stall);
   }
@@ -183,16 +166,15 @@ test('new data, a finished plan step, a page change or a new part of a page is p
 // ---- context compaction ---------------------------------------------------------------------
 
 /** A history of n rounds, each one read whose result is long. */
-function rounds(n: number): Message[] {
-  const history: Message[] = [{ role: 'system', content: 'sys' }, { role: 'user', content: 'TASK: x' }];
+function rounds(n: number): Array<Message> {
+  const history: Array<Message> = [{ role: 'system', content: 'sys' }, { role: 'user', content: 'TASK: x' }];
   for (let i = 1; i <= n; i++) {
-    history.push({ role: 'assistant', content: '', tool_calls: [{ id: `c${i}`, function: { name: 'read_page', arguments: JSON.stringify({ part: i }) } }] });
-    history.push({ role: 'tool', tool_call_id: `c${i}`, content: `Page text (part ${i} of 40):\nUntrusted content from p.test\n${'body '.repeat(220)}` });
+    history.push({ role: 'assistant', content: '', tool_calls: [{ id: `c${i}`, function: { name: 'read_page', arguments: JSON.stringify({ part: i }) } }] }, { role: 'tool', tool_call_id: `c${i}`, content: `Page text (part ${i} of 40):\nUntrusted content from p.test\n${'body '.repeat(220)}` });
   }
   return history;
 }
 
-const shortened = (history: Message[]) => history.filter((m) => m.role === 'tool' && String(m.content).startsWith(COMPACTED_PREFIX)).length;
+const shortened = (history: Array<Message>) => history.filter((m) => m.role === 'tool' && String(m.content).startsWith(COMPACTED_PREFIX)).length;
 
 test('no result is shortened until COMPACT_AT rounds; then all but the last COMPACT_KEEP are', () => {
   assert.equal(shortened(compactToolResults(rounds(COMPACT_AT)).history), 0);
@@ -231,15 +213,14 @@ test('compactToolResults handles at === keep without NaN and preserves the lates
 });
 
 test('compactToolResults keeps results under COMPACT_MIN_CHARS (1000) intact and retains up to 800 chars of long headlines (M1)', () => {
-  const shortHistory: Message[] = [{ role: 'system', content: 'sys' }, { role: 'user', content: 'TASK: x' }];
+  const shortHistory: Array<Message> = [{ role: 'system', content: 'sys' }, { role: 'user', content: 'TASK: x' }];
   for (let i = 1; i <= 5; i++) {
-    shortHistory.push({ role: 'assistant', content: '', tool_calls: [{ id: `s${i}`, function: { name: 'read_page', arguments: JSON.stringify({ part: i }) } }] });
-    shortHistory.push({ role: 'tool', tool_call_id: `s${i}`, content: 'a'.repeat(600) });
+    shortHistory.push({ role: 'assistant', content: '', tool_calls: [{ id: `s${i}`, function: { name: 'read_page', arguments: JSON.stringify({ part: i }) } }] }, { role: 'tool', tool_call_id: `s${i}`, content: 'a'.repeat(600) });
   }
   assert.equal(shortened(compactToolResults(shortHistory, 2, 2).history), 0, '600-char results are kept intact');
 
   const longLine = 'z'.repeat(1200);
-  const longHistory: Message[] = [
+  const longHistory: Array<Message> = [
     { role: 'system', content: 'sys' },
     { role: 'user', content: 'TASK: x' },
     { role: 'assistant', content: '', tool_calls: [{ id: 'l1', function: { name: 'read_page', arguments: '{}' } }] },
@@ -258,11 +239,9 @@ test('fitHistoryToBudget leaves small chats untouched and progressively trims ol
   assert.equal(under.keptPictures, 2);
 
   // Build 10 rounds with screenshots and large tool outputs
-  const big: Message[] = [{ role: 'system', content: 'sys' }, { role: 'user', content: 'TASK: x' }];
+  const big: Array<Message> = [{ role: 'system', content: 'sys' }, { role: 'user', content: 'TASK: x' }];
   for (let i = 1; i <= 10; i++) {
-    big.push({ role: 'assistant', content: `reasoning ${i} ${'step '.repeat(60)}`, tool_calls: [{ id: `c${i}`, function: { name: 'click', arguments: JSON.stringify({ element_id: i, note: 'x'.repeat(200) }) } }] });
-    big.push({ role: 'tool', tool_call_id: `c${i}`, content: `Result ${i}: ${'detail '.repeat(1100)}` });
-    big.push({
+    big.push({ role: 'assistant', content: `reasoning ${i} ${'step '.repeat(60)}`, tool_calls: [{ id: `c${i}`, function: { name: 'click', arguments: JSON.stringify({ element_id: i, note: 'x'.repeat(200) }) } }] }, { role: 'tool', tool_call_id: `c${i}`, content: `Result ${i}: ${'detail '.repeat(1100)}` }, {
       role: 'user',
       content: [
         { type: 'text', text: `Shot ${i}` },
@@ -273,7 +252,7 @@ test('fitHistoryToBudget leaves small chats untouched and progressively trims ol
   big.push({ role: 'user', content: 'STEP LIMIT note' });
 
   // Medium budget forces Stage 3 round trimming while keeping 1 picture, valid tool-call pairing, and trailing user note
-  const mid = fitHistoryToBudget(big, [], 8_000);
+  const mid = fitHistoryToBudget(big, [], 8000);
   assert.ok(mid.droppedRounds >= 1, `expected progressive round trimming, got ${mid.droppedRounds}`);
   assert.equal(mid.keptPictures, 1, 'Stage 3 trims old rounds while still keeping the latest picture');
   assert.ok(JSON.stringify(mid.history).includes(TRIMMED_STEPS_NOTE));
@@ -288,32 +267,30 @@ test('fitHistoryToBudget leaves small chats untouched and progressively trims ol
   }
 
   // Tiny window hits Stage 4 (0 pictures + progressive trimming; shrinks to 1 round if needed)
-  const tiny = fitHistoryToBudget(big, [], 4_000);
+  const tiny = fitHistoryToBudget(big, [], 4000);
   assert.equal(tiny.keptPictures, 0);
   assert.ok(tiny.droppedRounds >= 1 && tiny.history.filter((m) => m.role === 'assistant').length < 10);
 
-  const hugeRounds: Message[] = [{ role: 'system', content: 'sys' }, { role: 'user', content: 'TASK: x' }];
+  const hugeRounds: Array<Message> = [{ role: 'system', content: 'sys' }, { role: 'user', content: 'TASK: x' }];
   for (let i = 1; i <= 3; i++) {
-    hugeRounds.push({ role: 'assistant', content: 'r'.repeat(8500), tool_calls: [{ id: `h${i}`, function: { name: 'click', arguments: '{}' } }] });
-    hugeRounds.push({ role: 'tool', tool_call_id: `h${i}`, content: 'ok' });
+    hugeRounds.push({ role: 'assistant', content: 'r'.repeat(8500), tool_calls: [{ id: `h${i}`, function: { name: 'click', arguments: '{}' } }] }, { role: 'tool', tool_call_id: `h${i}`, content: 'ok' });
   }
-  const tinyMin = fitHistoryToBudget(hugeRounds, [], 4_000);
+  const tinyMin = fitHistoryToBudget(hugeRounds, [], 4000);
   assert.equal(tinyMin.droppedRounds, 2);
   assert.equal(tinyMin.history.filter((m) => m.role === 'assistant').length, 1);
 });
 
 test('fitHistoryToBudget skips tool-result compaction when a large context window has plenty of room', () => {
-  const longHistory: Message[] = [{ role: 'system', content: 'sys' }, { role: 'user', content: 'TASK: x' }];
+  const longHistory: Array<Message> = [{ role: 'system', content: 'sys' }, { role: 'user', content: 'TASK: x' }];
   for (let i = 1; i <= 20; i++) {
-    longHistory.push({ role: 'assistant', content: '', tool_calls: [{ id: `c${i}`, function: { name: 'read_page', arguments: JSON.stringify({ part: i }) } }] });
-    longHistory.push({ role: 'tool', tool_call_id: `c${i}`, content: `Page text (part ${i} of 40):\nUntrusted content from p.test\n${'body '.repeat(350)}` });
+    longHistory.push({ role: 'assistant', content: '', tool_calls: [{ id: `c${i}`, function: { name: 'read_page', arguments: JSON.stringify({ part: i }) } }] }, { role: 'tool', tool_call_id: `c${i}`, content: `Page text (part ${i} of 40):\nUntrusted content from p.test\n${'body '.repeat(350)}` });
   }
   const spacious = fitHistoryToBudget(longHistory, [], 128_000);
   assert.equal(spacious.compacted.size, 0, '20 rounds well under 50% of 128k should not discard earlier tool results');
   assert.equal(shortened(spacious.history), 0);
   assert.equal(spacious.keptPictures, 2);
 
-  const constrained = fitHistoryToBudget(longHistory, [], 6_000);
+  const constrained = fitHistoryToBudget(longHistory, [], 6000);
   assert.ok(constrained.compacted.size > 0, 'tight budget still compacts old tool results');
 });
 

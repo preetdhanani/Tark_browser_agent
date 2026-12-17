@@ -26,7 +26,7 @@ const { renderTurns, buildTurns } = await import('../../sidepanel/sidepanel.js')
 const CSS = fs.readFileSync(new URL('../../sidepanel/sidepanel.css', import.meta.url), 'utf8');
 const HTML = fs.readFileSync(new URL('../../sidepanel/sidepanel.html', import.meta.url), 'utf8');
 
-const ctx = (over = {}) => ({ used: 31_200, window: 262144, windowSource: 'default', estimated: false, summarizedTurns: 0, hasEarlierTurn: true, compacting: false, ...over });
+const ctx = (over = {}) => ({ used: 31_200, window: 262_144, windowSource: 'default', estimated: false, summarizedTurns: 0, hasEarlierTurn: true, compacting: false, ...over });
 
 test('the ring fills by the share of the window, with the colour of its level and a label', () => {
   const v = meterView(ctx());
@@ -38,7 +38,7 @@ test('the ring fills by the share of the window, with the colour of its level an
   assert.match(ring, /class="ctx-ring ctx-ok"/);
   const dash = /stroke-dasharray="([\d.]+) ([\d.]+)"/.exec(ring);
   assert.ok(dash, 'the arc has a length');
-  assert.ok(Math.abs(Number(dash[1]) / Number(dash[2]) - 31_200 / 262144) < 0.01, 'the arc is the share of the circle');
+  assert.ok(Math.abs(Number(dash[1]) / Number(dash[2]) - 31_200 / 262_144) < 0.01, 'the arc is the share of the circle');
 
   assert.equal(levelOf(69.9), 'ok');
   assert.equal(levelOf(70), 'warn');
@@ -74,7 +74,7 @@ test('the card: model, window and its source, the bar with the numbers, the note
   const reported = contextCardHtml(meterView(ctx({ estimated: false })));
   assert.doesNotMatch(reported, /Estimated/, 'a count the provider reported is not called an estimate');
   assert.doesNotMatch(reported, /Last run peak/, 'no peak subrow when lastRunPeak is absent or 0');
-  assert.match(contextCardHtml(meterView(ctx({ windowSource: 'provider', window: 131072 }))), /128K, from the provider/);
+  assert.match(contextCardHtml(meterView(ctx({ windowSource: 'provider', window: 131_072 }))), /128K, from the provider/);
   assert.match(contextCardHtml(meterView(ctx({ windowSource: 'user', window: 1_000_000 }))), /1M, set by you/);
   assert.match(contextCardHtml(meterView(ctx({ summarizedTurns: 3 }))), /3 earlier turns are sent as a summary/);
   assert.match(contextCardHtml(meterView(ctx(), { model: '<b>x</b>' })), /&lt;b&gt;x&lt;\/b&gt;/, 'the model name is escaped');
@@ -99,8 +99,8 @@ test('Compact is off while a task runs, with no earlier turn, and while compacti
 });
 
 test('the Settings line says the window, where it comes from, and that it is num_ctx for Ollama', () => {
-  assert.match(contextWindowHint({ tokens: 262144, source: 'default' }, 'lisa'), /^Now 256K \(default\)\. Takes 200000, 200K or 1M\./);
-  assert.match(contextWindowHint({ tokens: 32768, source: 'provider' }, 'ollama'), /Now 32K \(from the provider\)[\s\S]*num_ctx/);
+  assert.match(contextWindowHint({ tokens: 262_144, source: 'default' }, 'lisa'), /^Now 256K \(default\)\. Takes 200000, 200K or 1M\./);
+  assert.match(contextWindowHint({ tokens: 32_768, source: 'provider' }, 'ollama'), /Now 32K \(from the provider\)[\s\S]*num_ctx/);
   assert.doesNotMatch(contextWindowHint(null, 'openrouter'), /num_ctx|Now/);
 });
 

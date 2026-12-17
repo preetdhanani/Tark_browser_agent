@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ensureTarkGroup, isTabInScope, groupIdForWindow, type GroupContext } from '../../src/background/browser/groups.ts';
+import { ensureTarkGroup, isTabInScope, groupIdForWindow } from '../../src/background/browser/groups.ts';
+import type { GroupContext } from '../../src/background/browser/groups.ts';
 
 function createMockChrome(tabsMap = new Map<number, any>(), groupsMap = new Map<number, any>()) {
   let groupCounter = 1000;
@@ -365,7 +366,7 @@ test('ensureTarkGroup: refuses adopting existing Tark group that contains foreig
       ...baseChrome,
       tabs: {
         ...baseChrome.tabs,
-        query: ({ groupId }: { groupId?: number }, cb: (tabs: any[]) => void) => {
+        query: ({ groupId }: { groupId?: number }, cb: (tabs: Array<any>) => void) => {
           const list = Array.from(tabsMap.values()).filter((t) => groupId === undefined || t.groupId === groupId);
           cb(list);
         }

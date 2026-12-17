@@ -19,13 +19,13 @@ const fakeWindowForHitTest = {
 };
 const liveIsAcceptedHit = new Function('window', `${CONTENT_SRC.slice(HIT_TEST_START, HIT_TEST_END)}; return isAcceptedHit;`)(fakeWindowForHitTest) as (target: any, hit: any) => boolean;
 
-function createEnv(interactiveEls: any[], attachedSet: Set<any>) {
+function createEnv(interactiveEls: Array<any>, attachedSet: Set<any>) {
   const fakeWindow: any = {
     location: { href: 'https://example.com', hostname: 'example.com' },
     crypto: {
       getRandomValues: (arr: Uint32Array) => {
         for (let i = 0; i < arr.length; i++) {
-          arr[i] = Math.floor(Math.random() * 0xffffffff);
+          arr[i] = Math.floor(Math.random() * 0xff_ff_ff_ff);
         }
         return arr;
       }
@@ -45,7 +45,7 @@ function createEnv(interactiveEls: any[], attachedSet: Set<any>) {
   return { fakeWindow, fakeDocument, fakeNode, fakeCSS };
 }
 
-function loadCompressor(interactiveEls: any[], attachedSet: Set<any>) {
+function loadCompressor(interactiveEls: Array<any>, attachedSet: Set<any>) {
   const env = createEnv(interactiveEls, attachedSet);
   const compressor = new DOMCompressor();
   return {

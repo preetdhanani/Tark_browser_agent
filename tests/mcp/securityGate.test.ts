@@ -20,6 +20,7 @@ import {
   CONFIRM_DECLINED_TEXT,
   sensitiveActionDecision,
 } from '../../src/background/mcp/server.ts';
+import type { ElementSecurity } from '../../src/background/mcp/server.ts';
 import { Logger } from '../../src/shared/logger.ts';
 import { fakeChrome } from '../helpers/fakeChrome.ts';
 import { cdp } from '../../src/background/browser/cdp.ts';
@@ -32,7 +33,7 @@ function makeRuntime(
   confirm?: (req: any) => Promise<boolean>,
   isOriginApproved?: (origin: string) => boolean
 ): RunRuntime {
-  return {
+  const runtime = {
     threadId: '101',
     ownerTabId: 101,
     bootId: 'boot-1',
@@ -59,27 +60,32 @@ function makeRuntime(
     } as any,
     emit: { enterNode: () => {}, setPhase: () => {} },
     clock: { now: () => 0, sleep: async () => {} },
-    ...(confirm ? { requestActionConfirmation: confirm } : {}),
-    // CONTRACT-REMEMBER: the runner keeps the origins the user approved for this run. The stub
-    // answers for the page's origin (https://shop.test) exactly as the port specifies.
-    ...(isOriginApproved ? { isOriginApproved } : {}),
   } as RunRuntime;
+  if (confirm) runtime.requestActionConfirmation = confirm;
+  // CONTRACT-REMEMBER: the runner keeps the origins the user approved for this run. The stub
+  // answers for the page's origin (https://shop.test) exactly as the port specifies.
+  if (isOriginApproved) runtime.isOriginApproved = isOriginApproved;
+  return runtime;
+}
+
+interface MockElementSecurity extends ElementSecurity {
+  success: boolean;
 }
 
 interface Rig {
   server: TarkMCPServer;
-  cdpCommands: any[];
-  executed: any[];
+  cdpCommands: Array<any>;
+  executed: Array<any>;
   runtime: RunRuntime;
 }
 
 /** A checkout page whose element 5 is a password field and element 6 a "Pay now" submit button. */
 function withCheckout(
   t: any,
-  opts: { confirm?: (req: any) => Promise<boolean>; security?: Record<number, any>; isOriginApproved?: (origin: string) => boolean; elementSecurityAnswer?: any } = {}
+  opts: { confirm?: (req: any) => Promise<boolean>; security?: Record<number, MockElementSecurity>; isOriginApproved?: (origin: string) => boolean; elementSecurityAnswer?: any } = {}
 ): Rig {
-  const cdpCommands: any[] = [];
-  const executed: any[] = [];
+  const cdpCommands: Array<any> = [];
+  const executed: Array<any> = [];
   const security = opts.security ?? {
     5: { success: true, tag: 'input', type: 'password', fieldKind: 'password', isSubmitControl: false, formTarget: {}, formHasMaskedField: false, label: 'textbox "Password"', text: '' },
     6: { success: true, tag: 'button', type: 'submit', fieldKind: undefined, isSubmitControl: true, formTarget: { formActionHost: 'pay.example' }, formHasMaskedField: true, label: 'button "Pay now"', text: 'Pay now' },
@@ -107,7 +113,7 @@ function withCheckout(
           const id = Number(msg?.payload?.element_id);
           const sec = security[id];
           if (!sec) return { success: false, error: `Element [${id}] not found.` };
-          return { success: true, point: { x: 100, y: 100 }, tag: sec.tag, role: undefined, text: sec.text, ...sec };
+          return { point: { x: 100, y: 100 }, tag: sec.tag, role: undefined, text: sec.text, ...sec, success: true };
         },
         VERIFY_CLICK_POINT: () => ({ success: true, what: 'button "Pay now"', hitTag: 'button', fieldKind: undefined, withinTarget: true }),
         SHOW_CLICK_ANIMATION: () => ({ success: true }),
@@ -168,7 +174,7 @@ test('SEC-2: an OTP field is refused for typing too', async (t) => {
 });
 
 test('SEC-2: a click on a high-risk submit control asks the user, and dispatches only on approval', async (t) => {
-  const requests: any[] = [];
+  const requests: Array<any> = [];
   const { server, cdpCommands, runtime } = withCheckout(t, {
     confirm: async (req) => {
       requests.push(req);
@@ -205,7 +211,7 @@ test('SEC-2: with no confirmation channel connected, a sensitive action is refus
 });
 
 test('SEC-2: a submitting type into a masked form asks the user too', async (t) => {
-  const requests: any[] = [];
+  const requests: Array<any> = [];
   const { server, cdpCommands } = withCheckout(t, {
     confirm: async (req) => {
       requests.push(req);
@@ -236,7 +242,7 @@ test('SEC-2: a plain same-origin search submit stays ungated (the agent keeps wo
 });
 
 test('SEC-2: a submitting type into a same-host form whose submit button is a high-risk action asks the user', async (t) => {
-  const requests: any[] = [];
+  const requests: Array<any> = [];
   const { server, cdpCommands } = withCheckout(t, {
     confirm: async (req) => {
       requests.push(req);
@@ -283,9 +289,9 @@ test('SEC-2: a submitting type into a same-host form with an ordinary submit but
 });
 
 test('SEC-2: the gate logs when the page does not answer ELEMENT_SECURITY, and still judges the element line', async (t) => {
-  const warnings: string[] = [];
+  const warnings: Array<string> = [];
   const originalWarn = Logger.warn;
-  Logger.warn = ((module: string, message: string) => { warnings.push(message); }) as unknown as typeof Logger.warn;
+  Logger.warn = (module: string, message: string) => { warnings.push(message); };
   t.after(() => { Logger.warn = originalWarn; });
   // An undefined reply is "nobody answered": the gate runs on the element line alone.
   const { server, cdpCommands } = withCheckout(t, {
@@ -303,7 +309,7 @@ test('SEC-2: the gate logs when the page does not answer ELEMENT_SECURITY, and s
 });
 
 test('SEC-2: the decision rules, pure', () => {
-  const sec = (over: Record<string, any> = {}) => ({
+  const sec = (over: ElementSecurity = {}): ElementSecurity => ({
     tag: 'button', type: 'submit', fieldKind: undefined, isSubmitControl: true,
     formTarget: {}, formHasMaskedField: false, label: 'button "Search"', text: 'Search', ...over,
   });
@@ -352,7 +358,7 @@ test('SEC-2: the decision rules, pure', () => {
 });
 
 test('CONTRACT-REMEMBER: an origin the run already approved gets no second card, and the action runs', async (t) => {
-  const requests: any[] = [];
+  const requests: Array<any> = [];
   const { server, cdpCommands } = withCheckout(t, {
     confirm: async (req) => { requests.push(req); return true; },
     // The runner's per-run set holds this page's origin: the user ticked the remember box before.
@@ -365,7 +371,7 @@ test('CONTRACT-REMEMBER: an origin the run already approved gets no second card,
 });
 
 test('CONTRACT-REMEMBER: an origin that is not approved still raises the card', async (t) => {
-  const requests: any[] = [];
+  const requests: Array<any> = [];
   const { server, cdpCommands } = withCheckout(t, {
     confirm: async (req) => { requests.push(req); return false; },
     isOriginApproved: (origin: string) => origin === 'https://other.test',
@@ -379,7 +385,7 @@ test('CONTRACT-REMEMBER: an origin that is not approved still raises the card', 
 });
 
 test('NV1: press_key Space on a focused Pay submit button asks confirmation and runs only when approved', async (t) => {
-  const requests: any[] = [];
+  const requests: Array<any> = [];
   let approvedChoice = false;
   const focusPay = {
     success: true,
@@ -424,7 +430,7 @@ test('NV1: press_key Space on a focused Pay submit button asks confirmation and 
 });
 
 test('NV1: press_key Space in a focused text input inside a login form stays allowed', async (t) => {
-  const requests: any[] = [];
+  const requests: Array<any> = [];
   const focusInput = {
     success: true,
     hasFocus: true,

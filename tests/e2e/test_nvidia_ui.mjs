@@ -2,16 +2,15 @@ import puppeteer from 'puppeteer-core';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { prepareExtensionCopy } from './lib/extensionCopy.mjs';
 
-const HERE = path.dirname(fileURLToPath(import.meta.url));
+const HERE = import.meta.dirname;
 const REPO = path.resolve(HERE, '..', '..');
 const DIST = path.join(REPO, 'dist');
 const CHROMIUM = process.env.CHROMIUM_PATH || '/Applications/Chromium.app/Contents/MacOS/Chromium';
 const EVIDENCE_DIR = '/Users/pritdhanani/.no-mistakes/evidence/01M4EHSMR4A4F5Z9B1GJ61KCED';
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
 async function run() {
   const evidenceDir = process.env.EVIDENCE_DIR || EVIDENCE_DIR;
@@ -47,7 +46,7 @@ async function run() {
     console.log('Chromium launched. Waiting for service worker...');
     const swTarget = await browser.waitForTarget(
       (t) => t.type() === 'service_worker' && t.url().endsWith('/background/sw.js'),
-      { timeout: 20000 }
+      { timeout: 20_000 }
     );
     const extensionId = new URL(swTarget.url()).host;
     console.log(`Service worker active. Extension ID: ${extensionId}`);
@@ -108,7 +107,7 @@ async function run() {
     await page.waitForFunction(() => {
       const status = document.getElementById('modelFetchStatus')?.textContent || '';
       return status.includes('Retrieved') || status.includes('Loaded');
-    }, { timeout: 15000 });
+    }, { timeout: 15_000 });
 
     const fetchStatusText = await page.$eval('#modelFetchStatus', (el) => el.textContent);
     console.log(`Model fetch status: ${fetchStatusText}`);
@@ -194,7 +193,7 @@ async function run() {
 
     // Inspect persisted storage
     const storedSettings = await page.evaluate(() => {
-      return new Promise((resolve) => chrome.storage.local.get('agent_settings', (res) => resolve(res.agent_settings)));
+      return new Promise((resolve) => { chrome.storage.local.get('agent_settings', (res) => resolve(res.agent_settings)); });
     });
 
     const resultSummary = {
@@ -220,7 +219,11 @@ async function run() {
   }
 }
 
-run().catch((err) => {
-  console.error('❌ Verification failed:', err);
-  process.exit(1);
-});
+function runCli() {
+  run().catch((error) => {
+    console.error('❌ Verification failed:', error);
+    process.exit(1);
+  });
+}
+
+runCli();

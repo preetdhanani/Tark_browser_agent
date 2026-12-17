@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { commentsIn, lowerFloor, ratchetProblems, timerCallsIn } from '../scripts/quality.mjs';
+import { METRICS, commentsIn, lowerFloor, ratchetProblems, timerCallsIn } from '../scripts/quality.mjs';
 
 test('comment scan distinguishes comments from code examples and text', () => {
   const source = [
@@ -25,7 +25,7 @@ test('timer scan counts calls in code and template expressions only', () => {
     'globalThis.setInterval(fn, 1);',
     'requestAnimationFrame?.(fn);',
     'const example = "setTimeout(";',
-    'const pattern = /setInterval\\(/;',
+    String.raw`const pattern = /setInterval\(/;`,
     'const template = `requestAnimationFrame() ${requestAnimationFrame(fn)}`;',
     '// setTimeout(fn, 1)',
   ].join('\n');
@@ -86,4 +86,15 @@ test('quality floor updates refuse any increase', () => {
     timers: {},
   };
   assert.throws(() => lowerFloor(actual, floor), /quality floors cannot go up/);
+});
+
+test('empty catch scan flags empty catches and swallowed catch bindings only', () => {
+  const metric = METRICS.find((entry) => entry.key === 'emptyCatch');
+  const count = (source) => (source.match(metric.re) || []).length;
+  assert.equal(count('try {} catch {}'), 1);
+  assert.equal(count('try {} catch (error) {\n  void error;\n}'), 1);
+  assert.equal(count('try {} catch (e) { void e }'), 1);
+  assert.equal(count('try {} catch (error) { void other; }'), 0);
+  assert.equal(count('try {} catch (error) { void error; return fallback; }'), 0);
+  assert.equal(count("try {} catch { return ''; }"), 0);
 });

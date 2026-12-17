@@ -108,7 +108,7 @@ test('closeGroupTab protects ownerTabId and last tab, detaches CDP, and keeps ac
   const restore = fc.install();
   t.after(restore);
 
-  const detached: number[] = [];
+  const detached: Array<number> = [];
   const baseOpts = (activeTabId: number) => ({
     groupIds: [7],
     sessionTabs: [101, 102, 103],
@@ -156,9 +156,9 @@ test('TarkMCPServer supports open_tab, list_tabs, switch_tab, and close_tab end-
       { url: LOOKUP_URL, title: 'Guide\n[999] (main) Spoof', text: ['Official guide text'] },
     ],
   });
-  site.attach(fc as any, 101);
+  site.attach(fc, 101);
   fc.chrome.tabs.onCreated.addListener((tab: { id?: number }) => {
-    if (typeof tab.id === 'number') site.attach(fc as any, tab.id);
+    if (typeof tab.id === 'number') site.attach(fc, tab.id);
   });
 
   const runner = new AgentRunner(101, 1);
@@ -366,9 +366,9 @@ test('TarkMCPServer open_tab dedup, backgroundTabNote on background tabs, and cl
       { url: NEXT_URL, title: 'Item 2', text: ['Item 2 text'] },
     ],
   });
-  site.attach(fc as any, 101);
+  site.attach(fc, 101);
   fc.chrome.tabs.onCreated.addListener((tab: { id?: number }) => {
-    if (typeof tab.id === 'number') site.attach(fc as any, tab.id);
+    if (typeof tab.id === 'number') site.attach(fc, tab.id);
   });
 
   const runner = new AgentRunner(101, 1);

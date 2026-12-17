@@ -20,7 +20,7 @@ import assert from 'node:assert/strict';
 import { decodeImageSize } from '../../src/background/browser/imageSize.ts';
 
 /** The bytes of a minimal but real JPEG that carries a frame header of w by h. */
-function jpegBytes(w: number, h: number): number[] {
+function jpegBytes(w: number, h: number): Array<number> {
   return [
     0xff, 0xd8, // SOI
     0xff, 0xe0, 0x00, 0x10, // APP0, length 16
@@ -38,7 +38,7 @@ function jpegBytes(w: number, h: number): number[] {
 }
 
 /** The bytes of a PNG signature and IHDR chunk of w by h. The CRC is not read, so it is zeroes. */
-function pngBytes(w: number, h: number): number[] {
+function pngBytes(w: number, h: number): Array<number> {
   return [
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, // signature
     0x00, 0x00, 0x00, 0x0d, // IHDR length 13
@@ -50,7 +50,7 @@ function pngBytes(w: number, h: number): number[] {
   ];
 }
 
-const b64 = (bytes: number[]): string => Buffer.from(bytes).toString('base64');
+const b64 = (bytes: Array<number>): string => Buffer.from(bytes).toString('base64');
 
 test('a JPEG header gives its real width and height', () => {
   assert.deepEqual(decodeImageSize(b64(jpegBytes(1568, 892))), { width: 1568, height: 892 });
@@ -93,7 +93,7 @@ test('an input that is not an image returns null', () => {
 });
 
 test('the decoder never throws, whatever it is handed', () => {
-  const inputs: unknown[] = [null, undefined, 42, {}, 'data:image/jpeg;base64,', 'A'.repeat(1000)];
+  const inputs: Array<unknown> = [null, undefined, 42, {}, 'data:image/jpeg;base64,', 'A'.repeat(1000)];
   for (const input of inputs) {
     assert.doesNotThrow(() => decodeImageSize(input as string));
   }

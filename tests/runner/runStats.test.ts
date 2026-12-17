@@ -50,7 +50,7 @@ test('a task start builds runStats without the dead fields', async (t) => {
   t.after(restore);
   t.mock.method(cdp, 'detach', async () => {});
   t.mock.method(AgentRunner.prototype as any, 'summarizeChat', async () => '');
-  t.mock.method(TarkMCPClient.prototype, 'startTask', async function () {});
+  t.mock.method(TarkMCPClient.prototype, 'startTask', async () => {});
   const runner = new AgentRunner(313, 'default');
   runner.claimForTask();
   await runner.startTask('Read the page', 313);
@@ -71,7 +71,7 @@ test('through the router: a run to a finish carries runStats.modelCalls > 0 on t
   await rig.connect(100);
   await rig.startTask(100, 'Say done');
   const done = await rig.waitForStatus(100, 'idle');
-  const finishRow = (done['history'] as any[]).find((row) => row.type === 'finish');
+  const finishRow = (done['history'] as Array<any>).find((row) => row.type === 'finish');
   assert.ok(finishRow, 'the run finished');
   assert.ok(Number(finishRow['runStats']?.modelCalls) > 0, 'the finish row carries the model calls of the run');
   assert.ok(Number(finishRow['runStats']?.tokensOut) > 0, 'and the tokens it wrote');

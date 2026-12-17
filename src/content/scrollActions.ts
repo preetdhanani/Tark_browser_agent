@@ -1,13 +1,20 @@
 
-import { pickScrollTarget, positionOf, scrollInstantly, scrollToEdge, settledPosition, stepOf, visibleRect, type ScrollBox, type ScrollPosition } from './scrollMeasure.ts';
+import type { JsonValue } from '../shared/json.ts';
+import { pickScrollTarget, positionOf, scrollInstantly, scrollToEdge, settledPosition, stepOf, visibleRect } from './scrollMeasure.ts';
+import type { ScrollBox, ScrollPosition } from './scrollMeasure.ts';
 import { isAttached } from './refMap.ts';
 import { deepHit } from './screenshotPrivacy.ts';
 
 const FRAME_MIN_SHARE = 0.3;
 
+export interface ContentOffset {
+  left: number;
+  top: number;
+}
+
 export interface FrameRoute {
   path: string;
-  offset: { left: number; top: number };
+  offset: ContentOffset;
   point?: { x: number; y: number };
 }
 
@@ -17,25 +24,61 @@ export interface ScrollEnv {
   label?: (box: ScrollBox, label: string) => string;
 }
 
+export interface ScrollPayload {
+  action?: JsonValue;
+  element_id?: JsonValue;
+  direction?: JsonValue;
+  x?: JsonValue;
+  y?: JsonValue;
+  bottomQuietMs?: JsonValue;
+  maxMs?: JsonValue;
+  quietMs?: JsonValue;
+  delta?: JsonValue;
+  to?: JsonValue;
+}
+
+export interface ScrollActionResult extends ScrollPosition {
+  moved?: number;
+  label?: string;
+  point?: { x: number; y: number };
+  step?: number;
+  frame?: FrameRoute;
+}
+
+export interface ScrollActionSuccess {
+  success: true;
+  result: ScrollActionResult;
+}
+
+export interface ScrollActionFailure {
+  success: false;
+  error: string;
+}
+
+export type ScrollActionResponse = ScrollActionSuccess | ScrollActionFailure;
+
 let scrollBox: ScrollBox = null;
 
 function liveScrollBox(doc: Document): ScrollBox {
   return scrollBox && isAttached(scrollBox, doc) ? scrollBox : null;
 }
 
-function positionPayload(position: ScrollPosition) {
+function positionPayload(position: ScrollPosition): ScrollPosition {
   return { top: position.top, max: position.max, height: position.height, atTop: position.atTop, atBottom: position.atBottom };
 }
 
-function contentOffset(frame: HTMLIFrameElement, win: Window): { left: number; top: number } {
+function contentOffset(frame: HTMLIFrameElement, win: Window): ContentOffset {
   const r = frame.getBoundingClientRect();
-  let padLeft = 0;
-  let padTop = 0;
+  let padLeft: number;
+  let padTop: number;
   try {
     const style = win.getComputedStyle(frame);
-    padLeft = parseFloat(style.paddingLeft || '') || 0;
-    padTop = parseFloat(style.paddingTop || '') || 0;
-  } catch (_) {}
+    padLeft = Number.parseFloat(style.paddingLeft || '') || 0;
+    padTop = Number.parseFloat(style.paddingTop || '') || 0;
+  } catch {
+    padLeft = 0;
+    padTop = 0;
+  }
   return { left: r.left + (frame.clientLeft || 0) + padLeft, top: r.top + (frame.clientTop || 0) + padTop };
 }
 
@@ -54,7 +97,7 @@ export function frameToScroll(
     try {
       const path = framePathOf(frame);
       return typeof path === 'string' && path !== '' ? path : null;
-    } catch (_) {
+    } catch {
       return null;
     }
   };
@@ -70,7 +113,7 @@ export function frameToScroll(
   const viewport = (win.innerWidth || 0) * (win.innerHeight || 0);
   let best: HTMLIFrameElement | null = null;
   let bestArea = 0;
-  for (const frame of Array.from(doc.querySelectorAll('iframe')) as HTMLIFrameElement[]) {
+  for (const frame of Array.from(doc.querySelectorAll<HTMLIFrameElement>('iframe'))) {
     const r = visibleRect(frame, win);
     const area = r ? (r.right - r.left) * (r.bottom - r.top) : 0;
     if (area > bestArea) {
@@ -83,12 +126,20 @@ export function frameToScroll(
   return path ? { path, offset: contentOffset(best, win) } : null;
 }
 
-export async function runScrollAction(payload: any, doc: Document | null | undefined, win: Window | null | undefined, env: ScrollEnv = {}): Promise<any> {
-  const { action, element_id, direction } = payload || {};
-  if (!['scroll', 'scroll_target', 'scroll_measure', 'scroll_fallback', 'scroll_jump'].includes(action)) return null;
+export async function runScrollAction(
+  payload: ScrollPayload | null | undefined,
+  doc: Document | null | undefined,
+  win: Window | null | undefined,
+  env: ScrollEnv = {}
+): Promise<ScrollActionResponse | null> {
+  const p = payload ?? {};
+  const action = typeof p.action === 'string' ? p.action : '';
+  const direction = typeof p.direction === 'string' ? p.direction : undefined;
+  const element_id = typeof p.element_id === 'number' || typeof p.element_id === 'string' ? p.element_id : null;
+  if (!action || !['scroll', 'scroll_target', 'scroll_measure', 'scroll_fallback', 'scroll_jump'].includes(action)) return null;
   if (!doc || !win) return { success: false, error: 'scroll needs a page.' };
   const words = (box: ScrollBox, label: string) => (env.label ? env.label(box, label) : label);
-  const bottomQuietMs = Number(payload.bottomQuietMs) > 0 ? Number(payload.bottomQuietMs) : undefined;
+  const bottomQuietMs = Number(p.bottomQuietMs) > 0 ? Number(p.bottomQuietMs) : undefined;
   switch (action) {
     case 'scroll': {
       const picked = pickScrollTarget(doc, win, {});
@@ -100,25 +151,32 @@ export async function runScrollAction(payload: any, doc: Document | null | undef
     }
     case 'scroll_target': {
       let element: Element | null = null;
-      if (element_id !== undefined && element_id !== null) {
+      if (element_id !== null) {
         element = env.resolveElement ? env.resolveElement(element_id) : null;
         if (!element) return { success: false, error: `Element [${element_id}] is not on this page any more. Get the element list again, or scroll without element_id.` };
       }
-      const hasPoint = Number.isFinite(Number(payload.x)) && Number.isFinite(Number(payload.y)) && payload.x !== null && payload.y !== null && payload.x !== undefined && payload.y !== undefined;
-      const point = hasPoint ? { x: Number(payload.x), y: Number(payload.y) } : null;
+      const hasPoint = Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y)) && p.x !== null && p.y !== null && p.x !== undefined && p.y !== undefined;
+      const point = hasPoint ? { x: Number(p.x), y: Number(p.y) } : null;
       const hit = point ? deepHit(doc, point.x, point.y) : null;
       const picked = pickScrollTarget(doc, win, { element, point, hit, direction: direction === 'up' ? 'up' : 'down' });
       scrollBox = picked.box;
       const before = positionOf(picked.box, doc, win);
       const frame = frameToScroll(doc, win, { direction: direction === 'up' ? 'up' : 'down', element, point, hit, before }, env.framePathOf);
-      return { success: true, result: { point: picked.point, label: words(picked.box, picked.label), step: stepOf(before), ...positionPayload(before), ...(frame ? { frame } : {}) } };
+      const result: ScrollActionResult = {
+        point: picked.point,
+        label: words(picked.box, picked.label),
+        step: stepOf(before),
+        ...positionPayload(before)
+      };
+      if (frame) result.frame = frame;
+      return { success: true, result };
     }
     case 'scroll_measure': {
       const box = liveScrollBox(doc);
-      const rawMaxMs = Number(payload.maxMs) > 0 ? Number(payload.maxMs) : undefined;
+      const rawMaxMs = Number(p.maxMs) > 0 ? Number(p.maxMs) : undefined;
       const maxMs = bottomQuietMs ? Math.max(rawMaxMs ?? 1500, bottomQuietMs + 800) : rawMaxMs;
       const settled = await settledPosition(() => positionOf(box, doc, win), {
-        quietMs: Number(payload.quietMs) > 0 ? Number(payload.quietMs) : undefined,
+        quietMs: Number(p.quietMs) > 0 ? Number(p.quietMs) : undefined,
         bottomQuietMs,
         maxMs
       });
@@ -126,14 +184,14 @@ export async function runScrollAction(payload: any, doc: Document | null | undef
     }
     case 'scroll_fallback': {
       const box = liveScrollBox(doc);
-      scrollInstantly(box, win, Number(payload.delta) || 0);
+      scrollInstantly(box, win, Number(p.delta) || 0);
       const maxMs = bottomQuietMs ? Math.max(1500, bottomQuietMs + 800) : 600;
       const settled = await settledPosition(() => positionOf(box, doc, win), { quietMs: 80, bottomQuietMs, maxMs });
       return { success: true, result: positionPayload(settled) };
     }
     case 'scroll_jump': {
       const box = liveScrollBox(doc);
-      const to = payload.to === 'top' ? 'top' : 'bottom';
+      const to = p.to === 'top' ? 'top' : 'bottom';
       scrollToEdge(box, doc, win, to);
       const jumpBottomQuiet = to === 'bottom' ? (bottomQuietMs ?? 650) : undefined;
       const settled = await settledPosition(() => positionOf(box, doc, win), {

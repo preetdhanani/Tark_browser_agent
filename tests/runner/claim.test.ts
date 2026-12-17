@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { AgentRunner } from '../../src/background/runner/AgentRunner.ts';
 import { fakeChrome } from '../helpers/fakeChrome.ts';
-import { createFakeStorage } from '../helpers/fakeStorageSession.ts';
 
 test('claim: claimForTask manages single-task claim lock and refuses concurrent claims', () => {
   const fc = fakeChrome({ storage: true });

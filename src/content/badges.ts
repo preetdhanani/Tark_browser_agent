@@ -6,15 +6,15 @@ export interface BadgeElementItem {
 }
 
 export function renderBadges(
-  elements: BadgeElementItem[],
-  doc: Document = typeof document !== 'undefined' ? document : (null as unknown as Document),
+  elements: Array<BadgeElementItem>,
+  doc: Document | null = typeof document !== 'undefined' ? document : null,
   win: (Window & typeof globalThis) | undefined = typeof window !== 'undefined' ? window : undefined
 ): HTMLDivElement | null {
   removeBadges(null, doc);
 
   if (!doc || !doc.documentElement || !doc.createElement) return null;
 
-  const badgeContainer = doc.createElement('div') as HTMLDivElement;
+  const badgeContainer = doc.createElement('div');
   badgeContainer.id = 'tark-badge-container';
   badgeContainer.style.position = 'absolute';
   badgeContainer.style.top = '0';
@@ -26,7 +26,7 @@ export function renderBadges(
 
   doc.documentElement.appendChild(badgeContainer);
 
-  const compressor = win && (win as any).domCompressor ? (win as any).domCompressor : null;
+  const compressor = win && win.domCompressor ? win.domCompressor : null;
   const scrollY = win ? win.scrollY : 0;
   const scrollX = win ? win.scrollX : 0;
 
@@ -35,7 +35,7 @@ export function renderBadges(
     if (!el || typeof el.getBoundingClientRect !== 'function') return;
 
     const rect = el.getBoundingClientRect();
-    const badge = doc.createElement('div') as HTMLDivElement;
+    const badge = doc.createElement('div');
     badge.className = 'tark-badge';
     badge.textContent = String(item.id);
     badge.style.position = 'absolute';
@@ -62,7 +62,7 @@ export function renderBadges(
 
 export function removeBadges(
   badgeContainer?: HTMLElement | null,
-  doc: Document = typeof document !== 'undefined' ? document : (null as unknown as Document)
+  doc: Document | null = typeof document !== 'undefined' ? document : null
 ): void {
   if (badgeContainer && typeof badgeContainer.remove === 'function') {
     badgeContainer.remove();

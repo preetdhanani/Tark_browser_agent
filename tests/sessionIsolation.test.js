@@ -27,7 +27,7 @@ test('two tabs in the SAME window get fully independent sessions', async (t) => 
       policy: [act.finish('done')],
     },
   });
-  t.after(rig.cleanup);
+  t.after(() => rig.cleanup());
 
   const portA = await rig.connect(101, { fresh: true });
   const portB = await rig.connect(102, { fresh: true });
@@ -64,7 +64,7 @@ test('two tabs in DIFFERENT windows are independent too, with their own tab grou
     },
     chrome: { windows: true },
   });
-  t.after(rig.cleanup);
+  t.after(() => rig.cleanup());
 
   const portA = await rig.connect(201, { fresh: true });
   const portB = await rig.connect(301, { fresh: true });
@@ -93,7 +93,7 @@ test('reopening the panel on a tab reflects that tab\'s current session, not a r
       policy: [act.finish('done')],
     },
   });
-  t.after(rig.cleanup);
+  t.after(() => rig.cleanup());
 
   const port1 = await rig.connect(401, { fresh: true });
   await rig.startTask(401, 'a real task');
@@ -120,7 +120,7 @@ test('a brand new tab opening the extension starts its own blank session', async
       policy: [act.finish('done')],
     },
   });
-  t.after(rig.cleanup);
+  t.after(() => rig.cleanup());
 
   const portExisting = await rig.connect(501, { fresh: true });
   await rig.startTask(501, 'existing tab task');
@@ -141,7 +141,7 @@ test('the hard access wall: a session cannot read a tab outside its own Tark gro
       { id: 1002, url: 'https://example.com/theirs', windowId: 11, groupId: 8000 },
     ],
   });
-  t.after(rig.cleanup);
+  t.after(() => rig.cleanup());
 
   const runnerA = new AgentRunner(1001, 10);
   await runnerA.restorePromise;
@@ -166,7 +166,7 @@ test('closing a tab ends its session and forgets its persisted state', async (t)
       policy: [act.finish('done')],
     },
   });
-  t.after(rig.cleanup);
+  t.after(() => rig.cleanup());
 
   const port = await rig.connect(601, { fresh: true });
   await rig.startTask(601, 'about to close');

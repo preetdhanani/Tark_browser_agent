@@ -1,16 +1,39 @@
 
 import { describeRestrictedUrl } from './tabs.ts';
 import { checkWebUrl } from '../research/urlPolicy.ts';
-import { inputDispatcher, type DispatchResult } from './input.ts';
+import { inputDispatcher } from './input.ts';
+import type { ActionPayload, DispatchOptions, DispatchResult } from './input.ts';
 import type { FramePort } from './frames.ts';
+import { isJsonObject, readJsonString } from '../../shared/json.ts';
+import type { JsonValue } from '../../shared/json.ts';
 import type { ExecResult, RunRuntime } from '../runner/runtimeRegistry.ts';
 import type { EffectDetail, OneShot } from '../types.ts';
+
+export interface DispatchActionResult {
+  success: boolean;
+  message?: string;
+  error?: string;
+  label?: string | null;
+  submitted?: boolean;
+  result?: JsonValue;
+  results?: JsonValue;
+  pageText?: string;
+  via?: 'cdp' | 'synthetic' | 'background';
+  effect?: string;
+  urlAfter?: string;
+  stale?: boolean;
+  obscuredBy?: string;
+  syntheticReason?: string;
+  effectDetail?: EffectDetail;
+  fieldText?: string | null;
+  securityRefusal?: boolean;
+}
 
 export interface ExecuteActionDeps {
   runRuntime?: RunRuntime;
   docId?: string;
   signal?: AbortSignal;
-  dispatchAction?: (tabId: number, action: any, opts: any) => Promise<any>;
+  dispatchAction?: (tabId: number, action: ActionPayload, opts: DispatchOptions) => Promise<DispatchActionResult>;
   tabInfo?: (tabId: number) => Promise<{ url: string; title: string; windowId: number; groupId: number; status: string } | null>;
   waitForTabComplete?: (tabId: number, ms: number, signal?: AbortSignal) => Promise<void>;
   watchLoadStart?: (tabId: number, ms: number, signal?: AbortSignal) => Promise<boolean>;
@@ -25,11 +48,10 @@ export interface ExecuteActionDeps {
 
 export const LOAD_START_WINDOW_MS = 500;
 
-export const LOAD_COMPLETE_MAX_MS = 10000;
+export const LOAD_COMPLETE_MAX_MS = 10_000;
 
 export const SETTLE_QUIET_MAX_MS = 1500;
 
-// Chrome emits URL-only updates for SPA history changes without a document load event.
 export function watchLoadStartWithChrome(tabId: number, ms: number, signal?: AbortSignal): Promise<boolean> {
   if (typeof chrome === 'undefined' || !chrome.tabs?.onUpdated) return Promise.resolve(false);
   return new Promise<boolean>((resolve) => {
@@ -38,7 +60,7 @@ export function watchLoadStartWithChrome(tabId: number, ms: number, signal?: Abo
       if (done) return;
       done = true;
       clearTimeout(timer);
-      try { chrome.tabs.onUpdated.removeListener(listener); } catch (_) {}
+      try { chrome.tabs.onUpdated.removeListener(listener); } catch { done = true; }
       resolve(value);
     };
     const listener = (updatedTabId: number, changeInfo: { status?: string; url?: string }) => {
@@ -57,13 +79,27 @@ export function tabGoneText(tabId: number): string {
   return `The target tab [${tabId}] no longer exists (it was probably closed). Open the page you want automated and start the task again.`;
 }
 
+function toEffect(raw: string | undefined, fallback: ExecResult['effect']): ExecResult['effect'] {
+  switch (raw) {
+    case 'url_changed':
+    case 'dom_changed':
+    case 'value_set':
+    case 'focus_changed':
+    case 'none':
+    case 'unknown':
+      return raw;
+    default:
+      return fallback;
+  }
+}
+
 export async function executeAction(
   tabId: number,
-  action: any,
+  action: ActionPayload,
   deps: ExecuteActionDeps
 ): Promise<ExecResult> {
   const signal = deps.signal ?? deps.runRuntime?.control.stepSignal();
-  const verb = action?.action;
+  const verb = typeof action.action === 'string' ? action.action : '';
 
   if (signal?.aborted) {
     return {
@@ -74,7 +110,8 @@ export async function executeAction(
     };
   }
 
-  const readTab = deps.tabInfo ?? (deps.runRuntime ? deps.runRuntime.browser.tabInfo : null);
+  const runtimeBrowser = deps.runRuntime?.browser;
+  const readTab = deps.tabInfo ?? (runtimeBrowser ? (tId: number) => runtimeBrowser.tabInfo(tId) : null);
   let initialTabUrl = '';
   if (readTab) {
     const tabInfo = await readTab(tabId).catch(() => null);
@@ -86,7 +123,7 @@ export async function executeAction(
     if (restricted) {
       return { success: false, error: `Refused by security policy: ${restricted}`, via: 'background', effect: 'none' };
     }
-    const scopeCheck = deps.isTabInScope ?? deps.runRuntime?.browser.isTabInScope;
+    const scopeCheck = deps.isTabInScope ?? (runtimeBrowser ? (tId: number) => runtimeBrowser.isTabInScope(tId) : null);
     if (scopeCheck && !(await scopeCheck(tabId).catch(() => false))) {
       return {
         success: false,
@@ -140,9 +177,9 @@ export async function executeAction(
 
   const waitQuiet = async (tId: number, quietMs: number, maxMs: number): Promise<void> => {
     if (deps.waitDomQuiet) {
-      await deps.waitDomQuiet(tId, quietMs, maxMs).catch(() => {});
+      await deps.waitDomQuiet(tId, quietMs, maxMs).catch(() => undefined);
     } else if (deps.runRuntime) {
-      await deps.runRuntime.browser.waitDomQuiet(tId, quietMs, maxMs).catch(() => {});
+      await deps.runRuntime.browser.waitDomQuiet(tId, quietMs, maxMs).catch(() => undefined);
     }
   };
 
@@ -150,19 +187,19 @@ export async function executeAction(
     const urlBefore = initialTabUrl || (await getTabUrl(tabId));
     const starter = deps.beginProbe ?? (deps.dispatchAction ? null : (tId: number) => inputDispatcher.beginProbe(tId));
     if (starter) await starter(tabId).catch(() => undefined);
-    const rawWait = Number((action as any).amount ?? (action as any).seconds ?? 1);
+    const rawWait = Number(action.amount ?? action.seconds ?? 1);
     const waitSec = Number.isFinite(rawWait) ? Math.min(30, Math.max(1, rawWait)) : 1;
     const sleepFn =
       deps.sleep ??
       ((ms: number, sig?: AbortSignal) =>
-        deps.runRuntime?.clock ? deps.runRuntime.clock.sleep(ms, sig) : new Promise<void>((r) => setTimeout(r, ms)));
+        deps.runRuntime?.clock ? deps.runRuntime.clock.sleep(ms, sig) : new Promise<void>((r) => { setTimeout(r, ms); }));
     try {
       await sleepFn(waitSec * 1000, signal);
-    } catch (err: any) {
+    } catch (error) {
       if (signal?.aborted) {
         return { success: false, error: 'Action aborted', via: 'background', effect: 'none' };
       }
-      throw err;
+      throw error;
     }
     if (signal?.aborted) {
       return { success: false, error: 'Action aborted', via: 'background', effect: 'none' };
@@ -182,13 +219,14 @@ export async function executeAction(
     const reader = deps.readProbe ?? (deps.dispatchAction ? null : (tId: number) => inputDispatcher.readProbe(tId));
     const effectDetail = reader ? await reader(tabId).catch(() => null) : null;
     const changed = Boolean(effectDetail && (effectDetail.base === false || effectDetail.textChanged || effectDetail.focusChanged || effectDetail.scrollChanged));
-    return {
+    const waitResult: ExecResult = {
       success: true,
       message: `Waited ${waitSec}s${timeoutNote}`,
       via: 'background',
       effect: changed ? 'dom_changed' : 'none',
-      ...(effectDetail ? { effectDetail } : {}),
     };
+    if (effectDetail) waitResult.effectDetail = effectDetail;
+    return waitResult;
   }
 
   const loadStarted = async (tId: number, urlBefore: string): Promise<boolean> => {
@@ -205,11 +243,11 @@ export async function executeAction(
 
   const doSleep = async (ms: number): Promise<void> => {
     if (deps.sleep) {
-      await deps.sleep(ms, signal).catch(() => {});
+      await deps.sleep(ms, signal).catch(() => undefined);
     } else if (deps.runRuntime?.clock) {
-      await deps.runRuntime.clock.sleep(ms, signal).catch(() => {});
+      await deps.runRuntime.clock.sleep(ms, signal).catch(() => undefined);
     } else {
-      await new Promise((r) => setTimeout(r, ms));
+      await new Promise<void>((r) => { setTimeout(r, ms); });
     }
   };
 
@@ -237,33 +275,33 @@ export async function executeAction(
       return null;
     };
 
+    const dispatchOpts: DispatchOptions = {
+      docId: deps.docId,
+      signal,
+      sleep:
+        deps.sleep ??
+        ((ms, s) =>
+          deps.runRuntime?.clock
+            ? deps.runRuntime.clock.sleep(ms, s)
+            : new Promise<void>((r) => { setTimeout(r, ms); })),
+      control: deps.runRuntime
+        ? {
+            stopRequested: deps.runRuntime.control.stopRequested,
+            pauseRequested: deps.runRuntime.control.pauseRequested,
+            signal,
+          }
+        : undefined,
+    };
+    if (deps.frames) dispatchOpts.frames = deps.frames;
+
     const navRes = isNav ? await dispatchBrowserNav() : null;
-    const res = navRes
+    const res: DispatchActionResult = navRes
       ?? (deps.dispatchAction
         ? await deps.dispatchAction(tabId, action, { docId: deps.docId, signal })
-        : await inputDispatcher.dispatchAction(tabId, action, {
-            docId: deps.docId,
-            signal,
-            sleep:
-              deps.sleep ??
-              ((ms, s) =>
-                deps.runRuntime?.clock
-                  ? deps.runRuntime.clock.sleep(ms, s)
-                  : new Promise((r) => setTimeout(r, ms))),
-            control: deps.runRuntime
-              ? {
-                  stopRequested: deps.runRuntime.control.stopRequested,
-                  pauseRequested: deps.runRuntime.control.pauseRequested,
-                  signal,
-                }
-              : undefined,
-            ...(deps.frames ? { frames: deps.frames } : {})
-          }));
+        : await inputDispatcher.dispatchAction(tabId, action, dispatchOpts));
 
     const viaSynthetic = res.via === 'synthetic';
-    let effect =
-      (res.effect as ExecResult['effect']) ||
-      (res.success && !viaSynthetic ? 'dom_changed' : 'none');
+    let effect = toEffect(res.effect, res.success && !viaSynthetic ? 'dom_changed' : 'none');
     if (verb === 'find_element' || verb === 'read_page') effect = 'none';
     const isClick = verb === 'click' || verb === 'click_at';
     const isTypeSubmit = verb === 'type' && (res.submitted || Boolean(action?.submit));
@@ -301,9 +339,12 @@ export async function executeAction(
 
     let oneShot: OneShot | undefined = undefined;
     if (verb === 'read_page' && res.success) {
-      const pageText = res.result?.pageText ?? res.pageText ?? res.message ?? '';
-      const note = typeof res.result?.note === 'string' && res.result.note ? res.result.note : undefined;
-      oneShot = { label: note ? `Page Text (${note})` : 'Page Text', text: pageText, step: action.step ?? 0, ...(note ? { note } : {}) };
+      const resultObj = isJsonObject(res.result) ? res.result : null;
+      const pageText = (resultObj ? readJsonString(resultObj, 'pageText') : undefined) ?? res.pageText ?? res.message ?? '';
+      const rawNote = resultObj ? readJsonString(resultObj, 'note') : undefined;
+      const note = rawNote || undefined;
+      oneShot = { label: note ? `Page Text (${note})` : 'Page Text', text: pageText, step: action.step ?? 0 };
+      if (note) oneShot.note = note;
     }
 
     const timeoutSuffix = loadTimedOut ? ` (page was still loading after ${Math.round(LOAD_COMPLETE_MAX_MS / 1000)}s)` : '';
@@ -312,7 +353,7 @@ export async function executeAction(
       oneShot = { label: 'Element Matches', text: findMessage ?? '', step: action.step ?? 0 };
     }
 
-    return {
+    const out: ExecResult = {
       success: res.success,
       message: findMessage,
       error: res.error,
@@ -323,18 +364,19 @@ export async function executeAction(
       via: isNav ? 'background' : (res.via ?? 'cdp'),
       effect,
       urlAfter: urlAfter || res.urlAfter || undefined,
-      syntheticReason: (res as any).syntheticReason,
+      syntheticReason: res.syntheticReason,
       oneShot,
-      ...(res.stale ? { stale: res.stale } : {}),
-      ...(res.obscuredBy ? { obscuredBy: res.obscuredBy } : {}),
-      ...(res.securityRefusal ? { securityRefusal: res.securityRefusal } : {}),
-      ...(effectDetail ? { effectDetail } : {}),
-      ...(res.fieldText !== undefined ? { fieldText: res.fieldText } : {}),
     };
-  } catch (err: any) {
+    if (res.stale) out.stale = res.stale;
+    if (res.obscuredBy) out.obscuredBy = res.obscuredBy;
+    if (res.securityRefusal) out.securityRefusal = res.securityRefusal;
+    if (effectDetail) out.effectDetail = effectDetail;
+    if (res.fieldText !== undefined) out.fieldText = res.fieldText;
+    return out;
+  } catch (error) {
     return {
       success: false,
-      error: err.message,
+      error: error instanceof Error ? error.message : String(error),
       via: verb === 'navigate' || verb === 'go_back' || verb === 'go_forward' ? 'background' : 'synthetic',
       effect: 'none',
     };

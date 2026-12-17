@@ -17,6 +17,7 @@ import { bodyIsDistinctScrollBox, largestScrollBox, scrollBoxAround } from '../.
 import { answerFrameMessage } from '../../src/content/frameAgent.ts';
 import { Logger } from '../../src/shared/logger.ts';
 import { Storage } from '../../src/shared/storage.ts';
+import type { JsonObject } from '../../src/shared/json.ts';
 import { fakeChrome } from '../helpers/fakeChrome.ts';
 
 test('CDPManager handles JS dialogs safely, binds fresh debugger events via WeakSet, and recovers stale cache without overriding userDetached', async (t) => {
@@ -85,12 +86,12 @@ test('CDPManager handles JS dialogs safely, binds fresh debugger events via Weak
 });
 
 test('takeSnapshot logs warn (not error) and throws actionable SnapshotError on browser error pages', async (t) => {
-  const errors: string[] = [];
-  const warns: string[] = [];
+  const errors: Array<string> = [];
+  const warns: Array<string> = [];
   const origErr = Logger.error;
   const origWarn = Logger.warn;
-  Logger.error = ((_mod: string, msg: string) => { errors.push(msg); }) as any;
-  Logger.warn = ((_mod: string, msg: string) => { warns.push(msg); }) as any;
+  Logger.error = (_mod: string, msg: string) => { errors.push(msg); };
+  Logger.warn = (_mod: string, msg: string) => { warns.push(msg); };
 
   const fc = fakeChrome({
     tabs: { list: [{ id: 101, url: 'https://missing.example/cert', title: 'Error', windowId: 1 }] },
@@ -190,7 +191,7 @@ test('InputDispatcher synthetic fallback & actions.ts refuse masked fields and s
 test('scrollMeasure handles distinct SPA body, edge bubbling, inner win-ties, and per-mille scroll tool schema', () => {
   const client = new TarkMCPClient({} as any, {} as any);
   (client as any).coordinateSpace = 'per-mille';
-  const offered = (client as any).offeredTools() as any[];
+  const offered = (client as any).offeredTools() as Array<any>;
   const scrollTool = offered.find((x) => x.name === 'scroll');
   assert.match(scrollTool.description, /0-1000 scale/);
   assert.match(scrollTool.inputSchema.properties.x.description, /0 \(left edge\) to 1000/);
@@ -266,6 +267,7 @@ test('frames: about:srcdoc and about:blank subframes are scriptable and normaliz
       location: { origin: 'null', href: 'about:srcdoc', host: '', protocol: 'about:' },
     } as any
   );
+  assert.ok(res && 'origin' in res);
   assert.equal(res.success, true);
   assert.equal(res.origin, 'about:srcdoc');
 });
@@ -297,7 +299,7 @@ test('MCPClient hardens JSON tool args, short-circuits batches after errors or n
     research: { enabled: false },
   } as any);
 
-  const sentBodies: any[] = [];
+  const sentBodies: Array<any> = [];
   let round = 0;
   let currentUrl = 'https://app.test/start';
   const fc = fakeChrome({
@@ -358,7 +360,6 @@ test('MCPClient hardens JSON tool args, short-circuits batches after errors or n
     restore();
   });
 
-  let clientRef: TarkMCPClient;
   const recorder: any = {
     history: [],
     planSteps: [],
@@ -390,7 +391,7 @@ test('MCPClient hardens JSON tool args, short-circuits batches after errors or n
     emit: { enterNode: () => {}, setPhase: () => {} },
     clock: { now: () => 0, sleep: async () => {} },
   };
-  clientRef = new TarkMCPClient(runtime, recorder);
+  const clientRef = new TarkMCPClient(runtime, recorder);
   (clientRef as any).server.run = async (_tabId: number, action: any) => {
     if (action.action === 'navigate') {
       return { ok: true, result: { text: '' }, exec: { success: true, effect: 'url_changed', urlAfter: currentUrl } };
@@ -399,17 +400,17 @@ test('MCPClient hardens JSON tool args, short-circuits batches after errors or n
   };
   await clientRef.startTask('Check resilience');
 
-  const round2Msgs = sentBodies[1].messages as any[];
+  const round2Msgs = sentBodies[1].messages as Array<any>;
   const c1 = round2Msgs.find((m) => m.tool_call_id === 'c1');
   const c2 = round2Msgs.find((m) => m.tool_call_id === 'c2');
   assert.match(String(c1?.content), /invalid JSON arguments/);
   assert.match(String(c2?.content), /^Skipped:/);
 
-  const round3Msgs = sentBodies[2].messages as any[];
+  const round3Msgs = sentBodies[2].messages as Array<any>;
   const c4 = round3Msgs.find((m) => m.tool_call_id === 'c4');
   assert.match(String(c4?.content), /^Skipped:/);
   for (const body of sentBodies) {
-    const msgs = body.messages as any[];
+    const msgs = body.messages as Array<any>;
     assert.equal(msgs.some((m, i) => i > 0 && m.role === 'user' && msgs[i - 1].role === 'user'), false);
   }
   assert.ok(NOT_RUN_TEXT.length > 0);
@@ -447,8 +448,8 @@ test('MCPClient nudges 0-step plain-text replies on follow-up turns once and fin
     research: { enabled: false }
   } as any);
 
-  const runScenario = async (replies: Array<Record<string, unknown>>) => {
-    const sentBodies: any[] = [];
+  const runScenario = async (replies: Array<JsonObject>) => {
+    const sentBodies: Array<any> = [];
     let round = 0;
     (globalThis as any).fetch = async (url: any, init: any) => {
       if (!String(url).endsWith('/api/chat')) {
@@ -459,7 +460,7 @@ test('MCPClient nudges 0-step plain-text replies on follow-up turns once and fin
       const reply = replies[round++] ?? { message: { role: 'assistant', content: 'fallback' } };
       return new Response(JSON.stringify(reply), { status: 200 });
     };
-    const recorded: any[] = [
+    const recorded: Array<any> = [
       { type: 'user_goal', turn: 1, prompt: 'Count items', timestamp: '', isNewRun: true },
       { type: 'finish', answer: '10 items', outcome: 'done' }
     ];
@@ -511,9 +512,9 @@ test('MCPClient nudges 0-step plain-text replies on follow-up turns once and fin
     { message: { role: 'assistant', content: '', tool_calls: [{ id: 'f1', function: { name: 'finish', arguments: { answer: '70', outcome: 'done' } } }] } }
   ]);
   assert.equal(nudged.sentBodies.length, 2, 'follow-up plain-text reply should be nudged once');
-  const noteMsg = (nudged.sentBodies[1].messages as any[]).at(-1);
+  const noteMsg = (nudged.sentBodies[1].messages as Array<any>).at(-1);
   assert.equal(noteMsg.role, 'user');
-  assert.match(String(noteMsg.content), new RegExp(TEXT_ANSWER_TEXT.slice(0, 40).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  assert.match(String(noteMsg.content), new RegExp(TEXT_ANSWER_TEXT.slice(0, 40).replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`)));
   const finishesNudged = nudged.recorded.filter((r) => r.type === 'finish');
   assert.equal(finishesNudged.length, 2);
   assert.equal(finishesNudged.at(-1)?.outcome, 'done');

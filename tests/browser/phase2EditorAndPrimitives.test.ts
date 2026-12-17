@@ -4,11 +4,11 @@ import fs from 'node:fs';
 import { fakeChrome } from '../helpers/fakeChrome.ts';
 import { CDPManager } from '../../src/background/browser/cdp.ts';
 import { InputDispatcher, resolveKey } from '../../src/background/browser/input.ts';
-import { fieldReadBack, TarkMCPServer } from '../../src/background/mcp/server.ts';
+import { fieldReadBack } from '../../src/background/mcp/server.ts';
 import { clickToolFor } from '../../src/background/mcp/client.ts';
 import { TARK_TOOLS } from '../../src/background/mcp/tools.ts';
 import { doType, setFieldValue } from '../../src/content/actions.ts';
-import type { RunRuntime } from '../../src/background/runner/runtimeRegistry.ts';
+import type { JsonObject, JsonValue } from '../../src/shared/json.ts';
 
 const CONTENT_SRC = fs.readFileSync(new URL('../../content/content.js', import.meta.url), 'utf8');
 const noSleep = { sleep: async () => {} };
@@ -18,21 +18,21 @@ function makeTypeRig(opts: {
   tag?: string;
   inputType?: string;
   baselineFieldKind?: string;
-  pasteScriptHandler?: (details: any) => Array<{ result: unknown }>;
+  pasteScriptHandler?: (details: any) => Array<JsonObject>;
   postFocus?: any;
   mousePressThrows?: boolean;
   currentUrl?: { value: string };
 } = {}) {
   const cdpCalls: Array<{ method: string; params: any }> = [];
   const domMsgs: Array<{ action: string; payload: any }> = [];
-  const syntheticCalls: any[] = [];
+  const syntheticCalls: Array<any> = [];
   let probeReads = 0;
 
-  const scriptCalls: any[] = [];
+  const scriptCalls: Array<any> = [];
   const fc = fakeChrome({
     tabs: { list: [{ id: 101, url: opts.currentUrl?.value ?? 'https://example.com', windowId: 1 }] },
     scripting: {
-      executeScript: (details: any) => {
+      executeScript: (details: any): JsonValue => {
         scriptCalls.push(details);
         if (details?.world === 'MAIN' && opts.pasteScriptHandler) {
           return opts.pasteScriptHandler(details);
@@ -75,13 +75,14 @@ function makeTypeRig(opts: {
         }),
         VERIFY_CLICK_POINT: () => ({ success: true, what: 'textarea "Editor"', hitTag: opts.tag ?? 'textarea', withinTarget: true }),
         SHOW_CLICK_ANIMATION: () => ({ success: true }),
-        EFFECT_PROBE_BEGIN: () => ({
-          success: true,
-          baseline: {
-            url: 'https://example.com',
-            focus: { label: 'Editor', editable: true, ...(opts.baselineFieldKind ? { fieldKind: opts.baselineFieldKind } : {}) }
-          }
-        }),
+        EFFECT_PROBE_BEGIN: () => {
+          const focus: JsonObject = { label: 'Editor', editable: true };
+          if (opts.baselineFieldKind) focus.fieldKind = opts.baselineFieldKind;
+          return {
+            success: true,
+            baseline: { url: 'https://example.com', focus }
+          };
+        },
         EFFECT_PROBE_END: () => {
           probeReads++;
           if (opts.postFocus && probeReads === 1) {
@@ -144,7 +145,7 @@ test('handleType multi-line uses MAIN-world executeScript paste when handled, fa
   assert.ok(mainCall);
   assert.deepEqual(mainCall.args, ['line1\n  line2']);
 
-  const dispatched: any[] = [];
+  const dispatched: Array<any> = [];
   const shadowInput: any = {
     dispatchEvent: (ev: any) => {
       ev.preventDefault();
@@ -320,7 +321,7 @@ test('doType honors append/insert modes and guards selectionStart on non-selecti
 });
 
 test('content.js: isSameCodeEditor, tiny textarea rect fallback, and sorted Monaco fieldTextOf', async () => {
-  const dispatched: any[] = [];
+  const dispatched: Array<any> = [];
   const line1 = { style: { top: '0px' }, textContent: 'class\u00a0Solution:' };
   const line2 = { style: { top: '20px' }, textContent: '    def\u00a0solve(self):' };
   const viewLines = {
@@ -402,14 +403,14 @@ test('content.js: isSameCodeEditor, tiny textarea rect fallback, and sorted Mona
       runtime: { onMessage: { addListener: (fn: any) => { listener = fn; } } },
     });
 
-    const resolved: any = await new Promise((r) => listener({ action: 'RESOLVE_ELEMENT_POINT', payload: { element_id: 1 } }, {}, r));
+    const resolved: any = await new Promise((r) => { listener({ action: 'RESOLVE_ELEMENT_POINT', payload: { element_id: 1 } }, {}, r); });
     assert.equal(resolved.success, true);
     assert.deepEqual(resolved.point, { x: 300, y: 250 }, 'tiny textarea inside Monaco falls back to .view-lines center');
 
-    const verified: any = await new Promise((r) => listener({ action: 'VERIFY_CLICK_POINT', payload: { x: 300, y: 250, element_id: 1 } }, {}, r));
+    const verified: any = await new Promise((r) => { listener({ action: 'VERIFY_CLICK_POINT', payload: { x: 300, y: 250, element_id: 1 } }, {}, r); });
     assert.equal(verified.withinTarget, true);
 
-    const probe: any = await new Promise((r) => listener({ action: 'EFFECT_PROBE_END' }, {}, r));
+    const probe: any = await new Promise((r) => { listener({ action: 'EFFECT_PROBE_END' }, {}, r); });
     assert.equal(probe.detail.focus.text, 'class Solution:\n    def solve(self):');
   } finally {
     delete (globalThis as any).DataTransfer;
@@ -464,6 +465,7 @@ test('right-click, double-click, hover, press_key URL change, F1-F12, and no pos
 
   const hoverPerMille = clickToolFor(TARK_TOOLS.find((tool) => tool.name === 'hover')!, 'per-mille');
   assert.match(hoverPerMille.description, /0-1000 scale/);
+  assert.ok(hoverPerMille.inputSchema.properties.x.description !== undefined);
   assert.match(hoverPerMille.inputSchema.properties.x.description, /0 \(left edge\) to 1000/);
 
   const rigHover = makeTypeRig();

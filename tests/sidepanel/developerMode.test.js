@@ -27,7 +27,7 @@ const tabLogs = getEl('tab-logs');
 
 const storageListeners = [];
 let fireOnSet = false;
-let workerLogs = [
+const workerLogs = [
   { id: 'w1', timestamp: '12:00:00', level: 'INFO', kind: 'agent', module: 'Runner', message: 'Worker log line', data: null }
 ];
 
@@ -79,7 +79,7 @@ globalThis.chrome.runtime.sendMessage = (msg, cb) => {
       effortProfile: null,
       runStats: null,
       chatId: null,
-      context: { used: 0, window: 262144, windowSource: 'default', estimated: false, summarizedTurns: 0, hasEarlierTurn: false, compacting: false },
+      context: { used: 0, window: 262_144, windowSource: 'default', estimated: false, summarizedTurns: 0, hasEarlierTurn: false, compacting: false },
       logs: workerLogs
     });
     return;
@@ -87,14 +87,17 @@ globalThis.chrome.runtime.sendMessage = (msg, cb) => {
   cb?.({ success: true, models: ['test-model-1'] });
 };
 
+const panel = await import('../../sidepanel/sidepanel.js');
 const {
   loadSettings,
   initTabs,
   initEventListeners,
   setDeveloperModeUI,
   resyncAgentState,
-  followSavedSessionChanges
-} = await import('../../sidepanel/sidepanel.js');
+  followSavedSessionChanges,
+  addLogEntry,
+  MAX_PANEL_LOGS
+} = panel;
 
 initTabs();
 initEventListeners();
@@ -213,4 +216,77 @@ test('importing sidepanel.js with document.readyState === "interactive" runs ini
     await import(${JSON.stringify(panelUrl)});
   `;
   execFileSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8' });
+});
+
+test('loading more than MAX_PANEL_LOGS logs from a snapshot caps rawLogsCache at 500', async () => {
+  const originalLogs = workerLogs.splice(0);
+  const snapshotLogs = Array.from({ length: 620 }, (_, i) => ({
+    id: `snap-${i}`,
+    timestamp: '12:00:00',
+    level: 'INFO',
+    kind: 'agent',
+    module: 'Runner',
+    message: `Snapshot log ${i}`,
+    data: null
+  }));
+  workerLogs.push(...snapshotLogs);
+  fireOnSet = false;
+  storage.data = { agent_settings: { provider: 'ollama', developerMode: true } };
+  try {
+    await loadSettings();
+    await settle();
+    resyncAgentState();
+    await settle();
+
+    assert.equal(MAX_PANEL_LOGS, 500);
+    assert.equal(panel.rawLogsCache.length, MAX_PANEL_LOGS);
+    assert.equal(panel.rawLogsCache[0].id, 'snap-120');
+    assert.equal(panel.rawLogsCache.at(-1).id, 'snap-619');
+    assert.match(getEl('logOutput').innerHTML, /Snapshot log 619/);
+    assert.doesNotMatch(getEl('logOutput').innerHTML, /Snapshot log 119/);
+
+    addLogEntry({ ...snapshotLogs.at(-1), message: '[DUPLICATE_SNAPSHOT_ID]' });
+    assert.equal(panel.rawLogsCache.length, MAX_PANEL_LOGS);
+    assert.equal(panel.rawLogsCache.at(-1).id, 'snap-619');
+    assert.equal(panel.rawLogsCache.some((entry) => entry.message === '[DUPLICATE_SNAPSHOT_ID]'), false);
+  } finally {
+    workerLogs.splice(0, workerLogs.length, ...originalLogs);
+  }
+});
+
+test('appending more than MAX_PANEL_LOGS live log entries caps rawLogsCache and ignores duplicate ids', async () => {
+  workerLogs.splice(0, workerLogs.length);
+  fireOnSet = false;
+  storage.data = { agent_settings: { provider: 'ollama', developerMode: true } };
+  await loadSettings();
+  await settle();
+  resyncAgentState();
+  await settle();
+  assert.equal(panel.rawLogsCache.length, 0);
+
+  const makeEntry = (i) => ({
+    id: `live-${i}`,
+    timestamp: '12:00:01',
+    level: 'DEBUG',
+    kind: 'system',
+    module: 'Port',
+    message: `[LIVE_${i}]`,
+    data: null
+  });
+
+  for (let i = 0; i < MAX_PANEL_LOGS + 100; i += 1) addLogEntry(makeEntry(i));
+  assert.equal(panel.rawLogsCache.length, MAX_PANEL_LOGS);
+  assert.equal(panel.rawLogsCache[0].id, 'live-100');
+  assert.equal(panel.rawLogsCache.at(-1).id, `live-${MAX_PANEL_LOGS + 99}`);
+
+  const seen = panel.rawLogsCache.at(-1);
+  addLogEntry({ ...seen, message: '[DUPLICATE_LIVE_ID]' });
+  assert.equal(panel.rawLogsCache.length, MAX_PANEL_LOGS);
+  assert.equal(panel.rawLogsCache.at(-1).id, seen.id);
+  assert.equal(panel.rawLogsCache.some((entry) => entry.message === '[DUPLICATE_LIVE_ID]'), false);
+
+  for (let i = 0; i < MAX_PANEL_LOGS + 100; i += 1) addLogEntry(makeEntry(i));
+  assert.equal(panel.rawLogsCache.length, MAX_PANEL_LOGS);
+  assert.equal(panel.rawLogsCache[0].id, 'live-100');
+  assert.equal(panel.rawLogsCache.at(-1).id, `live-${MAX_PANEL_LOGS + 99}`);
 });

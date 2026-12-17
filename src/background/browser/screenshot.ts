@@ -1,9 +1,16 @@
 
 import { describeRestrictedUrl } from './tabs.ts';
-import { TOP_FRAME, frameMasksHold, maskEmbeddedFrames, unmaskEmbeddedFrames, type FrameMasks } from './frames.ts';
+import { TOP_FRAME, chromeFramePort, frameMasksHold, maskEmbeddedFrames, unmaskEmbeddedFrames } from './frames.ts';
+import type { FrameMasks } from './frames.ts';
 import { decodeImageSize } from './imageSize.ts';
-import { fitToBudget, scaleForTarget, type ImageSize } from '../../shared/imageBudget.ts';
+import { fitToBudget, scaleForTarget } from '../../shared/imageBudget.ts';
+import type { ImageSize } from '../../shared/imageBudget.ts';
+import { isJsonObject, readJsonBoolean, readJsonString } from '../../shared/json.ts';
+import type { JsonObject, JsonValue } from '../../shared/json.ts';
+import { raceTimeout } from '../timing.ts';
 const ASPECT_TOLERANCE = 0.02;
+const CONTENT_SCRIPT_TIMEOUT_MS = 4000;
+const SHOW_UI_TIMEOUT_MS = 2000;
 
 export interface ViewportProbe {
   width: number;
@@ -34,10 +41,11 @@ export interface ScreenshotDeps {
   sendCommand(
     tabId: number,
     method: string,
-    params: Record<string, unknown>,
+    params: JsonObject,
     control?: { signal?: AbortSignal; stopRequested?: boolean; pauseRequested?: boolean }
-  ): Promise<any>;
+  ): Promise<JsonObject>;
   page: ScreenshotPagePort;
+  signal?: AbortSignal;
 }
 
 export interface ScreenshotShot {
@@ -72,26 +80,41 @@ export const MASKS_CHANGED_MESSAGE =
 export const WRONG_SHAPE_MESSAGE =
   'Error: the page was captured at an unexpected shape, so a coordinate in the picture would not line up with the page. Take a new screenshot.';
 
-async function askContentScript(tabId: number, message: unknown): Promise<any> {
-  if (typeof chrome === 'undefined' || !chrome.tabs?.sendMessage) return null;
+async function askContentScript(
+  tabId: number,
+  message: JsonObject,
+  timeoutMs = CONTENT_SCRIPT_TIMEOUT_MS,
+  signal?: AbortSignal
+): Promise<JsonObject | null> {
+  if (typeof chrome === 'undefined' || !chrome.tabs?.sendMessage || signal?.aborted) return null;
   try {
-    return await new Promise<any>((resolve) => {
-      try {
-        chrome.tabs.sendMessage(tabId, message, TOP_FRAME, (response) => {
-          resolve(chrome.runtime?.lastError ? null : response ?? null);
-        });
-      } catch (_) {
-        resolve(null);
-      }
-    });
-  } catch (_) {
+    return await raceTimeout<JsonObject | null>(
+      timeoutMs,
+      signal,
+      (finish) => {
+        try {
+          chrome.tabs.sendMessage(tabId, message, TOP_FRAME, (response: JsonValue | undefined) => {
+            if (chrome.runtime?.lastError) {
+              finish(null);
+              return;
+            }
+            finish(isJsonObject(response) ? response : null);
+          });
+        } catch {
+          finish(null);
+        }
+      },
+      () => new Error('Content script timed out')
+    );
+  } catch {
     return null;
   }
 }
 
 const frameMasks = new Map<number, FrameMasks>();
 
-export function chromePagePort(): ScreenshotPagePort {
+export function chromePagePort(signal?: AbortSignal): ScreenshotPagePort {
+  const framePort = chromeFramePort(signal);
   return {
     async tabUrl(tabId: number): Promise<string | null> {
       if (typeof chrome === 'undefined' || !chrome.tabs?.get) return null;
@@ -99,11 +122,11 @@ export function chromePagePort(): ScreenshotPagePort {
         return await new Promise<string | null>((resolve) => {
           try {
             chrome.tabs.get(tabId, (tab) => resolve(chrome.runtime?.lastError ? null : tab?.url ?? null));
-          } catch (_) {
+          } catch {
             resolve(null);
           }
         });
-      } catch (_) {
+      } catch {
         return null;
       }
     },
@@ -112,23 +135,46 @@ export function chromePagePort(): ScreenshotPagePort {
       if (typeof chrome === 'undefined' || !chrome.scripting?.executeScript) {
         throw new ScreenshotError('Error: this browser does not allow reading the page size, so a screenshot cannot be taken. Use get_page_text instead.');
       }
-      const results = await chrome.scripting.executeScript({
-        target: { tabId },
-        // Chrome serializes this function into the page, so it cannot use bundled code.
-        func: () => {
-          const page = globalThis as any;
-          const view = page.visualViewport;
-          return {
-            width: page.innerWidth,
-            height: page.innerHeight,
-            devicePixelRatio: page.devicePixelRatio || 1,
-            scrollX: page.scrollX || 0,
-            scrollY: page.scrollY || 0,
-            scale: view && typeof view.scale === 'number' ? view.scale : 1
-          };
-        }
-      });
-      const value = results?.[0]?.result as ViewportProbe | undefined;
+      const results = await raceTimeout<Array<chrome.scripting.InjectionResult<ViewportProbe | null>>>(
+        CONTENT_SCRIPT_TIMEOUT_MS,
+        signal,
+        (finish, fail) => {
+          void (async () => {
+            try {
+              finish(await Promise.resolve(chrome.scripting.executeScript({
+                target: { tabId },
+                func: (): ViewportProbe | null => {
+                  interface PageViewport {
+                    innerWidth?: number;
+                    innerHeight?: number;
+                    devicePixelRatio?: number;
+                    scrollX?: number;
+                    scrollY?: number;
+                    visualViewport?: { scale?: number };
+                  }
+                  const isPage = (g: PageViewport | typeof globalThis): g is PageViewport =>
+                    'innerWidth' in g && 'innerHeight' in g;
+                  const page: PageViewport | typeof globalThis = globalThis;
+                  if (!isPage(page)) return null;
+                  const view = page.visualViewport;
+                  return {
+                    width: typeof page.innerWidth === 'number' ? page.innerWidth : 0,
+                    height: typeof page.innerHeight === 'number' ? page.innerHeight : 0,
+                    devicePixelRatio: typeof page.devicePixelRatio === 'number' && page.devicePixelRatio > 0 ? page.devicePixelRatio : 1,
+                    scrollX: typeof page.scrollX === 'number' ? page.scrollX : 0,
+                    scrollY: typeof page.scrollY === 'number' ? page.scrollY : 0,
+                    scale: view && typeof view.scale === 'number' ? view.scale : 1
+                  };
+                }
+              })));
+            } catch (error) {
+              fail(error instanceof Error ? error : new Error(String(error)));
+            }
+          })();
+        },
+        () => new ScreenshotError('Error: timed out reading the page size, so a screenshot cannot be taken. Read the page text instead.')
+      );
+      const value = results?.[0]?.result;
       if (!value || !Number.isFinite(value.width) || value.width <= 0 || !Number.isFinite(value.height) || value.height <= 0) {
         throw new ScreenshotError('Error: the size of the page could not be read, so a screenshot cannot be taken. Read the page text instead.');
       }
@@ -136,32 +182,34 @@ export function chromePagePort(): ScreenshotPagePort {
     },
 
     async signature(tabId: number): Promise<PageSignature | null> {
-      const resp = await askContentScript(tabId, { action: 'GET_PAGE_SIG' });
-      const sig = resp?.success ? resp.data : null;
-      if (!sig || typeof sig.interactiveHash !== 'string' || typeof sig.textHash !== 'string') return null;
-      return {
-        interactiveHash: sig.interactiveHash,
-        textHash: sig.textHash,
-        ...(typeof sig.layoutHash === 'string' ? { layoutHash: sig.layoutHash } : {})
-      };
+      const resp = await askContentScript(tabId, { action: 'GET_PAGE_SIG' }, CONTENT_SCRIPT_TIMEOUT_MS, signal);
+      const sig = resp && readJsonBoolean(resp, 'success') ? resp.data : null;
+      if (!isJsonObject(sig)) return null;
+      const interactiveHash = readJsonString(sig, 'interactiveHash');
+      const textHash = readJsonString(sig, 'textHash');
+      if (interactiveHash === undefined || textHash === undefined) return null;
+      const out: PageSignature = { interactiveHash, textHash };
+      const layoutHash = readJsonString(sig, 'layoutHash');
+      if (layoutHash !== undefined) out.layoutHash = layoutHash;
+      return out;
     },
 
     async hideUi(tabId: number): Promise<boolean> {
-      const masks = await maskEmbeddedFrames(tabId).catch((): FrameMasks => ({ shownFramePaths: [], masked: [] }));
+      const masks = await maskEmbeddedFrames(tabId, framePort).catch((): FrameMasks => ({ shownFramePaths: [], masked: [] }));
       frameMasks.set(tabId, masks);
-      const resp = await askContentScript(tabId, { action: 'HIDE_AGENT_UI', payload: { shownFramePaths: masks.shownFramePaths } });
-      return resp?.success === true;
+      const resp = await askContentScript(tabId, { action: 'HIDE_AGENT_UI', payload: { shownFramePaths: masks.shownFramePaths } }, CONTENT_SCRIPT_TIMEOUT_MS, signal);
+      return Boolean(resp && readJsonBoolean(resp, 'success') === true);
     },
 
     async verifyUi(tabId: number): Promise<boolean> {
-      const top = await askContentScript(tabId, { action: 'CHECK_AGENT_UI' });
-      if (top?.success !== true) return false;
+      const top = await askContentScript(tabId, { action: 'CHECK_AGENT_UI' }, CONTENT_SCRIPT_TIMEOUT_MS, signal);
+      if (!top || readJsonBoolean(top, 'success') !== true) return false;
       const masks = frameMasks.get(tabId);
-      return masks ? await frameMasksHold(tabId, masks).catch(() => false) : true;
+      return masks ? await frameMasksHold(tabId, masks, framePort).catch(() => false) : true;
     },
 
     async showUi(tabId: number): Promise<void> {
-      await askContentScript(tabId, { action: 'SHOW_AGENT_UI' });
+      await askContentScript(tabId, { action: 'SHOW_AGENT_UI' }, SHOW_UI_TIMEOUT_MS);
       const masks = frameMasks.get(tabId);
       frameMasks.delete(tabId);
       if (masks) await unmaskEmbeddedFrames(tabId, masks).catch(() => undefined);
@@ -176,14 +224,31 @@ export function shapeMatches(image: ImageSize, viewport: { width: number; height
   return Math.abs(imageRatio - viewportRatio) / viewportRatio <= ASPECT_TOLERANCE;
 }
 
+interface CaptureClip extends JsonObject {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  scale: number;
+}
+
+interface CaptureScreenshotParams extends JsonObject {
+  format: 'jpeg' | 'png';
+  captureBeyondViewport: boolean;
+  fromSurface: boolean;
+  clip: CaptureClip;
+  quality?: number;
+}
+
 async function captureOnce(
   tabId: number,
   deps: ScreenshotDeps,
   probe: ViewportProbe,
   scale: number,
-  format: 'jpeg' | 'png'
+  format: 'jpeg' | 'png',
+  control?: { signal?: AbortSignal; stopRequested?: boolean; pauseRequested?: boolean }
 ): Promise<{ base64: string; size: ImageSize }> {
-  const params: Record<string, unknown> = {
+  const params: CaptureScreenshotParams = {
     format,
     captureBeyondViewport: false,
     fromSurface: true,
@@ -197,8 +262,8 @@ async function captureOnce(
   };
   if (format === 'jpeg') params.quality = 80;
 
-  const result = await deps.sendCommand(tabId, 'Page.captureScreenshot', params);
-  const base64 = typeof result?.data === 'string' ? result.data : '';
+  const result = await deps.sendCommand(tabId, 'Page.captureScreenshot', params, control);
+  const base64 = readJsonString(result, 'data') ?? '';
   if (!base64) {
     throw new ScreenshotError('Error: the page could not be photographed. Read the page text instead.');
   }
@@ -213,36 +278,50 @@ export async function captureScreenshot(tabId: number, deps: ScreenshotDeps): Pr
   if (!tabId || typeof tabId !== 'number') {
     throw new ScreenshotError('Error: no tab was selected for the task, so there is nothing to photograph.');
   }
+  const checkAborted = () => {
+    if (deps.signal?.aborted) {
+      throw new ScreenshotError('Error: screenshot aborted.');
+    }
+  };
+  const control = deps.signal ? { signal: deps.signal } : undefined;
+  checkAborted();
 
-  let inScope = true;
+  let inScope: boolean;
   try {
     inScope = await deps.isTabInScope(tabId);
-  } catch (_) {
+  } catch {
     inScope = false;
   }
+  checkAborted();
   if (!inScope) {
     throw new ScreenshotError(
       `Error: tab [${tabId}] is outside this session's Tark group, so it cannot be photographed from here.`
     );
   }
   const url = await deps.page.tabUrl(tabId);
+  checkAborted();
   const restriction = describeRestrictedUrl(url);
   if (restriction) throw new ScreenshotError(`Error: ${restriction}`);
 
-  await deps.sendCommand(tabId, 'Page.getLayoutMetrics', {});
+  await deps.sendCommand(tabId, 'Page.getLayoutMetrics', {}, control);
+  checkAborted();
   const probe = await deps.page.probe(tabId);
+  checkAborted();
 
   if (Number.isFinite(probe.scale) && Math.abs(probe.scale - 1) > 0.001) {
     throw new ScreenshotError(ZOOMED_MESSAGE);
   }
 
   const sig = await deps.page.signature(tabId);
+  checkAborted();
 
   try {
     const masked = await deps.page.hideUi(tabId);
+    checkAborted();
     if (masked !== true) throw new ScreenshotError(UNMASKED_MESSAGE);
 
-    const first = await captureOnce(tabId, deps, probe, 1, 'jpeg');
+    const first = await captureOnce(tabId, deps, probe, 1, 'jpeg', control);
+    checkAborted();
     if (!shapeMatches(first.size, probe)) throw new ScreenshotError(WRONG_SHAPE_MESSAGE);
 
     const target = fitToBudget(first.size.width, first.size.height);
@@ -250,13 +329,15 @@ export async function captureScreenshot(tabId: number, deps: ScreenshotDeps): Pr
     if (target.width > 0 && target.height > 0 && (target.width !== first.size.width || target.height !== first.size.height)) {
       const scale = scaleForTarget(target, first.size);
       try {
-        const second = await captureOnce(tabId, deps, probe, scale, 'jpeg');
+        const second = await captureOnce(tabId, deps, probe, scale, 'jpeg', control);
         if (shapeMatches(second.size, probe)) shot = second;
-      } catch (_) {
+      } catch (error) {
+        if (deps.signal?.aborted) throw error;
         shot = first;
       }
     }
 
+    checkAborted();
     if (deps.page.verifyUi && (await deps.page.verifyUi(tabId)) !== true) throw new ScreenshotError(MASKS_CHANGED_MESSAGE);
 
     return {

@@ -1,5 +1,6 @@
 
-import { renderBadges, removeBadges, type BadgeElementItem } from './badges.ts';
+import { renderBadges, removeBadges } from './badges.ts';
+import type { BadgeElementItem } from './badges.ts';
 import {
   ensureCursorOverlay,
   animateCursor,
@@ -7,17 +8,14 @@ import {
   highlightElement,
   clearActiveHighlights
 } from './cursor.ts';
-import { maskSensitiveFields, masksStillHold, removeSensitiveMasks, describePoint, snapPoint, maskedFieldRefusal, type PointDescription, type PointSnap } from './screenshotPrivacy.ts';
+import { maskSensitiveFields, masksStillHold, removeSensitiveMasks, describePoint, snapPoint, maskedFieldRefusal } from './screenshotPrivacy.ts';
+import type { PointDescription, PointSnap } from './screenshotPrivacy.ts';
 import { resolveElement, resolveElementDetailed } from './resolve.ts';
 import { framePathKeyOf, shownFrames } from './frameIds.ts';
-import {
-  describeElement,
-  setFieldValue,
-  doClick,
-  doType,
-  execute,
-  type ActionExecutionContext
-} from './actions.ts';
+import { describeElement, setFieldValue, doClick, doType, execute } from './actions.ts';
+import type { ActionExecutionContext, ActionPayload, ClickResult, ExecuteActionResult, SetFieldValueResult, TypeResult } from './actions.ts';
+import type { ScrollActionResponse } from './scrollActions.ts';
+import type { JsonObject } from '../shared/json.ts';
 
 export class ActionExecutor implements ActionExecutionContext {
   badgeContainer: HTMLElement | null;
@@ -37,15 +35,15 @@ export class ActionExecutor implements ActionExecutionContext {
     this.win = win;
   }
 
-  private getDoc(): Document {
-    return this.doc || (typeof document !== 'undefined' ? document : (null as unknown as Document));
+  private getDoc(): Document | null {
+    return this.doc || (typeof document !== 'undefined' ? document : null);
   }
 
   private getWin(): (Window & typeof globalThis) | undefined {
     return this.win || (typeof window !== 'undefined' ? window : undefined);
   }
 
-  renderBadges(elements: BadgeElementItem[]): void {
+  renderBadges(elements: Array<BadgeElementItem>): void {
     this.badgeContainer = renderBadges(elements, this.getDoc(), this.getWin());
   }
 
@@ -79,7 +77,7 @@ export class ActionExecutor implements ActionExecutionContext {
     showClickEffect(x, y, this.cursorContainer, this.cursorEl, this.getDoc());
   }
 
-  highlightElement(el: HTMLElement | null): void {
+  highlightElement(el: Element | null): void {
     highlightElement(el);
   }
 
@@ -98,7 +96,7 @@ export class ActionExecutor implements ActionExecutionContext {
   }
 
   masksHold(): boolean {
-    return masksStillHold(this.getDoc() as Document);
+    return masksStillHold(this.getDoc());
   }
 
   framePathOf(frame: HTMLIFrameElement): string | null {
@@ -114,11 +112,15 @@ export class ActionExecutor implements ActionExecutionContext {
   }
 
   describePoint(x: number, y: number): PointDescription {
-    return describePoint(this.getDoc(), x, y);
+    const doc = this.getDoc();
+    if (!doc) return { what: 'nothing', interactive: false };
+    return describePoint(doc, x, y);
   }
 
   snapPoint(x: number, y: number): PointSnap | null {
-    return snapPoint(this.getDoc(), x, y);
+    const doc = this.getDoc();
+    if (!doc) return null;
+    return snapPoint(doc, x, y);
   }
 
   maskedFieldRefusal(kind: string): string {
@@ -137,19 +139,19 @@ export class ActionExecutor implements ActionExecutionContext {
     return describeElement(el);
   }
 
-  setFieldValue(el: Element, text: unknown): { success: boolean; error?: string } {
+  setFieldValue(el: Element, text: unknown): SetFieldValueResult {
     return setFieldValue(el, text);
   }
 
-  doClick(elementId: number | string): any {
+  doClick(elementId: number | string): ClickResult {
     return doClick(elementId, this, this.getWin());
   }
 
-  doType(elementId: number | string, text: unknown, submit: unknown = false, mode: 'replace' | 'append' | 'insert' = 'replace'): any {
+  doType(elementId: number | string, text: unknown, submit: unknown = false, mode: 'replace' | 'append' | 'insert' = 'replace'): TypeResult {
     return doType(elementId, text, submit, this, mode);
   }
 
-  execute(actionPayload: any): Promise<any> {
+  execute(actionPayload: ActionPayload | JsonObject): Promise<ExecuteActionResult | ScrollActionResponse | null> {
     return execute(actionPayload, this, this.getDoc(), this.getWin());
   }
 }

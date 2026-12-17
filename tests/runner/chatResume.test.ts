@@ -17,16 +17,20 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { AgentRunner } from '../../src/background/runner/AgentRunner.ts';
 import { ChatSaver, CHAT_SAVE_THROTTLE_MS } from '../../src/background/runner/chatSaver.ts';
-import { CLOSED_TEXT, fitSnapshot, restoredRun, runSnapshotKey, type RunSnapshot } from '../../src/background/runner/runSnapshot.ts';
+import { CLOSED_TEXT, fitSnapshot, restoredRun, runSnapshotKey } from '../../src/background/runner/runSnapshot.ts';
+import type { RunSnapshot } from '../../src/background/runner/runSnapshot.ts';
 import { STOPPED_TEXT } from '../../src/background/mcp/historyEntries.ts';
-import { chatKey, type SavedSession } from '../../src/shared/storage.ts';
+import { chatKey } from '../../src/shared/storage.ts';
+import type { SavedSession } from '../../src/shared/storage.ts';
 import { fakeChrome } from '../helpers/fakeChrome.ts';
 import { createFakeStorage } from '../helpers/fakeStorageSession.ts';
 import { cdp } from '../../src/background/browser/cdp.ts';
+import { isJsonObject } from '../../src/shared/json.ts';
+import type { JsonObject } from '../../src/shared/json.ts';
 
 let nextTab = 8100;
 const RECORDS = [{ name: 'A', url: 'https://a.example' }];
-const settle = (ms = 20) => new Promise((r) => setTimeout(r, ms));
+const settle = (ms = 20) => new Promise<void>((r) => { setTimeout(r, ms); });
 
 function setup(t: any) {
   const store = createFakeStorage();
@@ -34,13 +38,19 @@ function setup(t: any) {
   t.after(restore);
   t.mock.method(cdp, 'detach', async () => {});
   const runner = new AgentRunner(nextTab++, 'default');
-  const local = () => store.snapshot().local as Record<string, any>;
+  const local = () => store.snapshot().local;
   return { runner, store, local };
+}
+
+function storedChat(localData: JsonObject, id: string): JsonObject {
+  const raw = localData[chatKey(id)];
+  assert.ok(isJsonObject(raw), `expected stored chat for ${id}`);
+  return raw;
 }
 
 test('the chat saver writes a running chat at most once per window, and a resting one at once', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const writes: SavedSession[] = [];
+  const writes: Array<SavedSession> = [];
   const saver = new ChatSaver(async (chat) => { writes.push(chat); });
   let n = 0;
   const build = () => ({ id: 'c', task: `state ${++n}` });
@@ -65,12 +75,12 @@ test('the runner saves the chat while it runs, with status, and at once when it 
   runner.recordEntry({ type: 'user_goal', turn: 1, prompt: 'Make the file', timestamp: '', isNewRun: true });
   runner.setPlanSteps([{ text: 'Read', status: 'completed' }, { text: 'Save', status: 'pending' }]);
   runner.noteRunData({ records: RECORDS, pageUrl: 'https://page.example/' });
-  runner.recordEntry({ type: 'agent_response', step: 1, thought: '', action: { action: 'read_page' } as any, rawResponse: '{}' });
+  runner.recordEntry({ type: 'agent_response', step: 1, thought: '', action: { action: 'read_page' }, rawResponse: '{}' });
   await settle();
   assert.equal(local()[chatKey(runner.chatId)], undefined, 'a running chat waits for its window');
   // The browser closes here: the throttled save is what is left of the run.
   await (runner as any).chatSaver.flush();
-  const running = local()[chatKey(runner.chatId)];
+  const running = storedChat(local(), runner.chatId);
   assert.equal(running.status, 'running');
   assert.equal(running.task, 'Make the file');
   assert.deepEqual(running.records, RECORDS, 'the records of the run that goes ride along');
@@ -78,20 +88,24 @@ test('the runner saves the chat while it runs, with status, and at once when it 
 
   runner.stop();
   await settle();
-  const ended = local()[chatKey(runner.chatId)];
+  const ended = storedChat(local(), runner.chatId);
   assert.equal(ended.status, 'stopped', 'saved at once when the run rests');
   assert.equal(ended.records, undefined, 'an ended run keeps its records on its closing row');
+  assert.ok(Array.isArray(ended.history));
   const closing = ended.history.at(-1);
+  assert.ok(isJsonObject(closing));
   assert.equal(closing.type, 'partial_result');
   assert.equal(closing.answer, STOPPED_TEXT);
   assert.deepEqual(closing.records, RECORDS);
   assert.deepEqual(closing.plan, [{ text: 'Read', status: 'completed' }, { text: 'Save', status: 'pending' }]);
   assert.equal(closing.pageUrl, 'https://page.example/');
-  assert.deepEqual(local()['sf:chats'].map((c: any) => c.id), [runner.chatId], 'one entry in Recent tasks');
+  const chatsIndex = local()['sf:chats'];
+  assert.ok(Array.isArray(chatsIndex));
+  assert.deepEqual(chatsIndex.map((c) => isJsonObject(c) ? c.id : undefined), [runner.chatId], 'one entry in Recent tasks');
 });
 
 test('a stored history keeps records only on its last closing row', () => {
-  const snap = (history: any[]): RunSnapshot => ({ status: 'idle', task: '', history, planSteps: [], stepCount: 0, pauseReason: null, stateVersion: 1, savedAt: 0 });
+  const snap = (history: Array<any>): RunSnapshot => ({ status: 'idle', task: '', history, planSteps: [], stepCount: 0, pauseReason: null, stateVersion: 1, savedAt: 0 });
   const fitted = fitSnapshot(snap([
     { type: 'user_goal', turn: 1, prompt: 'a' }, { type: 'finish', answer: 'x', records: RECORDS },
     { type: 'user_goal', turn: 2, prompt: 'b' }, { type: 'partial_result', answer: 'y', table: null, reason: 'stopped', records: RECORDS }
@@ -126,7 +140,7 @@ async function seedCutOffChat(id = 'chat_saved_1') {
     records: RECORDS,
     pageUrl: 'https://page.example/'
   };
-  await new Promise<void>((resolve) => chrome.storage.local.set({ [chatKey(id)]: chat, 'sf:chats': [{ id, task: chat.task }] }, () => resolve()));
+  await new Promise<void>((resolve) => { chrome.storage.local.set({ [chatKey(id)]: chat, 'sf:chats': [{ id, task: chat.task }] }, () => resolve()); });
   return chat;
 }
 
@@ -164,10 +178,15 @@ test('LOAD_CHAT takes the saved chat over: history, plan, an interrupted row for
   assert.ok(snapshot, 'the snapshot is written for a worker restart');
   assert.equal(snapshot.chatId, 'chat_saved_1');
   // The interrupted row is saved back to the same entry, and the chat is not cut off any more.
-  const saved = local()[chatKey('chat_saved_1')];
+  const saved = storedChat(local(), 'chat_saved_1');
   assert.equal(saved.status, 'idle');
-  assert.equal(saved.history.at(-1).reason, 'closed');
-  assert.equal(local()['sf:chats'].length, 1, 'still one entry');
+  assert.ok(Array.isArray(saved.history));
+  const savedLast = saved.history.at(-1);
+  assert.ok(isJsonObject(savedLast));
+  assert.equal(savedLast.reason, 'closed');
+  const chatsIndex = local()['sf:chats'];
+  assert.ok(Array.isArray(chatsIndex));
+  assert.equal(chatsIndex.length, 1, 'still one entry');
   // Opened again it is not cut off a second time.
   await runner.loadChat('chat_saved_1');
   assert.equal(runner.history.filter((r) => r.type === 'partial_result').length, 1);

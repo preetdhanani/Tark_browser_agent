@@ -21,26 +21,37 @@ import type { FakeChrome } from './helpers/fakeChrome.ts';
 import { button, fakeDom, input, link, pageSnapshot } from './helpers/fakeDom.ts';
 import type { DomSnapshot, ElementSpec, FakeDom, PageSpec, PageText } from './helpers/fakeDom.ts';
 import { DOMCompressor } from '../src/content/domCompressor.ts';
+import type { DomSnapshot as RealDomSnapshot } from '../src/content/domCompressor.ts';
 import { ActionExecutor } from '../src/content/actionExecutor.ts';
+import type { ExecuteActionResult } from '../src/content/actions.ts';
+import type { ScrollActionResponse } from '../src/content/scrollActions.ts';
+import type { JsonObject, JsonValue } from '../src/shared/json.ts';
 import { withGlobals } from './helpers/contentGlobals.ts';
 
 // ---------------------------------------------------------------------------------------------
 // The real DOMCompressor, against a fake DOM built from the same description
 // ---------------------------------------------------------------------------------------------
 
+interface FakeFormNode {
+  id: string;
+  className: string;
+  getAttribute(name: string): string | undefined | null;
+}
+
 interface FakeNode {
   tagName: string;
   nodeType: number;
+  href?: string;
   id: string;
   innerText: string;
   textContent: string;
   disabled: boolean;
   checked: boolean;
   value: string;
-  parentElement: unknown;
+  parentElement: { nodeType: number; innerText: string; textContent: string };
   previousElementSibling: FakeNode | null;
   getAttribute(name: string): string | null;
-  closest(selector: string): unknown;
+  closest(selector: string): FakeFormNode | null;
   setAttribute(): void;
   checkVisibility(): boolean;
   getBoundingClientRect(): { width: number; height: number; top: number; bottom: number; left: number; right: number };
@@ -51,7 +62,7 @@ interface FakeNode {
  * (so cssPath is the plain tag path), and returns the real getSnapshot() result. The page needs an
  * explicit pageHeight, because scrollHeight is a fact of the browser that the description has to give.
  */
-function realSnapshot(page: PageSpec, options: { scrollY?: number; maxElements?: number } = {}): unknown {
+function realSnapshot(page: PageSpec, options: { scrollY?: number; maxElements?: number } = {}): RealDomSnapshot {
   assert.notEqual(page.pageHeight, undefined, 'give the page a pageHeight');
   const scrollY = options.scrollY ?? 0;
   const text = page.text;
@@ -63,7 +74,7 @@ function realSnapshot(page: PageSpec, options: { scrollY?: number; maxElements?:
     textContent: '',
   };
 
-  const nodes: FakeNode[] = [];
+  const nodes: Array<FakeNode> = [];
   for (const spec of page.elements ?? []) {
     const tag = spec.tag.toLowerCase();
     const attributes: Record<string, string> = {};
@@ -78,11 +89,9 @@ function realSnapshot(page: PageSpec, options: { scrollY?: number; maxElements?:
     const checkable = tag === 'input' && (spec.type === 'checkbox' || spec.type === 'radio');
     if (!checkable && spec.checked) attributes['aria-checked'] = 'true';
     const top = (spec.y ?? 0) - scrollY;
-    nodes.push({
+    const node: FakeNode = {
       tagName: spec.tag.toUpperCase(),
       nodeType: 1,
-      // A link() always has an href, like the <a href> it stands for (a same-page "#" when it leads nowhere).
-      ...(tag === 'a' ? { href: new URL(spec.goes ?? '#', page.url).href } : {}),
       id: spec.id ?? '',
       innerText: spec.text ?? '',
       textContent: spec.text ?? '',
@@ -99,7 +108,9 @@ function realSnapshot(page: PageSpec, options: { scrollY?: number; maxElements?:
       setAttribute: () => {},
       checkVisibility: () => true,
       getBoundingClientRect: () => ({ width: 50, height: 20, top, bottom: top + 20, left: 10, right: 60 }),
-    });
+    };
+    if (tag === 'a') node.href = new URL(spec.goes ?? '#', page.url).href;
+    nodes.push(node);
   }
 
   const fakeWindow = {
@@ -181,7 +192,7 @@ test('the same description gives exactly what the real DOMCompressor returns, el
 
   assert.deepStrictEqual(fake, real);
   // Guard the guard: the page really exercises the interesting cases.
-  const snap = fake as DomSnapshot;
+  const snap = fake;
   assert.equal(snap.elementCount, 27);
   assert.ok(snap.elements.some((e) => e.expanded === undefined) && snap.elements.some((e) => e.expanded === false));
   assert.ok(snap.elementsText.includes('[off-screen]'));
@@ -231,16 +242,16 @@ const LISTING: PageSpec = {
   url: 'https://listing.test/',
   title: 'Listing',
   viewportHeight: 800,
-  pageHeight: 13000,
+  pageHeight: 13_000,
   elements: [
     ...Array.from({ length: 150 }, (_, i) => link(`Header ${i}`, undefined, { y: i * 20 })),
-    ...Array.from({ length: 150 }, (_, i) => link(`Product ${i}`, undefined, { y: 10000 + i * 20 })),
+    ...Array.from({ length: 150 }, (_, i) => link(`Product ${i}`, undefined, { y: 10_000 + i * 20 })),
   ],
 };
 
 test('scrolled to the products, the in-viewport product elements are listed first and the marker names the omitted count', () => {
-  const real = realSnapshot(LISTING, { scrollY: 10000 });
-  const fake = pageSnapshot(LISTING, { scrollY: 10000 });
+  const real = realSnapshot(LISTING, { scrollY: 10_000 });
+  const fake = pageSnapshot(LISTING, { scrollY: 10_000 });
   assert.deepStrictEqual(fake, real);
 
   const snap = real as DomSnapshot;
@@ -256,7 +267,7 @@ test('scrolled to the products, the in-viewport product elements are listed firs
 
 /** A name for number i made of letters only (0 is "q", 10 is "a"...), so that no two are the same after masking digits. */
 function letters(i: number): string {
-  return i.toString(26).replace(/\d/g, (d) => 'qrstuvwxyz'[Number(d)] ?? d);
+  return i.toString(26).replaceAll(/\d/g, (d) => 'qrstuvwxyz'[Number(d)] ?? d);
 }
 
 test('a page whose text is one string matches the real extractor for a plain text page', () => {
@@ -304,7 +315,8 @@ test('a page text that is a list is read whole, one line per piece, short pieces
 
 test('a page with fewer than 10 characters of text says so, like the real extractor', () => {
   for (const text of [undefined, '', '   ', 'Error 42', ['ab', 'c']] as Array<PageText | undefined>) {
-    const page: PageSpec = { url: 'https://empty.test/', pageHeight: 800, ...(text === undefined ? {} : { text }) };
+    const page: PageSpec = { url: 'https://empty.test/', pageHeight: 800 };
+    if (text !== undefined) page.text = text;
     const fake = pageSnapshot(page);
     assert.deepStrictEqual(fake, realSnapshot(page), JSON.stringify(text));
     assert.match(fake.pageText, /\[no readable text on this page\]$/);
@@ -315,14 +327,15 @@ test('a page with fewer than 10 characters of text says so, like the real extrac
 // The recorded snapshots of a real Chromium
 // ---------------------------------------------------------------------------------------------
 
-function recorded(name: string): Record<string, unknown> {
-  return JSON.parse(fs.readFileSync(new URL(`./fixtures/snapshots/${name}.json`, import.meta.url), 'utf8')) as Record<string, unknown>;
+function recorded(name: string): JsonObject {
+  return JSON.parse(fs.readFileSync(new URL(`./fixtures/snapshots/${name}.json`, import.meta.url), 'utf8')) as JsonObject;
 }
 
 /** What smoke.mjs --dump-snapshots writes: the snapshot without the locators the model never sees. */
-function forModel(snapshot: DomSnapshot): Record<string, unknown> {
+function forModel(snapshot: DomSnapshot): JsonObject {
   const { elements: _elements, ...rest } = snapshot;
-  return JSON.parse(JSON.stringify(rest)) as Record<string, unknown>;
+  const serialized = JSON.stringify(rest);
+  return JSON.parse(serialized) as JsonObject;
 }
 
 const STORE: PageSpec = {
@@ -427,7 +440,7 @@ const SHOP = 'https://shop.test/';
 const LAPTOPS = 'https://shop.test/laptops';
 const PRODUCT = 'https://shop.test/laptops/16';
 
-function shopPages(): PageSpec[] {
+function shopPages(): Array<PageSpec> {
   return [
     {
       url: SHOP,
@@ -462,18 +475,20 @@ interface Rig {
   updates: Array<[number, string | undefined]>;
 }
 
-function rig(startUrl = SHOP, pages: PageSpec[] = shopPages()): Rig {
+function rig(startUrl = SHOP, pages: Array<PageSpec> = shopPages()): Rig {
   const site = fakeDom({ pages });
   const fc = fakeChrome({ tabs: { list: [{ id: 101, url: startUrl }] }, dom: true });
   site.attach(fc, 101);
   const updates: Array<[number, string | undefined]> = [];
   fc.chrome.tabs.onUpdated.addListener((id: number, info: { status?: string }) => updates.push([id, info.status]));
+  const sendTabMessage = fc.chrome.tabs.sendMessage;
+  assert.ok(sendTabMessage);
   return {
     site,
     fc,
-    send: (message) => fc.chrome.tabs.sendMessage(101, message),
+    send: (message) => sendTabMessage(101, message) ?? Promise.resolve(null),
     landed: async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await new Promise<void>((resolve) => { setTimeout(resolve, 0); });
       await fc.settle();
     },
     updates,
@@ -481,15 +496,18 @@ function rig(startUrl = SHOP, pages: PageSpec[] = shopPages()): Rig {
 }
 
 const snapshotMessage = { action: 'GET_DOM_SNAPSHOT', payload: { showBadges: true } };
-const act = (payload: Record<string, unknown>) => ({ action: 'EXECUTE_ACTION', payload });
-const wire = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+const act = (payload: JsonObject) => ({ action: 'EXECUTE_ACTION', payload });
+const wire = <T>(value: T): T => {
+  const serialized = JSON.stringify(value);
+  return JSON.parse(serialized) as T;
+};
 
 test('GET_DOM_SNAPSHOT answers { success, data } with the snapshot of the page the tab is on', async () => {
   const r = rig();
   const answer = await r.send(snapshotMessage);
 
   assert.equal(answer.success, true);
-  assert.deepEqual(answer.data, wire(pageSnapshot(shopPages()[0]!)), 'what the engine gets over the message wire');
+  assert.deepEqual(answer.data, wire(pageSnapshot(shopPages()[0])), 'what the engine gets over the message wire');
   assert.equal(answer.data.title, 'Shop');
   assert.equal(r.site.reads.length, 1);
   assert.equal(r.site.reads[0]?.tabId, 101);
@@ -590,8 +608,20 @@ class HTMLInputElementStub {
 class HTMLTextAreaElementStub extends HTMLInputElementStub {}
 class InputEventStub extends Event {}
 
+interface TypableNode {
+  tagName: string;
+  style: JsonObject;
+  isContentEditable: boolean;
+  value?: string;
+  scrollIntoView(): void;
+  focus(): void;
+  dispatchEvent(): boolean;
+  closest(): null;
+  getAttribute(name: string): string | null;
+}
+
 /** A node with what doType, setFieldValue and describeElement touch, built from an element description. */
-function typableNode(spec: ElementSpec): Record<string, unknown> {
+function typableNode(spec: ElementSpec): TypableNode {
   const tag = spec.tag.toLowerCase();
   const attributes: Record<string, string> = {};
   if (spec.type) attributes.type = spec.type;
@@ -618,9 +648,9 @@ function typableNode(spec: ElementSpec): Record<string, unknown> {
 }
 
 /** What the real doType answers for typing `text` into an element like this one. */
-function realTypeReply(spec: ElementSpec, text: unknown, submit: unknown = false): unknown {
+function realTypeReply(spec: ElementSpec, text: unknown, submit: unknown = false) {
   const node = typableNode(spec);
-  const fakeWindow: Record<string, any> = {
+  const fakeWindow = {
     domCompressor: { getElement: () => node, elements: [] },
     HTMLInputElement: HTMLInputElementStub,
     HTMLTextAreaElement: HTMLTextAreaElementStub,
@@ -635,7 +665,7 @@ function realTypeReply(spec: ElementSpec, text: unknown, submit: unknown = false
 }
 
 /** What the fake content script answers for the same element, alone on a page. */
-async function fakeTypeReply(spec: ElementSpec, text: unknown, submit?: unknown): Promise<unknown> {
+async function fakeTypeReply(spec: ElementSpec, text: JsonValue | undefined, submit?: JsonValue) {
   const r = rig('https://fields.test/', [{ url: 'https://fields.test/', title: 'Fields', elements: [spec] }]);
   await r.send(snapshotMessage);
   return r.send(act({ action: 'type', element_id: 1, text, submit }));
@@ -667,7 +697,8 @@ for (const [name, spec, typable] of TYPE_CASES) {
 }
 
 test('type with a missing or odd text answers what the real doType answers (a missing text is quoted as "undefined")', async () => {
-  for (const [name, spec] of TYPE_CASES.filter(([, , typable]) => typable).map(([label, el]) => [label, el] as const)) {
+  for (const [name, spec, typable] of TYPE_CASES) {
+    if (!typable) continue;
     for (const text of [undefined, null, 5, 0, true, false, '', ['a', 'b']]) {
       const real = realTypeReply(spec, text);
       assert.deepEqual(await fakeTypeReply(spec, text), real, `${name}, text ${JSON.stringify(text)}`);
@@ -706,7 +737,7 @@ test('typing into a checkbox sets its value like the real code and does not tick
 });
 
 test('a click flips a checkbox, and a disabled button does nothing but still answers', async () => {
-  const pages: PageSpec[] = [{ url: SHOP, elements: [input('checkbox', { label: 'Newsletter' }), button('Buy', { disabled: true, goes: LAPTOPS })] }, { url: LAPTOPS }];
+  const pages: Array<PageSpec> = [{ url: SHOP, elements: [input('checkbox', { label: 'Newsletter' }), button('Buy', { disabled: true, goes: LAPTOPS })] }, { url: LAPTOPS }];
   const r = rig(SHOP, pages);
   await r.send(snapshotMessage);
 
@@ -721,7 +752,7 @@ test('a click flips a checkbox, and a disabled button does nothing but still ans
 });
 
 test('the label a reply quotes is the first of aria-label, placeholder, text, name and value, cut at 48 characters', async () => {
-  const pages: PageSpec[] = [
+  const pages: Array<PageSpec> = [
     {
       url: SHOP,
       elements: [
@@ -771,13 +802,34 @@ test('scroll moves the page by the real step, clamped to its ends, says how far,
   assert.equal((await r.send(snapshotMessage)).data.scrollState.scrollY, 0);
 });
 
+interface RealExecutorWindow {
+  domCompressor: { getElement: () => null; elements: Array<never> };
+  innerWidth: number;
+  innerHeight: number;
+  scrollX: number;
+  scrollY: number;
+  scrollBy(options: { top: number }): void;
+  getComputedStyle: () => { overflowY: string };
+  HTMLInputElement: typeof HTMLInputElementStub;
+  HTMLTextAreaElement: typeof HTMLTextAreaElementStub;
+  InputEvent: typeof InputEventStub;
+  KeyboardEvent: typeof Event;
+  MouseEvent: typeof Event;
+  CSS: { escape: (s: string) => string };
+}
+
+interface RealExecutorHandle {
+  run: (payload: JsonObject) => Promise<ExecuteActionResult | ScrollActionResponse | null>;
+  win: RealExecutorWindow;
+}
+
 /**
  * The real ActionExecutor on a stub window whose page scrolls (no inner panel), for the actions
  * that need no element: scrollBy moves scrollY like a browser, clamped to the page.
  */
-function realExecutor({ pageHeight = 5000, innerHeight = 800, scrollY = 0 } = {}): { run: (payload: Record<string, unknown>) => Promise<any>; win: Record<string, any> } {
+function realExecutor({ pageHeight = 5000, innerHeight = 800, scrollY = 0 } = {}): RealExecutorHandle {
   const root = { scrollHeight: pageHeight, clientHeight: innerHeight, getBoundingClientRect: () => ({ left: 0, top: 0, right: 1280, bottom: pageHeight }) };
-  const fakeWindow: Record<string, any> = {
+  const fakeWindow: RealExecutorWindow = {
     domCompressor: { getElement: () => null, elements: [] },
     innerWidth: 1280,
     innerHeight,
@@ -802,7 +854,13 @@ function realExecutor({ pageHeight = 5000, innerHeight = 800, scrollY = 0 } = {}
   };
   const executor = new ActionExecutor(fakeDocument as any, fakeWindow as any);
   // The message crosses the wire as JSON, so a missing value is a missing key.
-  return { run: (payload) => executor.execute(JSON.parse(JSON.stringify(payload))), win: fakeWindow };
+  return {
+    run: (payload) => {
+      const serialized = JSON.stringify(payload);
+      return executor.execute(JSON.parse(serialized));
+    },
+    win: fakeWindow,
+  };
 }
 
 test('scroll answers like the real content script: the same step, the same edges, the same reply', async () => {
@@ -861,7 +919,7 @@ test('read_page and wait answer like the real ones, and wait does not really wai
   const started = Date.now();
   assert.deepEqual(await r.send(act({ action: 'wait', amount: 30 })), { success: true, message: 'Waited 30s' });
   assert.deepEqual(await r.send(act({ action: 'wait' })), { success: true, message: 'Waited 1s' });
-  assert.ok(Date.now() - started < 2_000);
+  assert.ok(Date.now() - started < 2000);
 });
 
 test('an unknown verb gets the real "Unknown action" reply, not a test mistake', async () => {
@@ -874,12 +932,14 @@ test('navigationDelayMs holds the new page back that long', async () => {
   const site = fakeDom({ pages: shopPages(), navigationDelayMs: 40 });
   const fc = fakeChrome({ tabs: { list: [{ id: 101, url: SHOP }] }, dom: true });
   site.attach(fc, 101);
-  await fc.chrome.tabs.sendMessage(101, snapshotMessage);
-  await fc.chrome.tabs.sendMessage(101, act({ action: 'click', element_id: 1 }));
+  const sendTab = fc.chrome.tabs.sendMessage;
+  assert.ok(sendTab);
+  await sendTab(101, snapshotMessage);
+  await sendTab(101, act({ action: 'click', element_id: 1 }));
 
-  await new Promise((resolve) => setTimeout(resolve, 5));
+  await new Promise<void>((resolve) => { setTimeout(resolve, 5); });
   assert.equal(fc.tabs.get(101)?.url, SHOP);
-  await new Promise((resolve) => setTimeout(resolve, 80));
+  await new Promise<void>((resolve) => { setTimeout(resolve, 80); });
   assert.equal(fc.tabs.get(101)?.url, LAPTOPS);
 });
 
@@ -904,7 +964,7 @@ test('a tab on a URL with no declared page throws with the fix, and is kept as a
 });
 
 test('a link to a page that was not declared throws when it is clicked, and so does navigate', async () => {
-  const pages: PageSpec[] = [{ url: SHOP, elements: [link('Elsewhere', 'https://elsewhere.test/'), link('Home')] }];
+  const pages: Array<PageSpec> = [{ url: SHOP, elements: [link('Elsewhere', 'https://elsewhere.test/'), link('Home')] }];
   const r = rig(SHOP, pages);
   await r.send(snapshotMessage);
 
@@ -917,7 +977,7 @@ test('a link to a page that was not declared throws when it is clicked, and so d
 });
 
 test('typing into a <select> is not simulated, and says how to script it', async () => {
-  const pages: PageSpec[] = [{ url: SHOP, elements: [{ tag: 'select', label: 'Country' }] }];
+  const pages: Array<PageSpec> = [{ url: SHOP, elements: [{ tag: 'select', label: 'Country' }] }];
   const r = rig(SHOP, pages);
   await r.send(snapshotMessage);
 
@@ -944,12 +1004,16 @@ test('the elements of one tab do not leak into another', async () => {
   const fc = fakeChrome({ tabs: { list: [{ id: 101, url: SHOP }, { id: 102, url: SHOP }] }, dom: true });
   site.attach(fc, 101);
   site.attach(fc, 102);
-  await fc.chrome.tabs.sendMessage(101, snapshotMessage);
-  await fc.chrome.tabs.sendMessage(102, snapshotMessage);
-  await fc.chrome.tabs.sendMessage(101, act({ action: 'type', element_id: 2, text: 'only here' }));
+  const sendTab = fc.chrome.tabs.sendMessage;
+  assert.ok(sendTab);
+  await sendTab(101, snapshotMessage);
+  await sendTab(102, snapshotMessage);
+  await sendTab(101, act({ action: 'type', element_id: 2, text: 'only here' }));
 
-  assert.match((await fc.chrome.tabs.sendMessage(101, snapshotMessage)).data.elementsText, /value="only here"/);
-  assert.doesNotMatch((await fc.chrome.tabs.sendMessage(102, snapshotMessage)).data.elementsText, /only here/);
+  const tab101 = (await sendTab(101, snapshotMessage)) as { data: DomSnapshot };
+  const tab102 = (await sendTab(102, snapshotMessage)) as { data: DomSnapshot };
+  assert.match(tab101.data.elementsText, /value="only here"/);
+  assert.doesNotMatch(tab102.data.elementsText, /only here/);
   assert.deepEqual(site.reads.map((r) => r.tabId), [101, 102, 101, 102]);
 });
 
@@ -967,8 +1031,8 @@ test('elements of a page description are not changed by what the fake content sc
 });
 
 test('real domCompressor.getSnapshot() keys match fakeDom snapshot keys exactly', () => {
-  const real = realSnapshot(KITCHEN_SINK) as Record<string, unknown>;
-  const fake = pageSnapshot(KITCHEN_SINK) as unknown as Record<string, unknown>;
+  const real = realSnapshot(KITCHEN_SINK) as unknown as JsonObject;
+  const fake = pageSnapshot(KITCHEN_SINK) as unknown as JsonObject;
   const realKeys = Object.keys(real).sort();
   const fakeKeys = Object.keys(fake).sort();
   assert.deepStrictEqual(fakeKeys, realKeys);
@@ -979,7 +1043,7 @@ test('real domCompressor.getSnapshot() keys match fakeDom snapshot keys exactly'
   assert.equal(typeof real.domain, 'string');
   assert.ok((real.domain as string).length > 0, 'domain must be non-empty');
   assert.deepStrictEqual(real.shownRefs, real.refs, 'shownRefs must equal refs');
-  assert.deepStrictEqual(real.refs, (real.elements as any[]).map((e: any) => e.id), 'refs must match element ids');
+  assert.deepStrictEqual(real.refs, (real.elements as Array<any>).map((e: any) => e.id), 'refs must match element ids');
   assert.ok(real.scrollState && typeof real.scrollState === 'object', 'scrollState must exist');
 });
 

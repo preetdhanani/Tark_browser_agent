@@ -5,6 +5,8 @@ import { AgentRunner } from './runner/AgentRunner.ts';
 import { partialResultEntry } from './mcp/historyEntries.ts';
 import { callProvider, fetchAvailableModels, getFallbackModels } from './llm/index.ts';
 import { resolveEffortSupport } from './llm/effort.ts';
+import type { EffortLevel } from './llm/effort.ts';
+import type { LlmSettings } from './llm/types.ts';
 import { getEffectiveContextWindow, DEFAULT_CONTEXT_WINDOW } from './llm/models.ts';
 import { timeoutMsOf } from './llm/settings.ts';
 import { BUILTIN_PROVIDER_IDS } from '../shared/storage.ts';
@@ -12,25 +14,51 @@ import { Logger } from '../shared/logger.ts';
 import { BUILD_STAMP } from '../shared/build.ts';
 import { cdp } from './browser/cdp.ts';
 
-self.addEventListener('error', (event: Event) => {
-  const errEvent = event as ErrorEvent;
-  Logger.error('Background', '[UNCAUGHT_ERROR] Uncaught exception in service worker', errEvent.error || errEvent.message);
+self.addEventListener('error', (event: ErrorEvent) => {
+  Logger.error('Background', '[UNCAUGHT_ERROR] Uncaught exception in service worker', event.error || event.message);
 });
-self.addEventListener('unhandledrejection', (event: Event) => {
-  const rejEvent = event as PromiseRejectionEvent;
-  if (isGeminiStreamCut(rejEvent.reason)) {
-    rejEvent.preventDefault();
+self.addEventListener('unhandledrejection', (event: PromiseRejectionEvent) => {
+  if (isGeminiStreamCut(event.reason)) {
+    event.preventDefault();
     Logger.info('Background', '[GEMINI_STREAM_CUT] Ignored the Google SDK\'s unhandled rejection of a cut stream: the call itself already failed and was logged.');
     return;
   }
-  Logger.error('Background', '[UNHANDLED_REJECTION] Unhandled promise rejection in service worker', rejEvent.reason);
+  Logger.error('Background', '[UNHANDLED_REJECTION] Unhandled promise rejection in service worker', event.reason);
 });
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-function defaultIdleState(): Record<string, unknown> {
+interface DefaultIdleState {
+  status: string;
+  stepCount: number;
+  task: string;
+  history: Array<never>;
+  planSteps: Array<never>;
+  currentPhase: string;
+  pauseReason: null;
+  pendingApproval: null;
+  pendingConfirm: null;
+  stateVersion: number;
+  bootId: string;
+  tarkGroupId: null;
+  effort: null;
+  effortProfile: null;
+  runStats: null;
+  chatId: null;
+  context: {
+    used: number;
+    window: number;
+    windowSource: string;
+    estimated: boolean;
+    summarizedTurns: number;
+    hasEarlierTurn: boolean;
+    compacting: boolean;
+  };
+}
+
+function defaultIdleState(): DefaultIdleState {
   return {
     status: 'idle',
     stepCount: 0,
@@ -63,6 +91,7 @@ interface PendingChildTab {
   session: BackgroundSession;
   groupPromise: Promise<number | null>;
   resolve: (tabId: number | null) => void;
+  isCancelled: () => boolean;
 }
 
 const sessions = new Map<number, BackgroundSession>();
@@ -91,25 +120,32 @@ function adoptTabIntoSession(session: BackgroundSession, tabId?: number | null):
 
 const START_URL = 'https://www.google.com';
 
+interface SessionRef {
+  current: BackgroundSession | undefined;
+}
+
 function getOrCreateSession(tabId: number, windowId?: number): BackgroundSession {
   const existing = sessions.get(tabId);
   if (existing) return existing;
 
-  let session: BackgroundSession | undefined;
+  const sessionRef: SessionRef = { current: undefined };
   const engine = new AgentRunner(tabId, windowId, {
     onTabAdopted: (adoptedId) => {
-      if (!session) return;
-      adoptTabIntoSession(session, adoptedId);
+      const current = sessionRef.current;
+      if (!current) return;
+      adoptTabIntoSession(current, adoptedId);
       setPanelVisibility(adoptedId, true);
     },
     onTabReleased: (releasedId) => {
-      if (!session || releasedId === session.ownerTabId) return;
-      if (sessions.get(releasedId) === session) sessions.delete(releasedId);
+      const current = sessionRef.current;
+      if (!current || releasedId === current.ownerTabId) return;
+      if (sessions.get(releasedId) === current) sessions.delete(releasedId);
       setPanelVisibility(releasedId, false);
     },
     isGroupClaimed: (groupId) => {
+      const current = sessionRef.current;
       for (const other of new Set(sessions.values())) {
-        if (session && other === session) continue;
+        if (current && other === current) continue;
         for (const gid of other.engine.tarkGroupIds.values()) {
           if (gid === groupId) return true;
         }
@@ -117,7 +153,8 @@ function getOrCreateSession(tabId: number, windowId?: number): BackgroundSession
       return false;
     }
   });
-  session = { engine, ports: new Set<chrome.runtime.Port>(), lastBroadcastHadNoListeners: false, ownerTabId: tabId };
+  const session: BackgroundSession = { engine, ports: new Set<chrome.runtime.Port>(), lastBroadcastHadNoListeners: false, ownerTabId: tabId };
+  sessionRef.current = session;
   sessions.set(tabId, session);
 
   const created = session;
@@ -181,13 +218,23 @@ function moveSessionToReplacedTab(addedTabId: number, removedTabId: number): voi
   Logger.info('Background', `[TAB_REPLACED] Chrome replaced tab [${removedTabId}] with tab [${addedTabId}]; its session moved with it.`);
 }
 
+function toTabPromise(result: void | PromiseLike<chrome.tabs.Tab | undefined>): PromiseLike<chrome.tabs.Tab | undefined> | null {
+  if (result && typeof result === 'object' && typeof result.then === 'function') {
+    return result;
+  }
+  return null;
+}
+
 function tabStillExists(tabId: number): Promise<boolean> {
   return new Promise((resolve) => {
-    if (typeof chrome === 'undefined' || !chrome.tabs?.get) return resolve(true);
-    const maybePromise: any = chrome.tabs.get(tabId, (t: chrome.tabs.Tab | undefined) => {
+    if (typeof chrome === 'undefined' || !chrome.tabs?.get) {
+      resolve(true);
+      return;
+    }
+    const maybePromise = toTabPromise(chrome.tabs.get(tabId, (t: chrome.tabs.Tab | undefined) => {
       resolve(Boolean(t) && !lastRuntimeError());
-    });
-    if (maybePromise && typeof maybePromise.then === 'function') {
+    }));
+    if (maybePromise) {
       maybePromise.then((t: chrome.tabs.Tab | undefined) => resolve(Boolean(t)), () => resolve(false));
     }
   });
@@ -237,10 +284,15 @@ Logger.setBroadcastCallback((logEntry: unknown) => {
 });
 
 
-// Chrome's default panel path is browser-wide; this app scopes the panel per tab.
-if (typeof chrome !== 'undefined' && chrome.sidePanel && chrome.sidePanel.setPanelBehavior) {
-  chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: false }).catch(() => {});
+function initSidePanelBehavior(): void {
+  if (typeof chrome !== 'undefined' && chrome.sidePanel && chrome.sidePanel.setPanelBehavior) {
+    chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: false }).catch((error: unknown) => {
+      Logger.debug('Background', '[SIDEPANEL_BEHAVIOR_ERROR] setPanelBehavior rejected', error);
+    });
+  }
 }
+
+initSidePanelBehavior();
 
 if (typeof chrome !== 'undefined' && chrome.action && chrome.action.onClicked) {
   chrome.action.onClicked.addListener((tab: chrome.tabs.Tab) => {
@@ -249,9 +301,8 @@ if (typeof chrome !== 'undefined' && chrome.action && chrome.action.onClicked) {
     setPanelVisibility(tab.id, true);
 
     if (chrome.sidePanel && chrome.sidePanel.open) {
-      // Chrome accepts open() only while the click gesture remains synchronous.
-      chrome.sidePanel.open({ tabId: tab.id }).catch((err: unknown) => {
-        Logger.warn('Background', '[SIDEPANEL_OPEN_FAILED] chrome.sidePanel.open() was rejected', err);
+      chrome.sidePanel.open({ tabId: tab.id }).catch((error: unknown) => {
+        Logger.warn('Background', '[SIDEPANEL_OPEN_FAILED] chrome.sidePanel.open() was rejected', error);
       });
     }
 
@@ -288,17 +339,17 @@ if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onConnect)
       });
     }
 
-    (async () => {
+    void (async () => {
       try {
         await session.engine.restorePromise;
-      } catch (err) {
-        Logger.warn('Background', '[PORT_CONNECT] Session restore failed; proceeding with a clean state', err);
+      } catch (error) {
+        Logger.warn('Background', '[PORT_CONNECT] Session restore failed; proceeding with a clean state', error);
       }
 
       try {
         port.postMessage({ type: 'STATE_UPDATE', payload: session.engine.getState() });
-      } catch (err) {
-        Logger.warn('Background', 'Failed sending initial state update on port connect', err);
+      } catch (error) {
+        Logger.warn('Background', 'Failed sending initial state update on port connect', error);
       }
     })();
 
@@ -318,9 +369,9 @@ export function broadcastToSession(session: BackgroundSession, type: string, pay
   for (const port of Array.from(session.ports)) {
     try {
       port.postMessage({ type, payload });
-    } catch (err) {
+    } catch (error) {
       session.ports.delete(port);
-      const errMsg = errorText(err);
+      const errMsg = errorText(error);
       Logger.debugSilent('Background', `[BROADCAST_ERROR] Dropped a dead sidepanel port for tab [${session.engine.sessionId}] while sending "${type}": ${errMsg}. Active ports for this tab: ${session.ports.size}`);
     }
   }
@@ -341,8 +392,7 @@ function broadcastToAllSidepanels(type: string, payload: unknown): void {
 }
 
 const KEEPALIVE_ALARM_NAME = 'tark_keepalive';
-// Chrome may terminate an MV3 worker while it awaits model work.
-const KEEPALIVE_INTERVAL_MS = 20000;
+const KEEPALIVE_INTERVAL_MS = 20_000;
 let keepaliveIntervalId: ReturnType<typeof setInterval> | null = null;
 
 function anySessionActive(): boolean {
@@ -352,6 +402,12 @@ function anySessionActive(): boolean {
   return false;
 }
 
+function tryUnref(timer: number | { unref?: () => void }): void {
+  if (typeof timer === 'object' && timer !== null && typeof timer.unref === 'function') {
+    timer.unref();
+  }
+}
+
 function syncKeepaliveAlarm(): void {
   const shouldRun = anySessionActive();
 
@@ -359,13 +415,11 @@ function syncKeepaliveAlarm(): void {
     keepaliveIntervalId = setInterval(() => {
       try {
         chrome.runtime.getPlatformInfo(() => { void chrome.runtime.lastError; });
-      } catch (err) {
-        Logger.warn('Background', '[KEEPALIVE] Idle-timer ping failed', err);
+      } catch (error) {
+        Logger.warn('Background', '[KEEPALIVE] Idle-timer ping failed', error);
       }
     }, KEEPALIVE_INTERVAL_MS);
-    if (typeof (keepaliveIntervalId as any)?.unref === 'function') {
-      (keepaliveIntervalId as any).unref();
-    }
+    tryUnref(keepaliveIntervalId);
     Logger.debug('Background', '[KEEPALIVE_ON] A task is active somewhere - holding the service worker awake.');
   } else if (!shouldRun && keepaliveIntervalId !== null) {
     clearInterval(keepaliveIntervalId);
@@ -381,13 +435,13 @@ function syncKeepaliveAlarm(): void {
           Logger.warn('Background', '[KEEPALIVE] Could not read keepalive alarm', chrome.runtime.lastError.message);
           return;
         }
-        if (!alarm) chrome.alarms.create(KEEPALIVE_ALARM_NAME, { periodInMinutes: 0.5 });
+        if (!alarm) void chrome.alarms.create(KEEPALIVE_ALARM_NAME, { periodInMinutes: 0.5 });
       });
     } else {
-      chrome.alarms.clear(KEEPALIVE_ALARM_NAME);
+      void chrome.alarms.clear(KEEPALIVE_ALARM_NAME);
     }
-  } catch (err) {
-    Logger.warn('Background', '[KEEPALIVE] Could not sync keepalive alarm', err);
+  } catch (error) {
+    Logger.warn('Background', '[KEEPALIVE] Could not sync keepalive alarm', error);
   }
 }
 
@@ -405,7 +459,7 @@ function tabsInUse(): Set<number> {
 if (typeof chrome !== 'undefined' && chrome.alarms) {
   chrome.alarms.onAlarm.addListener((alarm: chrome.alarms.Alarm) => {
     if (alarm.name === 'tarka_keepalive') {
-      chrome.alarms.clear('tarka_keepalive');
+      void chrome.alarms.clear('tarka_keepalive');
       return;
     }
     if (alarm.name === KEEPALIVE_ALARM_NAME) {
@@ -433,10 +487,11 @@ function finalizePendingChild(
   tabId: number,
   session: BackgroundSession,
   groupPromise: Promise<number | null>,
-  resolve: (id: number | null) => void
+  resolve: (id: number | null) => void,
+  isCancelled: () => boolean
 ): void {
   void groupPromise.then((gid) => {
-    if (!sessions.has(tabId) || session.engine.status !== 'running') {
+    if (isCancelled() || !sessions.has(tabId) || session.engine.status !== 'running') {
       resolve(null);
       return;
     }
@@ -478,14 +533,23 @@ if (typeof chrome !== 'undefined' && chrome.tabs) {
 
       const groupPromise = session.engine.ensureTarkGroup(childId, tab.windowId).catch(() => null);
       const initialUrl = tab.url || tab.pendingUrl || '';
+      let cancelled = false;
+      let resolveReady: (id: number | null) => void = () => undefined;
       const ready = new Promise<number | null>((resolve) => {
+        resolveReady = resolve;
         if (isValidWebTab({ url: initialUrl })) {
-          finalizePendingChild(childId, session, groupPromise, resolve);
+          finalizePendingChild(childId, session, groupPromise, resolve, () => cancelled);
         } else {
-          pendingChildTabs.set(childId, { session, groupPromise, resolve });
+          pendingChildTabs.set(childId, { session, groupPromise, resolve, isCancelled: () => cancelled });
         }
       });
-      session.engine.recordChildTab(childId, ready);
+      const cancel = () => {
+        if (cancelled) return;
+        cancelled = true;
+        pendingChildTabs.delete(childId);
+        resolveReady(null);
+      };
+      session.engine.recordChildTab(childId, ready, cancel);
     });
   }
 
@@ -496,7 +560,7 @@ if (typeof chrome !== 'undefined' && chrome.tabs) {
       const url = changeInfo.url || updatedTab?.url || updatedTab?.pendingUrl || '';
       if (isValidWebTab({ url })) {
         pendingChildTabs.delete(tabId);
-        finalizePendingChild(tabId, pending.session, pending.groupPromise, pending.resolve);
+        finalizePendingChild(tabId, pending.session, pending.groupPromise, pending.resolve, pending.isCancelled);
       } else if (changeInfo.status === 'complete' && url && url !== 'about:blank') {
         pendingChildTabs.delete(tabId);
         pending.resolve(null);
@@ -537,17 +601,51 @@ if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged)
   });
 }
 
+interface IncomingPayload extends LlmSettings {
+  source?: string;
+  message?: string;
+  stack?: string;
+  forceRefresh?: boolean;
+  prompt?: string;
+  effort?: EffortLevel;
+  autoApprove?: boolean;
+  decision?: 'approve' | 'reject';
+  remember?: 'site';
+  imageId?: string;
+  sessionId?: string;
+}
+
+interface IncomingMessage {
+  action?: string;
+  tabId?: number | null;
+  payload?: IncomingPayload;
+}
+
+interface FetchMeta {
+  filteredCount?: number;
+}
+
+function errorStatusOf(error: unknown): number | undefined {
+  if (typeof error === 'object' && error !== null && 'status' in error && typeof error.status === 'number') {
+    return error.status;
+  }
+  return undefined;
+}
+
+type BackgroundSendResponse = (response?: unknown) => void;
+
 if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
-  chrome.runtime.onMessage.addListener((request: any, sender: chrome.runtime.MessageSender, sendResponse: (response?: any) => void) => {
+  chrome.runtime.onMessage.addListener((request: IncomingMessage | undefined, sender: chrome.runtime.MessageSender, sendResponse: BackgroundSendResponse) => {
     let handled: boolean;
     try {
       handled = routeMessage(request, sender, sendResponse);
-    } catch (err) {
-      Logger.error('Background', `[MESSAGE_ROUTER_ERROR] Uncaught exception handling action [${request?.action}]`, err);
+    } catch (error) {
+      Logger.error('Background', `[MESSAGE_ROUTER_ERROR] Uncaught exception handling action [${request?.action}]`, error);
       try {
-        const errMsg = errorText(err);
+        const errMsg = errorText(error);
         sendResponse({ success: false, error: `Internal error: ${errMsg}` });
-      } catch (_) {
+      } catch {
+        return false;
       }
       return false;
     }
@@ -556,9 +654,9 @@ if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage)
 }
 
 function routeMessage(
-  request: any,
+  request: IncomingMessage | undefined,
   sender: chrome.runtime.MessageSender,
-  sendResponse: (response?: any) => void
+  sendResponse: BackgroundSendResponse
 ): boolean {
   const { action, payload } = request || {};
 
@@ -574,14 +672,14 @@ function routeMessage(
       sendResponse({ success: false, error: `Provider ${providerId ? `"${providerId}" ` : ''}is not configured for a model fetch. Open Settings and pick or add a provider.`, models: [] });
       return true;
     }
-    const forceRefresh = !!payload?.forceRefresh;
-    const fetchMeta: { filteredCount?: number } = {};
+    const forceRefresh = Boolean(payload?.forceRefresh);
+    const fetchMeta: FetchMeta = {};
     fetchAvailableModels(payload, forceRefresh, fetchMeta)
       .then((models) => sendResponse({ success: true, models, filteredCount: fetchMeta.filteredCount }))
-      .catch((err) => {
-        const savedCustom = payload?.customProviders?.[payload?.provider]?.models;
+      .catch((error: unknown) => {
+        const savedCustom = payload?.customProviders?.[providerId]?.models;
         const fallbacks = Array.isArray(savedCustom) ? savedCustom : getFallbackModels(providerId);
-        sendResponse({ success: false, error: errorText(err), status: (err as { status?: number })?.status, models: fallbacks });
+        sendResponse({ success: false, error: errorText(error), status: errorStatusOf(error), models: fallbacks });
       });
     return true;
   }
@@ -594,35 +692,41 @@ function routeMessage(
   if (action === 'GET_EFFORT_SUPPORT') {
     resolveEffortSupport(payload || {})
       .then((support) => sendResponse({ success: true, support }))
-      .catch((err) => sendResponse({ success: false, error: errorText(err) }));
+      .catch((error: unknown) => sendResponse({ success: false, error: errorText(error) }));
     return true;
   }
 
   if (action === 'GET_CONTEXT_WINDOW') {
     getEffectiveContextWindow(payload || {})
       .then((window) => sendResponse({ success: true, window }))
-      .catch((err) => sendResponse({ success: false, error: errorText(err) }));
+      .catch((error: unknown) => sendResponse({ success: false, error: errorText(error) }));
     return true;
   }
 
   if (action === 'TEST_PROVIDER') {
-    const probeTimeoutMs = timeoutMsOf(payload || {});
+    const probeSettings: LlmSettings = payload || {};
+    const probeTimeoutMs = timeoutMsOf(probeSettings);
     const probeSignal = typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(probeTimeoutMs) : undefined;
     const startedAt = Date.now();
     callProvider(
-      payload?.provider,
-      payload,
+      probeSettings.provider ?? 'gemini',
+      probeSettings,
       [{ role: 'user', content: 'Reply with the single word: ok' }],
       'You are a connection test. Reply with the single word: ok.',
       { signal: probeSignal }
     )
       .then((reply) => sendResponse({ success: true, reply: reply.slice(0, 200), latencyMs: Date.now() - startedAt }))
-      .catch((err) => sendResponse({ success: false, error: errorText(err), latencyMs: Date.now() - startedAt }));
+      .catch((error: unknown) => sendResponse({ success: false, error: errorText(error), latencyMs: Date.now() - startedAt }));
     return true;
   }
 
   if (action === 'CLEAR_LOGS') {
-    Logger.clearLogs();
+    const requestedTabId = request?.tabId;
+    if (requestedTabId !== undefined && requestedTabId !== null) {
+      Logger.clearSessionLogs(String(requestedTabId));
+    } else {
+      Logger.clearLogs();
+    }
     sendResponse({ success: true });
     return true;
   }
@@ -641,16 +745,21 @@ function routeMessage(
     'LOAD_CHAT'
   ]);
 
-  if (TAB_ACTIONS.has(action)) {
-    const targetTabId: number | null = request.tabId != null
+  if (action && TAB_ACTIONS.has(action)) {
+    const targetTabId: number | null = request?.tabId !== undefined && request?.tabId !== null
       ? request.tabId
       : (sender?.tab?.id !== undefined ? sender.tab.id : (sessions.size > 0 ? (sessions.keys().next().value ?? 0) : null));
 
     if (targetTabId === null) {
       if (action === 'GET_AGENT_STATE') {
-        Logger.logsRestored().then(() => {
-          sendResponse({ ...defaultIdleState(), logs: Logger.getLogsHistory() });
-        });
+        Logger.logsRestored()
+          .then(() => {
+            sendResponse({ ...defaultIdleState(), logs: Logger.getLogsHistory() });
+          })
+          .catch((error: unknown) => {
+            Logger.warn('Background', '[GET_AGENT_STATE] logsRestored failed', error);
+            sendResponse({ ...defaultIdleState(), logs: Logger.getLogsHistory() });
+          });
         return true;
       }
       Logger.warn('Background', `[TAB_ACTION] ${action} without a tab id and without any open session: refused.`);
@@ -662,10 +771,15 @@ function routeMessage(
     const runner = session.engine;
 
     if (action === 'GET_AGENT_STATE') {
-      Promise.all([Logger.logsRestored(), runner.restorePromise.catch(() => {})]).then(() => {
-        sendResponse({ ...runner.getState(), logs: Logger.getLogsHistory() });
-        void runner.refreshContext();
-      });
+      Promise.all([Logger.logsRestored(), runner.restorePromise.catch(() => {})])
+        .then(() => {
+          sendResponse({ ...runner.getState(), logs: Logger.getLogsForSession(String(runner.ownerTabId)) });
+          void runner.refreshContext();
+        })
+        .catch((error: unknown) => {
+          Logger.warn('Background', '[GET_AGENT_STATE] restore failed', error);
+          sendResponse({ ...runner.getState(), logs: Logger.getLogsForSession(String(runner.ownerTabId)) });
+        });
       return true;
     }
 
@@ -676,7 +790,7 @@ function routeMessage(
         return true;
       }
       runner.compactChat()
-        .then((result) => sendResponse(result), (err) => sendResponse({ success: false, error: errorText(err) }))
+        .then((result) => sendResponse(result), (error: unknown) => sendResponse({ success: false, error: errorText(error) }))
         .finally(() => runner.releaseTaskClaim());
       return true;
     }
@@ -699,15 +813,15 @@ function routeMessage(
             runner.releaseTaskClaim();
             throw new Error('No automatable tab found. Tark cannot script Chrome\'s internal pages (chrome://…) - open a normal website such as https://google.com and try again.');
           }
-          runner.startTask(payload.prompt, tab.id, payload.effort, payload.autoApprove ?? true).catch((err) => {
-            Logger.error('Background', '[START_TASK_ERROR] Uncaught exception starting task', err);
+          runner.startTask(payload?.prompt || '', tab.id, payload?.effort, payload?.autoApprove ?? true).catch((error: unknown) => {
+            Logger.error('Background', '[START_TASK_ERROR] Uncaught exception starting task', error);
           });
           sendResponse({ success: true, tabId: tab.id, tabUrl: tab.url, tabTitle: tab.title });
         })
-        .catch((err) => {
+        .catch((error: unknown) => {
           runner.releaseTaskClaim();
-          Logger.error('Background', 'Failed to start task', err);
-          sendResponse({ success: false, error: errorText(err) });
+          Logger.error('Background', 'Failed to start task', error);
+          sendResponse({ success: false, error: errorText(error) });
         });
       return true;
     }
@@ -728,17 +842,20 @@ function routeMessage(
     }
 
     const replyWhenDone = (work: Promise<unknown>): true => {
-      work.then(() => sendResponse({ success: true }), (err) => sendResponse({ success: false, error: errorText(err) }));
+      work.then(() => sendResponse({ success: true }), (error: unknown) => sendResponse({ success: false, error: errorText(error) }));
       return true;
     };
 
     if (action === 'APPROVE_PLAN') return replyWhenDone(runner.approvePlan(payload));
-    if (action === 'CONFIRM_ACTION') return replyWhenDone(Promise.resolve(runner.confirmAction(payload?.decision, payload?.remember)));
+    if (action === 'CONFIRM_ACTION') {
+      const decision = payload?.decision === 'approve' ? 'approve' : 'reject';
+      return replyWhenDone(Promise.resolve(runner.confirmAction(decision, payload?.remember)));
+    }
 
     if (action === 'GET_SCREENSHOT') {
       runner.getScreenshot(String(payload?.imageId || '')).then((held) => {
         sendResponse(held ? { success: true, data: held.data, mediaType: held.mediaType } : { success: false, error: 'That picture is no longer kept.' });
-      }, (err) => sendResponse({ success: false, error: errorText(err) }));
+      }, (error: unknown) => sendResponse({ success: false, error: errorText(error) }));
       return true;
     }
 
@@ -755,7 +872,7 @@ function routeMessage(
         sendResponse({ success: false, error: 'This chat is open in another tab. Start a new chat there first, or keep working on it in that tab.' });
         return true;
       }
-      runner.loadChat(chatId).then(sendResponse, (err) => sendResponse({ success: false, error: errorText(err) }));
+      runner.loadChat(chatId).then(sendResponse, (error: unknown) => sendResponse({ success: false, error: errorText(error) }));
       return true;
     }
   }
@@ -767,7 +884,10 @@ function routeMessage(
 
 function activateTab(tabId: number): Promise<void> {
   return new Promise((resolve) => {
-    if (typeof chrome === 'undefined' || !chrome.tabs || !chrome.tabs.update) return resolve();
+    if (typeof chrome === 'undefined' || !chrome.tabs || !chrome.tabs.update) {
+      resolve();
+      return;
+    }
     chrome.tabs.update(tabId, { active: true }, () => {
       lastRuntimeError();
       resolve();
@@ -775,8 +895,8 @@ function activateTab(tabId: number): Promise<void> {
   });
 }
 
-function sessionTabIds(session: BackgroundSession): number[] {
-  const ids: number[] = [];
+function sessionTabIds(session: BackgroundSession): Array<number> {
+  const ids: Array<number> = [];
   for (const [tabId, s] of sessions.entries()) {
     if (s === session && typeof tabId === 'number') ids.push(tabId);
   }
@@ -788,12 +908,15 @@ async function getActiveTab(session: BackgroundSession, requestingTabId?: number
 
   try {
     await session.engine.restorePromise;
-  } catch (err) {
-    Logger.warn('Background', '[TAB_PICK] Session restore failed; picking a tab from a clean state', err);
+  } catch (error) {
+    Logger.warn('Background', '[TAB_PICK] Session restore failed; picking a tab from a clean state', error);
   }
 
   const candidates = await Promise.all(sessionTabIds(session).map((id) => new Promise<chrome.tabs.Tab | null>((resolve) => {
-    if (typeof chrome === 'undefined' || !chrome.tabs || !chrome.tabs.get) return resolve(null);
+    if (typeof chrome === 'undefined' || !chrome.tabs || !chrome.tabs.get) {
+      resolve(null);
+      return;
+    }
     chrome.tabs.get(id, (t) => { lastRuntimeError(); resolve(t || null); });
   })));
   const live = candidates.filter((t): t is chrome.tabs.Tab => Boolean(t));
@@ -815,8 +938,8 @@ async function getActiveTab(session: BackgroundSession, requestingTabId?: number
     Logger.debug('Background', `[TAB_REUSED] The session's tab [${focusedTabId}] (${focused.url}) is an empty page, so this task runs in it rather than opening another tab beside it.`);
     try {
       await session.engine.ensureTarkGroup(focusedTabId, focused.windowId);
-    } catch (err) {
-      Logger.warn('Background', '[TAB_SANDBOX_ERROR] Could not group the reused tab', err);
+    } catch (error) {
+      Logger.warn('Background', '[TAB_SANDBOX_ERROR] Could not group the reused tab', error);
     }
     setPanelVisibility(focusedTabId, true);
     await new Promise<void>((resolve) => {
@@ -843,7 +966,22 @@ async function getActiveTab(session: BackgroundSession, requestingTabId?: number
         resolve(t);
       });
     } else {
-      resolve({ id: 999, url: START_URL } as chrome.tabs.Tab);
+      resolve({
+        id: 999,
+        index: 0,
+        windowId: 1,
+        highlighted: false,
+        active: true,
+        pinned: false,
+        incognito: false,
+        selected: false,
+        discarded: false,
+        autoDiscardable: true,
+        groupId: -1,
+        frozen: false,
+        lastAccessed: 0,
+        url: START_URL
+      } satisfies chrome.tabs.Tab);
     }
   });
 
@@ -855,8 +993,8 @@ async function getActiveTab(session: BackgroundSession, requestingTabId?: number
   if (typeof newTab.id === 'number') {
     try {
       await session.engine.ensureTarkGroup(newTab.id, newTab.windowId);
-    } catch (err) {
-      Logger.warn('Background', '[TAB_SANDBOX_ERROR] Could not group the freshly opened tab', err);
+    } catch (error) {
+      Logger.warn('Background', '[TAB_SANDBOX_ERROR] Could not group the freshly opened tab', error);
     }
     setPanelVisibility(newTab.id, true);
     await activateTab(newTab.id);

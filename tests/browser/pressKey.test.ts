@@ -9,6 +9,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fakeChrome } from '../helpers/fakeChrome.ts';
+import type { DebuggerOptions } from '../helpers/fakeChrome.ts';
 import { CDPManager } from '../../src/background/browser/cdp.ts';
 import { InputDispatcher, resolveKey, KEY_MODIFIER_BITS } from '../../src/background/browser/input.ts';
 
@@ -23,19 +24,20 @@ function detail(focusText: string | null, editable = true) {
 
 function setup({ focus = { label: 'textbox "Code cell editor"', editable: true } as any, attach = undefined as any, fieldText = 'echo tark' } = {}) {
   const sent: Array<{ method: string; params: any }> = [];
-  const pageMessages: string[] = [];
+  const pageMessages: Array<string> = [];
   const record = (method: string) => (p: any) => { sent.push({ method, params: p }); return {}; };
+  const debuggerCfg: DebuggerOptions = {
+    commands: {
+      'Emulation.setFocusEmulationEnabled': {},
+      'Page.enable': {},
+      'Input.dispatchMouseEvent': record('Input.dispatchMouseEvent'),
+      'Input.dispatchKeyEvent': record('Input.dispatchKeyEvent'),
+      'Input.insertText': record('Input.insertText')
+    }
+  };
+  if (attach) debuggerCfg.attach = attach;
   const fc = fakeChrome({
-    debugger: {
-      ...(attach ? { attach } : {}),
-      commands: {
-        'Emulation.setFocusEmulationEnabled': {},
-        'Page.enable': {},
-        'Input.dispatchMouseEvent': record('Input.dispatchMouseEvent'),
-        'Input.dispatchKeyEvent': record('Input.dispatchKeyEvent'),
-        'Input.insertText': record('Input.insertText')
-      }
-    },
+    debugger: debuggerCfg,
     tabs: { list: [{ id: 101, url: 'https://example.com' }] },
     scripting: { executeScript: [{ result: 800 }] },
     dom: {
@@ -49,7 +51,7 @@ function setup({ focus = { label: 'textbox "Code cell editor"', editable: true }
     }
   });
   (globalThis as any).chrome = fc.chrome;
-  return { sent, pageMessages, keys: () => sent.filter((s) => s.method === 'Input.dispatchKeyEvent').map((s) => s.params) };
+  return { sent, pageMessages, keys: () => sent.flatMap((s) => (s.method === 'Input.dispatchKeyEvent' ? [s.params] : [])) };
 }
 
 const noSleep = { sleep: async () => {} };
@@ -83,7 +85,7 @@ test('resolveKey: Shift+Enter keeps its text, a Ctrl or Meta shortcut drops it a
     assert.equal(shiftEnter.modifiers, 8);
     assert.equal(shiftEnter.label, 'Shift+Enter');
   }
-  const cases: Array<[string, string[], string]> = [
+  const cases: Array<[string, Array<string>, string]> = [
     ['c', ['ctrl'], 'copy'], ['x', ['meta'], 'cut'], ['v', ['ctrl'], 'paste'],
     ['z', ['ctrl'], 'undo'], ['z', ['ctrl', 'shift'], 'redo'], ['y', ['ctrl'], 'redo'], ['a', ['meta'], 'selectAll']
   ];

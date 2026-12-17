@@ -28,9 +28,18 @@ import { installGlobals } from '../helpers/contentGlobals.ts';
 const EXECUTOR_ENTRY = new URL('../../src/content/actionExecutorEntry.ts', import.meta.url).href;
 const COMPRESSOR_ENTRY = new URL('../../src/content/domCompressorEntry.ts', import.meta.url).href;
 
+interface FakeEntryWindow {
+  ActionExecutor?: unknown;
+  actionExecutorInstance?: unknown;
+  actionExecutor?: unknown;
+  DOMCompressor?: unknown;
+  domCompressorInstance?: unknown;
+  domCompressor?: unknown;
+}
+
 /** A window that records what was put on it. */
-function fakeWindow() {
-  return {} as Record<string, unknown>;
+function fakeWindow(): FakeEntryWindow {
+  return {};
 }
 
 test('the action executor entry puts the class and a singleton on the window', async () => {

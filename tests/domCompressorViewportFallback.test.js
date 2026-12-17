@@ -26,7 +26,7 @@ function extractPageText(body, { scrollY, innerHeight = 800 }) {
 // A name for number i made of letters only (0 is "q", 10 is "a"...). The paragraphs below must not
 // differ only by a digit: extractPageText() collapses four or more lines in a row that do (see
 // tests/domCompressorRepeatedRuns.test.js), which would hide which of them were picked.
-const letters = (i) => i.toString(26).replace(/\d/g, (d) => 'qrstuvwxyz'[d]);
+const letters = (i) => i.toString(26).replaceAll(/\d/g, (d) => 'qrstuvwxyz'[d]);
 
 /** A paragraph at a viewport-relative top (getBoundingClientRect() is viewport-relative, so on screen is near 0). */
 const paragraph = (text, top) => el('p', { top, height: 20 }, text);

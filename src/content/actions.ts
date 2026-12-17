@@ -1,56 +1,184 @@
 
 import { formatFindMessage } from './domCompressor.ts';
+import type { FindElementsResult } from './domCompressor.ts';
 import { normalizePageText, pageTextPart, readRootOf, visibleText } from './pageText.ts';
 import { runScrollAction } from './scrollActions.ts';
-import { collectLinks, linksBlock, type PageLink } from './pageLinks.ts';
+import type { ScrollActionResponse, ScrollActionResult } from './scrollActions.ts';
+import { collectLinks, linksBlock } from './pageLinks.ts';
+import type { PageLink } from './pageLinks.ts';
 import { computeFieldKind, MASKED_FIELD_KINDS } from './perception.ts';
 import { REDACTED_MARKER } from './screenshotPrivacy.ts';
+import { isJsonObject } from '../shared/json.ts';
+import type { JsonObject, JsonValue } from '../shared/json.ts';
+
+export interface SetFieldValueResult {
+  success: boolean;
+  error?: string;
+}
+
+export interface ClickResult {
+  success: boolean;
+  label?: string;
+  message?: string;
+  error?: string;
+}
+
+export interface TypeResult {
+  success: boolean;
+  label?: string;
+  submitted?: boolean;
+  message?: string;
+  error?: string;
+}
+
+export interface ReadPageResultData {
+  pageText: string;
+  links: string;
+  note: string;
+  part: number;
+  parts: number;
+  hidesLines: boolean;
+}
+
+export interface FindResultData extends FindElementsResult {
+  docId?: string;
+}
+
+export interface ExecuteActionResult {
+  success: boolean;
+  label?: string;
+  submitted?: boolean;
+  message?: string;
+  error?: string;
+  result?: ReadPageResultData | ScrollActionResult | FindResultData;
+}
+
+export interface ActionPayload {
+  action?: JsonValue;
+  element_id?: JsonValue;
+  text?: JsonValue;
+  submit?: JsonValue;
+  mode?: JsonValue;
+  direction?: JsonValue;
+  amount?: JsonValue;
+  seconds?: JsonValue;
+  url?: JsonValue;
+  part?: JsonValue;
+  max_chars?: JsonValue;
+  frames?: JsonValue;
+  query?: JsonValue;
+  x?: JsonValue;
+  y?: JsonValue;
+  bottomQuietMs?: JsonValue;
+  maxMs?: JsonValue;
+  quietMs?: JsonValue;
+  delta?: JsonValue;
+  to?: JsonValue;
+}
 
 export interface ActionExecutionContext {
-  doc?: Document;
+  doc?: Document | null;
   win?: Window & typeof globalThis;
   resolveElement: (elementId: number | string) => Element | null;
-  highlightElement: (el: HTMLElement | null) => void;
+  highlightElement: (el: Element | null) => void;
   showClickEffect: (x: number, y: number) => void;
   animateCursor: (x: number, y: number) => void;
   describeElement: (el: Element | null) => string;
-  setFieldValue: (el: Element, text: unknown) => { success: boolean; error?: string };
-  doClick: (elementId: number | string) => any;
-  doType: (elementId: number | string, text: unknown, submit?: unknown, mode?: 'replace' | 'append' | 'insert') => any;
+  setFieldValue: (el: Element, text: unknown) => SetFieldValueResult;
+  doClick: (elementId: number | string) => ClickResult;
+  doType: (elementId: number | string, text: unknown, submit?: unknown, mode?: 'replace' | 'append' | 'insert') => TypeResult;
   framePathOf?: (frame: HTMLIFrameElement) => string | null;
 }
 
 export interface FrameText {
   origin: string;
   text: string;
-  links?: PageLink[];
+  links?: Array<PageLink>;
 }
 
-function frameLinks(frames: unknown): PageLink[] {
+function isPageLinkObj(v: JsonValue | PageLink | undefined): v is PageLink {
+  if (v === null || v === undefined || typeof v !== 'object' || Array.isArray(v)) return false;
+  return 'url' in v && typeof v.url === 'string'
+    && 'label' in v && typeof v.label === 'string'
+    && 'context' in v && typeof v.context === 'string';
+}
+
+function frameLinks(frames: JsonValue | Array<FrameText> | undefined): Array<PageLink> {
   if (!Array.isArray(frames)) return [];
-  return frames.flatMap((f: any) => (Array.isArray(f?.links) ? f.links : []))
-    .filter((l: any): l is PageLink => !!l && typeof l.url === 'string' && typeof l.label === 'string' && typeof l.context === 'string');
+  const out: Array<PageLink> = [];
+  for (const frame of frames) {
+    if (!frame || typeof frame !== 'object' || Array.isArray(frame) || !('links' in frame) || !Array.isArray(frame.links)) continue;
+    for (const link of frame.links) {
+      if (isPageLinkObj(link)) {
+        out.push({ label: link.label, context: link.context, url: link.url });
+      }
+    }
+  }
+  return out;
 }
 
-export function withFrameTexts(text: string, frames: unknown): string {
-  const list = Array.isArray(frames) ? frames.filter((f): f is FrameText => !!f && typeof f.text === 'string' && f.text.trim() !== '' && typeof f.origin === 'string') : [];
+export function withFrameTexts(text: string, frames: JsonValue | Array<FrameText> | undefined): string {
+  if (!Array.isArray(frames)) return text;
+  const list: Array<FrameText> = [];
+  for (const item of frames) {
+    if (isJsonObject(item) && typeof item.text === 'string' && item.text.trim() !== '' && typeof item.origin === 'string') {
+      list.push({ origin: item.origin, text: item.text });
+    }
+  }
   if (!list.length) return text;
   return [text, ...list.map((f) => `--- Embedded frame from ${f.origin} ---\n${f.text.trim()}`)].filter((part) => part.trim() !== '').join('\n\n');
 }
 
-const SafeKeyboardEvent = typeof KeyboardEvent !== 'undefined' ? KeyboardEvent : (Event as any);
-const SafeInputEvent = typeof InputEvent !== 'undefined' ? InputEvent : (Event as any);
+function isFocusableElement(el: Element): el is Element & { focus: () => void } {
+  return 'focus' in el && typeof el.focus === 'function';
+}
+
+function tryFocus(el: Element): boolean {
+  if (!isFocusableElement(el)) return false;
+  try {
+    el.focus();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function dispatchPointerEvents(el: Element, PointerEventCtor: typeof PointerEvent, eventCoords: PointerEventInit): boolean {
+  try {
+    el.dispatchEvent(new PointerEventCtor('pointerenter', { ...eventCoords, buttons: 0 }));
+    el.dispatchEvent(new PointerEventCtor('pointerover', { ...eventCoords, buttons: 0 }));
+    el.dispatchEvent(new PointerEventCtor('pointerdown', eventCoords));
+    el.dispatchEvent(new PointerEventCtor('pointerup', { ...eventCoords, buttons: 0 }));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isClickableElement(el: Element): el is Element & { click: () => void } {
+  return 'click' in el && typeof el.click === 'function';
+}
+
+function isSelectElement(el: Element): el is HTMLSelectElement {
+  return (el.tagName || '').toUpperCase() === 'SELECT' && 'options' in el;
+}
+
+function isTextFieldElement(el: Element): el is HTMLInputElement | HTMLTextAreaElement {
+  const tag = (el.tagName || '').toUpperCase();
+  return tag === 'INPUT' || tag === 'TEXTAREA';
+}
 
 export function describeElement(el: Element | null): string {
   if (!el) return '';
-  const pick = (v: any) => (typeof v === 'string' ? v.trim().replace(/\s+/g, ' ') : '');
-  const anyEl = el as any;
+  const pick = (v: string | null | undefined) => (typeof v === 'string' ? v.trim().replaceAll(/\s+/g, ' ') : '');
   const tag = (el.tagName || '').toLowerCase();
-  const kind = computeFieldKind(el, tag, tag === 'input' ? String((el as HTMLInputElement).type || '') : '');
+  const inputType = tag === 'input' && 'type' in el && typeof el.type === 'string' ? el.type : '';
+  const kind = computeFieldKind(el, tag, inputType);
   const masked = !!kind && MASKED_FIELD_KINDS.has(kind);
-  const rawValue = typeof anyEl.value === 'string' ? anyEl.value : '';
+  const rawValue = 'value' in el && typeof el.value === 'string' ? el.value : '';
+  const innerText = 'innerText' in el && typeof el.innerText === 'string' ? el.innerText : '';
   const nonEmptyHolder = masked && tag !== 'input' && tag !== 'textarea'
-    ? pick(anyEl.innerText || anyEl.textContent).length > 0
+    ? pick(innerText || el.textContent).length > 0
     : false;
   const valueSlot = masked ? (rawValue || nonEmptyHolder ? REDACTED_MARKER : '') : pick(rawValue);
   const candidates = [
@@ -58,7 +186,7 @@ export function describeElement(el: Element | null): string {
     pick(typeof el.getAttribute === 'function' ? el.getAttribute('alt') : null),
     pick(typeof el.getAttribute === 'function' ? el.getAttribute('title') : null),
     pick(typeof el.getAttribute === 'function' ? el.getAttribute('placeholder') : null),
-    masked ? '' : pick(anyEl.innerText || anyEl.textContent),
+    masked ? '' : pick(innerText || el.textContent),
     pick(typeof el.getAttribute === 'function' ? el.getAttribute('name') : null),
     valueSlot
   ];
@@ -72,13 +200,12 @@ function isDisabledOptGroup(el: Element | null): el is HTMLOptGroupElement {
   return Boolean(el && el.tagName === 'OPTGROUP' && 'disabled' in el && el.disabled === true);
 }
 
-export function setFieldValue(el: Element, text: unknown): { success: boolean; error?: string } {
+export function setFieldValue(el: Element, text: unknown): SetFieldValueResult {
   const tag = (el.tagName || '').toUpperCase();
-  const str = text == null ? '' : String(text);
+  const str = text === null || text === undefined ? '' : String(text);
 
-  if (tag === 'SELECT') {
-    const selectEl = el as HTMLSelectElement;
-    const options = Array.from(selectEl.options || []).filter((o) => !o.disabled && !isDisabledOptGroup(o.parentElement));
+  if (isSelectElement(el)) {
+    const options = Array.from(el.options || []).filter((o) => !o.disabled && !isDisabledOptGroup(o.parentElement));
     const match =
       options.find((o) => o.value === str) ||
       options.find((o) => (o.textContent || '').trim() === str.trim()) ||
@@ -93,27 +220,26 @@ export function setFieldValue(el: Element, text: unknown): { success: boolean; e
         error: `No option matching "${str}" in this dropdown. Available: ${available.join(' | ') || '(none)'}`
       };
     }
-    selectEl.value = match.value;
-    selectEl.dispatchEvent(new Event('input', { bubbles: true }));
-    selectEl.dispatchEvent(new Event('change', { bubbles: true }));
+    el.value = match.value;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
     return { success: true };
   }
 
-  const isTextField = tag === 'INPUT' || tag === 'TEXTAREA';
-  if (isTextField) {
-    const proto =
+  if (isTextFieldElement(el)) {
+    const proto: object =
       tag === 'TEXTAREA'
         ? typeof HTMLTextAreaElement !== 'undefined'
           ? HTMLTextAreaElement.prototype
-          : Object.getPrototypeOf(el)
+          : (Reflect.getPrototypeOf(el) ?? el)
         : typeof HTMLInputElement !== 'undefined'
           ? HTMLInputElement.prototype
-          : Object.getPrototypeOf(el);
+          : (Reflect.getPrototypeOf(el) ?? el);
     const setter = Object.getOwnPropertyDescriptor(proto, 'value');
     if (setter && setter.set) {
       setter.set.call(el, str);
     } else {
-      (el as HTMLInputElement | HTMLTextAreaElement).value = str;
+      el.value = str;
     }
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
@@ -130,11 +256,15 @@ export function setFieldValue(el: Element, text: unknown): { success: boolean; e
     return { success: true };
   }
 
-  const anyEl = el as HTMLElement;
-  if (anyEl.isContentEditable || (typeof el.getAttribute === 'function' && el.getAttribute('role') === 'textbox')) {
-    anyEl.textContent = str;
-    anyEl.dispatchEvent(new SafeInputEvent('input', { bubbles: true, data: str, inputType: 'insertText' } as any));
-    anyEl.dispatchEvent(new Event('change', { bubbles: true }));
+  const isEditable = ('isContentEditable' in el && el.isContentEditable === true)
+    || (typeof el.getAttribute === 'function' && el.getAttribute('role') === 'textbox');
+  if (isEditable) {
+    el.textContent = str;
+    const inputEvent = typeof InputEvent !== 'undefined'
+      ? new InputEvent('input', { bubbles: true, data: str, inputType: 'insertText' })
+      : new Event('input', { bubbles: true });
+    el.dispatchEvent(inputEvent);
+    el.dispatchEvent(new Event('change', { bubbles: true }));
     return { success: true };
   }
 
@@ -159,7 +289,7 @@ export function doClick(
   elementId: number | string,
   context: ActionExecutionContext,
   win: (Window & typeof globalThis) | undefined = context.win || (typeof window !== 'undefined' ? window : undefined)
-): { success: boolean; label?: string; message?: string; error?: string } {
+): ClickResult {
   const el = context.resolveElement(elementId);
   if (!el) {
     return { success: false, error: `Element [${elementId}] no longer resolvable in DOM.` };
@@ -169,15 +299,14 @@ export function doClick(
     return { success: false, error: masked };
   }
 
-  const anyEl = el as HTMLElement;
-  if (typeof anyEl.scrollIntoView === 'function') {
+  if (typeof el.scrollIntoView === 'function') {
     try {
-      anyEl.scrollIntoView({ behavior: 'instant', block: 'center' } as any);
-    } catch (_) {
-      anyEl.scrollIntoView();
+      el.scrollIntoView({ behavior: 'instant', block: 'center' });
+    } catch {
+      el.scrollIntoView();
     }
   }
-  context.highlightElement(anyEl);
+  context.highlightElement(el);
 
   const rect = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : { left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0 };
   const width = rect.width || (rect.right - rect.left) || 0;
@@ -186,14 +315,12 @@ export function doClick(
   const y = Math.round(rect.top + height / 2);
   context.showClickEffect(x, y);
 
-  if (typeof anyEl.focus === 'function') {
-    try { anyEl.focus(); } catch (_) {}
-  }
+  tryFocus(el);
 
   const eventCoords = {
     bubbles: true,
     cancelable: true,
-    view: win as any,
+    view: win,
     clientX: x,
     clientY: y,
     screenX: x,
@@ -203,22 +330,17 @@ export function doClick(
     isPrimary: true
   };
 
-  const PointerEventCtor = (win && (win as any).PointerEvent) || (typeof PointerEvent !== 'undefined' ? PointerEvent : undefined);
-  const MouseEventCtor = (win && (win as any).MouseEvent) || (typeof MouseEvent !== 'undefined' ? MouseEvent : undefined);
+  const PointerEventCtor = (win && win.PointerEvent) || (typeof PointerEvent !== 'undefined' ? PointerEvent : undefined);
+  const MouseEventCtor = (win && win.MouseEvent) || (typeof MouseEvent !== 'undefined' ? MouseEvent : undefined);
 
   if (PointerEventCtor) {
-    try {
-      el.dispatchEvent(new PointerEventCtor('pointerenter', { ...eventCoords, buttons: 0 }));
-      el.dispatchEvent(new PointerEventCtor('pointerover', { ...eventCoords, buttons: 0 }));
-      el.dispatchEvent(new PointerEventCtor('pointerdown', eventCoords));
-      el.dispatchEvent(new PointerEventCtor('pointerup', { ...eventCoords, buttons: 0 }));
-    } catch (_) {}
+    dispatchPointerEvents(el, PointerEventCtor, eventCoords);
   }
 
   ['mouseenter', 'mouseover', 'mousedown', 'mouseup'].forEach((eventType) => {
     if (MouseEventCtor) {
       const event = new MouseEventCtor(eventType, {
-        view: win as any,
+        view: win,
         bubbles: true,
         cancelable: true,
         clientX: x,
@@ -228,10 +350,10 @@ export function doClick(
     }
   });
 
-  if (typeof anyEl.click === 'function') {
-    anyEl.click();
+  if (isClickableElement(el)) {
+    el.click();
   } else if (MouseEventCtor) {
-    el.dispatchEvent(new MouseEventCtor('click', { view: win as any, bubbles: true, cancelable: true, clientX: x, clientY: y }));
+    el.dispatchEvent(new MouseEventCtor('click', { view: win, bubbles: true, cancelable: true, clientX: x, clientY: y }));
   }
 
   const clickLabel = context.describeElement(el);
@@ -248,7 +370,7 @@ export function doType(
   submit: unknown = false,
   context: ActionExecutionContext,
   mode: 'replace' | 'append' | 'insert' = 'replace'
-): { success: boolean; label?: string; submitted?: boolean; message?: string; error?: string } {
+): TypeResult {
   const el = context.resolveElement(elementId);
   if (!el) {
     return { success: false, error: `Element [${elementId}] no longer resolvable in DOM.` };
@@ -258,15 +380,14 @@ export function doType(
     return { success: false, error: masked };
   }
 
-  const anyEl = el as HTMLElement;
-  if (typeof anyEl.scrollIntoView === 'function') {
+  if (typeof el.scrollIntoView === 'function') {
     try {
-      anyEl.scrollIntoView({ behavior: 'instant', block: 'center' } as any);
-    } catch (_) {
-      anyEl.scrollIntoView();
+      el.scrollIntoView({ behavior: 'instant', block: 'center' });
+    } catch {
+      el.scrollIntoView();
     }
   }
-  context.highlightElement(anyEl);
+  context.highlightElement(el);
 
   const rect = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : { left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0 };
   const width = rect.width || (rect.right - rect.left) || 0;
@@ -275,12 +396,12 @@ export function doType(
   const y = Math.round(rect.top + height / 2);
   context.animateCursor(x, y);
 
-  if (typeof anyEl.focus === 'function') {
-    anyEl.focus();
+  if (isFocusableElement(el)) {
+    el.focus();
   }
 
   const effectiveMode = mode === 'append' ? 'append' : mode === 'insert' ? 'insert' : 'replace';
-  const rawStr = text == null ? '' : String(text);
+  const rawStr = text === null || text === undefined ? '' : String(text);
   const tag = (el.tagName || '').toUpperCase();
   let valueToSet = text;
   if (effectiveMode !== 'replace' && (tag === 'INPUT' || tag === 'TEXTAREA')) {
@@ -295,7 +416,7 @@ export function doType(
         try {
           if ('selectionStart' in el && typeof el.selectionStart === 'number') start = el.selectionStart;
           if ('selectionEnd' in el && typeof el.selectionEnd === 'number') end = el.selectionEnd;
-        } catch (_) {
+        } catch {
           start = null;
         }
         valueToSet = start !== null ? existing.slice(0, start) + rawStr + existing.slice(end ?? start) : existing + rawStr;
@@ -311,7 +432,7 @@ export function doType(
   }
 
   if (submit) {
-    const form = typeof el.closest === 'function' ? (el.closest('form') as HTMLFormElement | null) : null;
+    const form = typeof el.closest === 'function' ? el.closest('form') : null;
     if (form) {
       if (typeof form.requestSubmit === 'function') {
         form.requestSubmit();
@@ -319,11 +440,13 @@ export function doType(
         form.submit();
       }
     } else {
-      const KeyboardEventCtor = (context.win && (context.win as any).KeyboardEvent) || SafeKeyboardEvent;
-      const enter = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
-      el.dispatchEvent(new KeyboardEventCtor('keydown', enter as any));
-      el.dispatchEvent(new KeyboardEventCtor('keypress', enter as any));
-      el.dispatchEvent(new KeyboardEventCtor('keyup', enter as any));
+      const KeyboardEventCtor = (context.win && context.win.KeyboardEvent) || (typeof KeyboardEvent !== 'undefined' ? KeyboardEvent : undefined);
+      const enter: KeyboardEventInit = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
+      const makeEvent = (type: string) =>
+        KeyboardEventCtor ? new KeyboardEventCtor(type, enter) : new Event(type, { bubbles: true, cancelable: true });
+      el.dispatchEvent(makeEvent('keydown'));
+      el.dispatchEvent(makeEvent('keypress'));
+      el.dispatchEvent(makeEvent('keyup'));
     }
   }
 
@@ -342,8 +465,13 @@ export const EDITOR_HIDES_LINES_NOTE = '(editor may hide off-screen lines)';
 
 export const EDITOR_HIDES_LINES_NOTE_LINE = `Note: a code editor here draws only the lines near the view ${EDITOR_HIDES_LINES_NOTE}. Scroll it into view to read the rest.`;
 
-export function readableText(el: Element): { text: string; hidesLines: boolean } {
-  const editors: Element[] = [];
+export interface ReadableTextResult {
+  text: string;
+  hidesLines: boolean;
+}
+
+export function readableText(el: Element): ReadableTextResult {
+  const editors: Array<Element> = [];
   const own = typeof el.closest === 'function' ? el.closest('.cm-content') : null;
   if (own) editors.push(own);
   else if (typeof el.querySelectorAll === 'function') editors.push(...Array.from(el.querySelectorAll('.cm-content')));
@@ -353,30 +481,40 @@ export function readableText(el: Element): { text: string; hidesLines: boolean }
 }
 
 export async function execute(
-  actionPayload: any,
+  actionPayload: ActionPayload | JsonObject,
   context: ActionExecutionContext,
-  doc: Document = context.doc || (typeof document !== 'undefined' ? document : (null as unknown as Document)),
+  doc: Document | null = context.doc || (typeof document !== 'undefined' ? document : null),
   win: (Window & typeof globalThis) | undefined = context.win || (typeof window !== 'undefined' ? window : undefined)
-): Promise<any> {
-  const { action, element_id, text, submit, direction, amount, seconds, url } = actionPayload;
+): Promise<ExecuteActionResult | ScrollActionResponse | null> {
+  const action = typeof actionPayload.action === 'string' ? actionPayload.action : '';
+  const elementId = typeof actionPayload.element_id === 'number' || typeof actionPayload.element_id === 'string'
+    ? actionPayload.element_id
+    : '';
+  const mode = actionPayload.mode === 'append' || actionPayload.mode === 'insert' || actionPayload.mode === 'replace'
+    ? actionPayload.mode
+    : 'replace';
 
   switch (action) {
     case 'click':
-      return context.doClick(element_id);
+      return context.doClick(elementId);
     case 'type':
-      return context.doType(element_id, text, submit, actionPayload.mode);
+      return context.doType(elementId, actionPayload.text, actionPayload.submit, mode);
     case 'scroll':
     case 'scroll_target':
     case 'scroll_measure':
     case 'scroll_fallback':
-    case 'scroll_jump':
+    case 'scroll_jump': {
+      const framePathFn = context.framePathOf;
       return runScrollAction(actionPayload, doc, win, {
         resolveElement: (id) => context.resolveElement(id),
-        framePathOf: context.framePathOf ? (frame) => context.framePathOf!(frame) : undefined
+        framePathOf: framePathFn ? (frame) => framePathFn(frame) : undefined
       });
-    case 'navigate':
-      if (win && win.location) win.location.href = url;
-      return { success: true, message: `Navigating to ${url}` };
+    }
+    case 'navigate': {
+      const targetUrl = typeof actionPayload.url === 'string' ? actionPayload.url : '';
+      if (win && win.location && targetUrl) win.location.href = targetUrl;
+      return { success: true, message: `Navigating to ${String(actionPayload.url)}` };
+    }
     case 'go_back':
       if (win && win.history) win.history.back();
       return { success: true, message: 'Going back' };
@@ -389,13 +527,16 @@ export async function execute(
       if (!Number.isInteger(partNumber) || partNumber < 1) {
         return { success: false, error: `part must be a whole number from 1 up, got ${JSON.stringify(rawPart)}.` };
       }
-      let source: { text: string; hidesLines: boolean };
+      let source: ReadableTextResult;
       let what: string;
-      let links: PageLink[] = [];
+      let links: Array<PageLink>;
       const base = (win && win.location && win.location.href) || 'https://localhost/';
       const requestedId = actionPayload.element_id;
-      if (requestedId !== undefined && requestedId !== null && String(requestedId).trim() !== '') {
-        const el = context.resolveElement ? context.resolveElement(requestedId as number | string) : null;
+      if (
+        (typeof requestedId === 'number' || typeof requestedId === 'string')
+        && String(requestedId).trim() !== ''
+      ) {
+        const el = context.resolveElement ? context.resolveElement(requestedId) : null;
         if (!el) {
           return { success: false, error: `Element [${String(requestedId)}] is not on this page's element list. Use an element_id from the last get_page_elements or find, or read_page without element_id.` };
         }
@@ -403,19 +544,20 @@ export async function execute(
         what = `Text of element [${String(requestedId)}]`;
         links = collectLinks(el, base);
       } else {
-        const compressor = win && (win as any).domCompressor ? (win as any).domCompressor : null;
+        const compressor = win && win.domCompressor ? win.domCompressor : null;
+        const bodyText = doc && doc.body
+          ? normalizePageText(doc.body.innerText || doc.body.textContent || '')
+          : '';
         const text = compressor && typeof compressor.extractFullPageText === 'function'
           ? compressor.extractFullPageText()
-          : doc && doc.body
-            ? normalizePageText((doc.body as HTMLElement).innerText || doc.body.textContent || '')
-            : '';
+          : bodyText;
         const hidesLines = !!(doc && typeof doc.querySelector === 'function' && doc.querySelector('.cm-content .cm-gap'));
         source = { text: withFrameTexts(String(text), actionPayload.frames), hidesLines };
         what = 'Page text';
         links = [...collectLinks(readRootOf(doc), base), ...frameLinks(actionPayload.frames)];
       }
       const rawMax = Number(actionPayload.max_chars);
-      const maxChars = Number.isFinite(rawMax) && rawMax > 0 ? Math.min(24000, Math.max(500, Math.floor(rawMax))) : undefined;
+      const maxChars = Number.isFinite(rawMax) && rawMax > 0 ? Math.min(24_000, Math.max(500, Math.floor(rawMax))) : undefined;
       const part = pageTextPart(source.text, partNumber, 'read_page', maxChars);
       if (partNumber > part.count) {
         return { success: false, error: `${what} has only ${part.count} part${part.count === 1 ? '' : 's'}, so there is no part ${partNumber}. Read part 1 to ${part.count}.` };
@@ -433,17 +575,21 @@ export async function execute(
       if (!query) {
         return { success: false, error: 'find needs a query: the plain words to look for, such as "next page".' };
       }
-      const compressor = win && (win as any).domCompressor ? (win as any).domCompressor : null;
+      const compressor = win && win.domCompressor ? win.domCompressor : null;
       if (!compressor || typeof compressor.findElements !== 'function') {
         return { success: false, error: 'find is not available on this page (no element snapshot engine running).' };
       }
       const found = compressor.findElements(query);
-      const result = compressor.docId ? { ...found, docId: compressor.docId } : found;
+      const result: FindResultData = compressor.docId ? { ...found, docId: compressor.docId } : found;
       return { success: true, message: formatFindMessage(found), result };
     }
     case 'wait': {
+      const amount = typeof actionPayload.amount === 'number' ? actionPayload.amount : undefined;
+      const seconds = typeof actionPayload.seconds === 'number' ? actionPayload.seconds : undefined;
       const waitSec = Math.min(30, Math.max(1, amount ?? seconds ?? 1));
-      await new Promise((r) => setTimeout(r, waitSec * 1000));
+      await new Promise<void>((r) => {
+        setTimeout(r, waitSec * 1000);
+      });
       return { success: true, message: `Waited ${waitSec}s` };
     }
     default:

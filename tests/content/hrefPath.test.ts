@@ -4,10 +4,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { computeHrefPath, HREF_PATH_LIMIT } from '../../src/content/perception.ts';
 import { linkNotOpenedNote } from '../../src/background/mcp/server.ts';
-import { rankFindCandidates, type FindFields } from '../../src/content/domCompressor.ts';
+import { rankFindCandidates } from '../../src/content/domCompressor.ts';
+import type { FindFields } from '../../src/content/domCompressor.ts';
+
+interface LinkCandidate {
+  item: string;
+  fields: FindFields;
+  inViewport: boolean;
+  distance: number;
+}
 
 /** A find candidate from a link's text and path, the way findElements reads one off the page. */
-const link = (text: string, hrefPath: string): { item: string; fields: FindFields; inViewport: boolean; distance: number } => ({
+const link = (text: string, hrefPath: string): LinkCandidate => ({
   item: `${text} ${hrefPath}`,
   fields: { text, ariaLabel: '', placeholder: '', name: '', title: '', alt: '', hrefPath, role: 'link' },
   inViewport: false,

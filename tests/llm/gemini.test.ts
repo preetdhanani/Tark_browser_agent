@@ -11,6 +11,24 @@ import assert from 'node:assert/strict';
 import { generateCompletion } from '../../src/background/llm/index.ts';
 import type { LlmSettings } from '../../src/background/llm/types.ts';
 import { spyFetch } from '../helpers/llmWire.ts';
+import type { SentRequest } from '../helpers/llmWire.ts';
+import { isJsonObject } from '../../src/shared/json.ts';
+import type { JsonObject, JsonValue } from '../../src/shared/json.ts';
+
+function bodyOf(request: SentRequest | undefined): JsonObject {
+  assert.ok(request && isJsonObject(request.body), 'expected JSON object request body');
+  return request.body;
+}
+
+function listOf(value: JsonValue | undefined): Array<JsonValue> {
+  assert.ok(Array.isArray(value), 'expected array');
+  return value;
+}
+
+function objOf(value: JsonValue | undefined): JsonObject {
+  assert.ok(isJsonObject(value), 'expected object');
+  return value;
+}
 
 const KEY = 'AIza-test-123';
 const SETTINGS: LlmSettings = { provider: 'gemini', apiKey: KEY, model: 'gemini-1.5-flash' };
@@ -20,7 +38,7 @@ const TURNS = [
   { role: 'user', content: 'next' }
 ];
 
-const stream = (...chunks: string[]) => new Response(
+const stream = (...chunks: Array<string>) => new Response(
   chunks.map((text) => `data: ${JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ text }] }, index: 0 }] })}\r\n\r\n`).join(''),
   { status: 200, headers: { 'content-type': 'text/event-stream' } }
 );
@@ -41,23 +59,23 @@ test('the body has the system prompt, the turns as user and model, and the tempe
   const sent = spyFetch(t);
   await generateCompletion({ ...SETTINGS, temperature: 0.3 }, TURNS, 'SYS');
 
-  const { body } = sent[0];
-  assert.equal(body.systemInstruction.parts[0].text, 'SYS');
+  const body = bodyOf(sent[0]);
+  assert.equal(objOf(listOf(objOf(body.systemInstruction).parts)[0]).text, 'SYS');
   assert.deepEqual(body.contents, [
     { role: 'user', parts: [{ text: 'hello' }] },
     { role: 'model', parts: [{ text: 'prev' }] },
     { role: 'user', parts: [{ text: 'next' }] }
   ]);
-  assert.equal(body.generationConfig.temperature, 0.3);
+  assert.equal(objOf(body.generationConfig).temperature, 0.3);
 });
 
 test('a temperature of 0 and the default temperature and model', async (t) => {
   const sent = spyFetch(t);
   await generateCompletion({ ...SETTINGS, temperature: 0 }, TURNS, 'SYS');
-  assert.equal(sent[0].body.generationConfig.temperature, 0);
+  assert.equal(objOf(bodyOf(sent[0]).generationConfig).temperature, 0);
 
   await generateCompletion({ provider: 'gemini', apiKey: KEY }, TURNS, 'SYS');
-  assert.equal(sent[1].body.generationConfig.temperature, 0.1);
+  assert.equal(objOf(bodyOf(sent[1]).generationConfig).temperature, 0.1);
   assert.match(sent[1].url, /\/models\/gemini-1\.5-flash:streamGenerateContent/, 'no model saved: the default');
 });
 
@@ -69,7 +87,7 @@ test('the text of a streamed reply is all its chunks, joined', async (t) => {
 test('every turn that is not the assistant\'s is sent as the user\'s', async (t) => {
   const sent = spyFetch(t);
   await generateCompletion(SETTINGS, [{ role: 'user', content: 'a' }, { role: 'system', content: 'b' }, { role: 'assistant', content: 'c' }], 'SYS');
-  assert.deepEqual(sent[0].body.contents.map((content: { role: string }) => content.role), ['user', 'user', 'model']);
+  assert.deepEqual(listOf(bodyOf(sent[0]).contents).map((content) => objOf(content).role), ['user', 'user', 'model']);
 });
 
 test('every text part of a streamed candidate is joined, not only the first', async (t) => {

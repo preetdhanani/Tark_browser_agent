@@ -1,11 +1,12 @@
 
 import { clipWithNote, PAGE_TEXT_MORE_HINT } from '../shared/clip.ts';
 import { collapseRepeatedRuns, normalizePageText } from '../shared/textPaging.ts';
+import { computeFieldKind, MASKED_FIELD_KINDS } from './perception.ts';
 export { collapseRepeatedRuns, HAS_LETTER, PAGE_TEXT_PART, pageTextPart, partCount, normalizePageText, collapseRepeatedRunsOnce, REPEAT_MIN_RUN, REPEAT_MAX_UNIT_WORDS, REPEAT_MAX_PASSES, PRICE_LIKE, DELIVERY_LIKE } from '../shared/textPaging.ts';
 export type { PageTextPart } from '../shared/textPaging.ts';
 
 export const PAGE_TEXT_CAP = 4500;
-export const PAGE_TEXT_SCAN_LIMIT = 1000000;
+export const PAGE_TEXT_SCAN_LIMIT = 1_000_000;
 
 const PAGE_TEXT_WINDOW_HINT = 'only the text around the scroll position; call read_page to read the whole page in parts';
 
@@ -13,7 +14,12 @@ export function capPageText(text: string, cap = PAGE_TEXT_CAP, total = text.leng
   return clipWithNote(text, cap, { what: 'page text', total, hint });
 }
 
-function collapsePageText(text: string): { text: string; total: number } {
+interface CollapsedPageText {
+  text: string;
+  total: number;
+}
+
+function collapsePageText(text: string): CollapsedPageText {
   const scanned = text.length > PAGE_TEXT_SCAN_LIMIT ? text.slice(0, PAGE_TEXT_SCAN_LIMIT) : text;
   const collapsed = collapseRepeatedRuns(scanned);
   return { text: collapsed, total: collapsed.length + (text.length - scanned.length) };
@@ -48,11 +54,19 @@ function isSlotNode(node: Element): node is HTMLSlotElement {
   return (node.tagName || '').toUpperCase() === 'SLOT' && 'assignedNodes' in node && typeof node.assignedNodes === 'function';
 }
 
-function hasOpenShadowRoot(root: Element): boolean {
-  if ('shadowRoot' in root && root.shadowRoot) return true;
+function isMaskedTextHolder(el: Element): boolean {
+  const tag = (el.tagName || '').toLowerCase();
+  if (tag === 'input') return false;
+  const type = typeof el.getAttribute === 'function' ? (el.getAttribute('type') || '') : '';
+  const kind = computeFieldKind(el, tag, type);
+  return Boolean(kind && MASKED_FIELD_KINDS.has(kind));
+}
+
+function needsTreeWalk(root: Element): boolean {
+  if (('shadowRoot' in root && root.shadowRoot) || isMaskedTextHolder(root)) return true;
   if (!('children' in root) || !root.children) return false;
   for (const child of Array.from(root.children)) {
-    if (hasOpenShadowRoot(child)) return true;
+    if (needsTreeWalk(child)) return true;
   }
   return false;
 }
@@ -68,7 +82,7 @@ function readComputedStyle(el: Element): CSSStyleDeclaration | null {
   return null;
 }
 
-function collectShadowText(node: Node, chunks: string[], hiddenByVisibility: boolean): void {
+function collectShadowText(node: Node, chunks: Array<string>, hiddenByVisibility: boolean): void {
   if (node.nodeType === 3) {
     if (!hiddenByVisibility && node.textContent) chunks.push(node.textContent);
     return;
@@ -91,6 +105,14 @@ function collectShadowText(node: Node, chunks: string[], hiddenByVisibility: boo
     return;
   }
   const isBlock = SHADOW_BLOCK_TAGS.has(tag);
+  if (isMaskedTextHolder(node)) {
+    if (!nextHidden && (node.textContent || '').trim()) {
+      if (isBlock) chunks.push('\n');
+      chunks.push('[field redacted: populated]');
+      if (isBlock) chunks.push('\n');
+    }
+    return;
+  }
   if (isBlock) chunks.push('\n');
 
   if ('shadowRoot' in node && node.shadowRoot && 'childNodes' in node.shadowRoot) {
@@ -112,8 +134,8 @@ function collectShadowText(node: Node, chunks: string[], hiddenByVisibility: boo
 }
 
 export function visibleText(el: Element): string {
-  if (hasOpenShadowRoot(el)) {
-    const chunks: string[] = [];
+  if (needsTreeWalk(el)) {
+    const chunks: Array<string> = [];
     collectShadowText(el, chunks, false);
     return normalizePageText(chunks.join(''));
   }
@@ -154,7 +176,7 @@ function isVisibleOverlay(el: Element, win: Window | null | undefined, doc: Docu
     if (win && typeof win.getComputedStyle === 'function') {
       try {
         const st = win.getComputedStyle(cur);
-        if (st && (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) === 0)) return false;
+        if (st && (st.display === 'none' || st.visibility === 'hidden' || Number.parseFloat(st.opacity) === 0)) return false;
       } catch {
         void 0;
       }
@@ -190,7 +212,7 @@ function isVisibleOverlay(el: Element, win: Window | null | undefined, doc: Docu
 
 function portalOverlayText(doc: Document, win: Window | null | undefined, container: Element): string {
   if (!doc.body || container === doc.body || typeof doc.querySelectorAll !== 'function') return '';
-  let matches: Element[] = [];
+  let matches: Array<Element>;
   try {
     matches = Array.from(doc.querySelectorAll(PORTAL_SELECTORS));
   } catch {
@@ -199,7 +221,7 @@ function portalOverlayText(doc: Document, win: Window | null | undefined, contai
   const candidates = matches.filter((el) => !isDescendantOf(el, container) && !isTarkOverlay(el) && isVisibleOverlay(el, win, doc));
   const kept = candidates.filter((el) => !candidates.some((other) => other !== el && isDescendantOf(el, other)));
   if (kept.length === 0) return '';
-  const parts: string[] = [];
+  const parts: Array<string> = [];
   const seen = new Set<string>();
   for (const el of kept) {
     const text = visibleText(el);
@@ -239,7 +261,7 @@ function hasOwnText(el: Element): boolean {
 function windowedText(container: Element, viewportHeight: number): string {
   const top = -WINDOW_ABOVE;
   const bottom = viewportHeight + WINDOW_BELOW;
-  const parts: string[] = [];
+  const parts: Array<string> = [];
   const visit = (el: Element, depth: number) => {
     for (const child of Array.from(el.children)) {
       const rect = child.getBoundingClientRect();
@@ -264,20 +286,20 @@ function markIfEmpty(text: string): string {
 }
 
 export function extractPageTextFromDocument(
-  doc: Document = typeof document !== 'undefined' ? document : (null as unknown as Document),
-  win: Window = typeof window !== 'undefined' ? window : (null as unknown as Window)
+  doc: Document | null = typeof document !== 'undefined' ? document : null,
+  win: Window | null = typeof window !== 'undefined' ? window : null
 ): string {
   return extractText(doc, win, false);
 }
 
 export function extractFullPageTextFromDocument(
-  doc: Document = typeof document !== 'undefined' ? document : (null as unknown as Document),
-  win: Window = typeof window !== 'undefined' ? window : (null as unknown as Window)
+  doc: Document | null = typeof document !== 'undefined' ? document : null,
+  win: Window | null = typeof window !== 'undefined' ? window : null
 ): string {
   return extractText(doc, win, true);
 }
 
-function extractText(doc: Document, win: Window, full: boolean): string {
+function extractText(doc: Document | null, win: Window | null, full: boolean): string {
   if (!doc) return '';
   const badgeContainer = doc.getElementById ? doc.getElementById('tark-badge-container') : null;
   let prevDisplay = '';
@@ -294,7 +316,7 @@ function extractText(doc: Document, win: Window, full: boolean): string {
       doc.contentType !== 'text/xml'
     );
     if (hostname.includes('raw.githubusercontent.com') || rawContentType) {
-      const rawText = doc.body ? ((doc.body as HTMLElement).innerText || doc.body.textContent || '') : '';
+      const rawText = doc.body ? (doc.body.innerText || doc.body.textContent || '') : '';
       return markIfEmpty(full ? rawText.trim() : capPageText(rawText.trim()));
     }
 
@@ -318,7 +340,12 @@ function extractText(doc: Document, win: Window, full: boolean): string {
 
     return markIfEmpty(finished);
   } catch {
-    const bodyText = doc.body ? ((doc.body as HTMLElement).innerText || doc.body.textContent || '') : '';
+    let bodyText = '';
+    try {
+      bodyText = doc.body ? visibleText(doc.body) : '';
+    } catch {
+      return PAGE_TEXT_EMPTY_MARKER;
+    }
     return markIfEmpty(full ? bodyText : capPageText(bodyText, 3000));
   } finally {
     if (badgeContainer && badgeContainer.style) {

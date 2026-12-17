@@ -22,29 +22,40 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { clearVisionCache, visionSupport, visionCacheKey } from '../../src/background/llm/vision.ts';
+import { fetchModelContextWindow } from '../../src/background/llm/models.ts';
 
 /** Answers fetch with a scripted /api/show body, and counts the calls. */
 function withShow(response: { status?: number; body?: unknown } | 'throw', t: any) {
   const realFetch = globalThis.fetch;
   let calls = 0;
-  globalThis.fetch = (async () => {
+  globalThis.fetch = async () => {
     calls += 1;
     if (response === 'throw') throw new Error('network is down');
     return new Response(JSON.stringify(response.body ?? {}), {
       status: response.status ?? 200,
       headers: { 'content-type': 'application/json' }
     });
-  }) as typeof fetch;
+  };
   t.after(() => { globalThis.fetch = realFetch; });
   return () => calls;
 }
 
-const ollama = (screenshots?: string) => ({
-  provider: 'ollama',
-  baseUrl: 'http://localhost:11434',
-  model: 'qwen3.8:27b-mlx',
-  ...(screenshots ? { screenshots } : {})
-}) as any;
+interface OllamaConfig {
+  provider: string;
+  baseUrl: string;
+  model: string;
+  screenshots?: string;
+}
+
+const ollama = (screenshots?: string) => {
+  const cfg: OllamaConfig = {
+    provider: 'ollama',
+    baseUrl: 'http://localhost:11434',
+    model: 'qwen3.8:27b-mlx',
+  };
+  if (screenshots) cfg.screenshots = screenshots;
+  return cfg as any;
+};
 
 test('an Ollama model that lists vision can see', async (t) => {
   clearVisionCache();
@@ -97,7 +108,7 @@ test('an Ollama that does not report capabilities is unknown, not no', async (t)
 
 test('a cloud provider is unknown: the tool is offered and the provider decides', async () => {
   clearVisionCache();
-  const support = await visionSupport({ provider: 'openrouter', baseUrl: 'https://openrouter.ai/api/v1', model: 'x' } as any);
+  const support = await visionSupport({ provider: 'openrouter', baseUrl: 'https://openrouter.ai/api/v1', model: 'x' });
   assert.equal(support, 'unknown');
 });
 
@@ -107,6 +118,26 @@ test('a stored "vision" value from an older build does not make a blind model se
   clearVisionCache();
   withShow({ body: { capabilities: ['completion', 'tools'] } }, t);
   assert.equal(await visionSupport(ollama('vision')), 'no');
+});
+
+test('visionSupport and fetchModelContextWindow abort cleanly on signal without caching aborted result', async (t) => {
+  clearVisionCache();
+  const realFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = realFetch; });
+  globalThis.fetch = (_input, init) => new Promise<Response>((_, reject) => {
+    if (init?.signal?.aborted) { reject(init.signal.reason); return; }
+    init?.signal?.addEventListener('abort', () => reject(init.signal!.reason), { once: true });
+  });
+
+  const c1 = new AbortController();
+  const vPromise = visionSupport({ provider: 'ollama', baseUrl: 'http://localhost:11434', model: 'abort-test-model' }, c1.signal);
+  const mPromise = fetchModelContextWindow({ provider: 'ollama', baseUrl: 'http://localhost:11434', model: 'abort-test-model' }, 'abort-test-model', c1.signal);
+  c1.abort(new Error('cancelled'));
+  assert.equal(await vPromise, 'unknown');
+  assert.equal(await mPromise, null);
+
+  withShow({ body: { capabilities: ['vision'] } }, t);
+  assert.equal(await visionSupport({ provider: 'ollama', baseUrl: 'http://localhost:11434', model: 'abort-test-model' }), 'yes', 'aborted probe was not cached as unknown');
 });
 
 test('a stored "off" value from an older build does not switch a seeing model off', async (t) => {

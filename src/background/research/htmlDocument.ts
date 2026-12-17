@@ -1,4 +1,5 @@
-import { parse, Tokenizer, TokenizerMode, html, type DefaultTreeAdapterTypes, type Token } from 'parse5';
+import { parse, Tokenizer, TokenizerMode, html } from 'parse5';
+import type { DefaultTreeAdapterTypes, Token } from 'parse5';
 
 export type HtmlNode = DefaultTreeAdapterTypes.Node;
 export type HtmlElement = DefaultTreeAdapterTypes.Element;
@@ -14,7 +15,7 @@ const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input'
 const BASE_SCOPE = ['html', 'table', 'td', 'th', 'caption', 'template', 'marquee', 'object', 'applet', 'button'];
 
 const IMPLIED_CLOSE = new Map<string, { closes: Set<string>; until: Set<string> }>();
-function implies(names: string[], closes: string[], until: string[]) {
+function implies(names: Array<string>, closes: Array<string>, until: Array<string>) {
   for (const name of names) IMPLIED_CLOSE.set(name, { closes: new Set(closes), until: new Set([...BASE_SCOPE, ...until]) });
 }
 implies(['address', 'article', 'aside', 'blockquote', 'center', 'details', 'dialog', 'dir', 'div', 'dl', 'fieldset',
@@ -53,7 +54,7 @@ function textModeOf(tagID: number): number | null {
 const IMPLIED_SEARCH = 64;
 
 class OpenStack {
-  readonly names: string[] = [];
+  readonly names: Array<string> = [];
   private readonly counts = new Map<string, number>();
   get size(): number {
     return this.names.length;
@@ -67,8 +68,10 @@ class OpenStack {
   }
   popFrom(i: number): void {
     while (this.names.length > i) {
-      const name = this.names.pop() as string;
-      this.counts.set(name, (this.counts.get(name) as number) - 1);
+      const name = this.names.pop();
+      if (name !== undefined) {
+        this.counts.set(name, (this.counts.get(name) ?? 1) - 1);
+      }
     }
   }
   nearest(name: string): number {
@@ -94,7 +97,7 @@ export function overDepthRanges(source: string, maxDepth = MAX_DEPTH): Array<[nu
       tokenizer.inForeignNode = foreign > 0;
       if (!foreign) {
         const mode = textModeOf(token.tagID);
-        if (mode !== null) tokenizer.state = mode as typeof tokenizer.state;
+        if (mode !== null) tokenizer.state = mode;
       }
       if (token.selfClosing && foreign) return;
       if (VOID.has(name)) return;
@@ -148,7 +151,7 @@ export function overDepthRanges(source: string, maxDepth = MAX_DEPTH): Array<[nu
 function cut(source: string, ranges: Array<[number, number]>): string {
   if (!ranges.length) return source;
   ranges.sort((a, b) => a[0] - b[0]);
-  const parts: string[] = [];
+  const parts: Array<string> = [];
   let at = 0;
   for (const [start, end] of ranges) {
     parts.push(source.slice(at, start), ' ');
@@ -163,8 +166,8 @@ export function parseHtml(source: string): HtmlDocument {
   return parse(cut(text, overDepthRanges(text)), { scriptingEnabled: true });
 }
 
-export function childrenOf(node: HtmlNode): HtmlNode[] {
-  return 'childNodes' in node ? (node.childNodes as HtmlNode[]) : [];
+export function childrenOf(node: HtmlNode): Array<HtmlNode> {
+  return 'childNodes' in node ? node.childNodes : [];
 }
 
 export function isElement(node: HtmlNode): node is HtmlElement {

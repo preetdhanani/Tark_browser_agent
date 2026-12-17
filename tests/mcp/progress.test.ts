@@ -26,12 +26,12 @@ const QUIET = observationLine({
   base: true, url: 'https://a.test/', urlChanged: false, focus: null, focusChanged: false,
   scroll: { x: 0, y: 0 }, scrollChanged: false, container: null, textHash: 'h', textChanged: false,
   added: '', removed: '', changedChars: 0
-} as any);
+});
 const CHANGED = observationLine({
   base: true, url: 'https://a.test/', urlChanged: false, focus: null, focusChanged: false,
   scroll: { x: 0, y: 0 }, scrollChanged: false, container: null, textHash: 'h2', textChanged: true,
   added: 'Saved', removed: '', changedChars: 5
-} as any);
+});
 const deadClick = `Clicked element [3]\n${QUIET}`;
 
 test('stepKey: the reason is ignored, coordinates snap to 24 px, element ids are normalized', () => {

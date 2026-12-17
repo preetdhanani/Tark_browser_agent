@@ -11,7 +11,7 @@ const CONTENT_SRC = fs.readFileSync(new URL('../../content/content.js', import.m
 
 /** Boots content.js on a fake window and returns its error listeners and what it sent. */
 function boot() {
-  const sent: any[] = [];
+  const sent: Array<any> = [];
   const listeners: Record<string, (event: any) => void> = {};
   const chrome = { runtime: { onMessage: { addListener: () => {} }, sendMessage: (message: any) => { sent.push(message); } } };
   const doc: any = { title: 'T', body: { innerText: '' }, querySelectorAll: () => [] };

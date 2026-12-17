@@ -24,17 +24,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import {
-  NO_FRAME_MESSAGE,
-  SCROLL_TOLERANCE_PX,
-  checkFrame,
-  imageToViewport,
-  isInsideFrame,
-  makeFrame,
-  outOfFrameMessage,
-  type CoordinateFrame,
-  type LivePageState
-} from '../../src/background/browser/screenshotFrame.ts';
+import { NO_FRAME_MESSAGE, SCROLL_TOLERANCE_PX, checkFrame, imageToViewport, isInsideFrame, makeFrame, outOfFrameMessage } from '../../src/background/browser/screenshotFrame.ts';
+import type { CoordinateFrame, LivePageState } from '../../src/background/browser/screenshotFrame.ts';
 
 /** A frame of a 1512 by 860 CSS pixel viewport, captured on a retina display into 3024 by 1720. */
 function retinaFrame(overrides: Partial<CoordinateFrame> = {}): CoordinateFrame {

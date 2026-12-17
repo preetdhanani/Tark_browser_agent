@@ -17,5 +17,5 @@ document.getElementById('openPanel').addEventListener('click', () => {
   const target = Number.isInteger(tabId) && tabId > 0 ? { tabId } : { windowId: chrome.windows.WINDOW_ID_CURRENT };
   Promise.resolve(chrome.sidePanel.open(target))
     .then(() => { window.__openResult = 'ok'; })
-    .catch((err) => { window.__openResult = `rejected: ${err && err.message ? err.message : String(err)}`; });
+    .catch((error) => { window.__openResult = `rejected: ${error && error.message ? error.message : String(error)}`; });
 });

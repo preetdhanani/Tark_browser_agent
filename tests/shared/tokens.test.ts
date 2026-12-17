@@ -25,10 +25,10 @@ test('the window field takes a plain count, K and M, and refuses anything else',
 });
 
 test('a window reads as its model card names it, a used count in thousands with one decimal', () => {
-  assert.equal(formatTokens(262144), '256K');
-  assert.equal(formatTokens(131072), '128K');
-  assert.equal(formatTokens(1048576), '1M');
-  assert.equal(formatTokens(200000), '200K');
+  assert.equal(formatTokens(262_144), '256K');
+  assert.equal(formatTokens(131_072), '128K');
+  assert.equal(formatTokens(1_048_576), '1M');
+  assert.equal(formatTokens(200_000), '200K');
   assert.equal(formatTokens(1_000_000), '1M');
   assert.equal(formatTokens(31_200), '31.2K');
   assert.equal(formatTokens(31_249), '31.2K');
@@ -53,11 +53,11 @@ test('an estimate counts the text, each picture as 1,500 tokens, and the tool sc
 });
 
 test('a /models entry names its window in context_length, max_model_len, context_window, max_context_length or top_provider', () => {
-  assert.equal(contextLengthOf({ id: 'a', context_length: 128000 }), 128000);
-  assert.equal(contextLengthOf({ id: 'b', max_model_len: 32768 }), 32768);
-  assert.equal(contextLengthOf({ id: 'c', context_window: 131072 }), 131072);
+  assert.equal(contextLengthOf({ id: 'a', context_length: 128_000 }), 128_000);
+  assert.equal(contextLengthOf({ id: 'b', max_model_len: 32_768 }), 32_768);
+  assert.equal(contextLengthOf({ id: 'c', context_window: 131_072 }), 131_072);
   assert.equal(contextLengthOf({ id: 'd', max_context_length: 8192 }), 8192);
-  assert.equal(contextLengthOf({ id: 'e', top_provider: { context_length: 200000 } }), 200000);
+  assert.equal(contextLengthOf({ id: 'e', top_provider: { context_length: 200_000 } }), 200_000);
   assert.equal(contextLengthOf({ id: 'f' }), null);
   assert.equal(contextLengthOf({ id: 'g', context_length: 'lots' }), null);
   assert.equal(contextLengthOf(null), null);

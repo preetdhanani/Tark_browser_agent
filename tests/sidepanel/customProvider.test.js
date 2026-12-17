@@ -79,8 +79,7 @@ const {
   previewUrls,
   describePrivateHttpHost,
   validateProviderIdInput,
-  CUSTOM_TRIGGER_VALUE,
-  CUSTOM_EMPTY_MODELS_TEXT
+  CUSTOM_TRIGGER_VALUE
 } = await import('../../sidepanel/customProvider.js');
 const { DEFAULT_PROVIDER_CONFIGS } = await import('../../src/shared/storage.ts');
 
@@ -102,7 +101,7 @@ test('providerMeta: a built-in resolves exactly as before, from its registry ent
   assert.equal(fresh.defaultTimeout, DEFAULT_PROVIDER_CONFIGS.nvidia.llmTimeoutMs);
 
   const plain = providerMeta('openrouter', {});
-  assert.equal(plain.defaultTimeout, 120000, 'a provider without a curated timeout falls back to the global default');
+  assert.equal(plain.defaultTimeout, 120_000, 'a provider without a curated timeout falls back to the global default');
 });
 
 test('providerMeta: every built-in id carries the label its dropdown option shows', () => {
@@ -134,7 +133,7 @@ test('provider picker omits Agent Router and the built-in OpenAI-compatible opti
 test('providerMeta: a custom provider resolves from its descriptor, and the secret is never in it', () => {
   const settings = {
     customProviders: {
-      acme: { id: 'acme', displayName: 'Acme Gateway', protocol: 'openai', baseUrl: 'https://gw.example/v1', models: ['m1', 'm2'], keyMode: 'apiKey', llmTimeoutMs: 45000 }
+      acme: { id: 'acme', displayName: 'Acme Gateway', protocol: 'openai', baseUrl: 'https://gw.example/v1', models: ['m1', 'm2'], keyMode: 'apiKey', llmTimeoutMs: 45_000 }
     },
     providerConfigs: { acme: { baseUrl: 'https://gw.example/v1', apiKey: 'sk-live', model: 'm1' } }
   };
@@ -147,7 +146,7 @@ test('providerMeta: a custom provider resolves from its descriptor, and the secr
   assert.equal(meta.savedModel, 'm1');
   assert.deepEqual(meta.savedModels, ['m1', 'm2']);
   assert.equal(meta.defaultModel, '', 'a custom endpoint has no curated default model');
-  assert.equal(meta.defaultTimeout, 45000, 'its own timeout wins over the global one');
+  assert.equal(meta.defaultTimeout, 45_000, 'its own timeout wins over the global one');
   assert.equal(JSON.stringify(settings.customProviders.acme).includes('sk-live'), false);
 });
 
@@ -165,10 +164,12 @@ test('buildProviderOptions: custom entries before the trigger, the trigger alway
     { value: 'openrouter', textContent: 'OpenRouter API', remove: null },
     { value: 'nvidia', textContent: 'NVIDIA', remove: null }
   ];
-  for (const o of options) o.remove = () => {
-    const i = options.indexOf(o);
-    if (i >= 0) options.splice(i, 1);
-  };
+  for (const o of options) {
+    o.remove = () => {
+      const i = options.indexOf(o);
+      if (i >= 0) options.splice(i, 1);
+    };
+  }
   const select = { options, appendChild: (o) => { o.remove = () => { const i = options.indexOf(o); if (i >= 0) options.splice(i, 1); }; options.push(o); } };
 
   const providers = {
@@ -295,7 +296,7 @@ test('dialog, Edit flow: changing the host clears the key on save and says so', 
 test('dialog, refusal: a bad URL is named in the dialog and nothing is stored', async () => {
   elements.clear();
   mockStorageData['agent_settings'] = { provider: 'openrouter' };
-  let settings = { provider: 'openrouter', providerConfigs: {} };
+  const settings = { provider: 'openrouter', providerConfigs: {} };
   let applied = false;
   const dialog = initCustomProviderDialog({
     getSettings: () => settings,

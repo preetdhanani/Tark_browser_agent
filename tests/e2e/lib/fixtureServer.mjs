@@ -17,22 +17,24 @@ const TYPES = {
 };
 
 export function startFixtureServer({ root, host = '127.0.0.1', port = 8765 }) {
-  const server = http.createServer(async (req, res) => {
-    const urlPath = decodeURIComponent(new URL(req.url, 'http://x').pathname);
-    const rel = urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, '');
-    const file = path.resolve(root, rel);
-    // Never serve anything outside the fixture folder.
-    if (!file.startsWith(path.resolve(root) + path.sep)) {
-      res.writeHead(403).end('forbidden');
-      return;
-    }
-    try {
-      const body = await readFile(file);
-      res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-store' });
-      res.end(body);
-    } catch {
-      res.writeHead(404, { 'Content-Type': 'text/plain' }).end('not found');
-    }
+  const server = http.createServer((req, res) => {
+    void (async () => {
+      const urlPath = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+      const rel = urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, '');
+      const file = path.resolve(root, rel);
+      // Never serve anything outside the fixture folder.
+      if (!file.startsWith(path.resolve(root) + path.sep)) {
+        res.writeHead(403).end('forbidden');
+        return;
+      }
+      try {
+        const body = await readFile(file);
+        res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-store' });
+        res.end(body);
+      } catch {
+        res.writeHead(404, { 'Content-Type': 'text/plain' }).end('not found');
+      }
+    })();
   });
   return new Promise((resolve, reject) => {
     server.once('error', reject);

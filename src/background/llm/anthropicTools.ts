@@ -1,38 +1,38 @@
+import { isJsonObject } from '../../shared/json.ts';
+import type { JsonObject } from '../../shared/json.ts';
 import { ProviderError, classifyProviderFailure, describeCustomFailure, describeFailure, retryAfterOf, scrubKey, wrapCustomFailure, wrapFailure } from './errors.ts';
+import { normalizeFinishReason } from './completionPolicy.ts';
+import type { NormalizedFinishReason } from './completionPolicy.ts';
 import { NO_PATCH, applyEffortPatch, effortPatch, refusedEffortField, rememberRefused } from './effort.ts';
 import type { EffortLevel, EffortPatch, EffortSupport } from './effort.ts';
 import { assertSecureCustomTransport, assertSecureEndpointTransport, watchFetch } from './factory.ts';
 import { DEFAULT_MAX_TOKENS, baseUrlOf, endpointOriginOf, getApiKey, maxTokensOf, normalizeCustomAnthropicBase } from './settings.ts';
 import { readAnthropicStream } from './stream.ts';
+import type { AnthropicThinkingBlock } from './stream.ts';
 import type { LlmSettings, TokenUsage } from './types.ts';
 
-type JsonValue = string | number | boolean | null | JsonObject | JsonValue[];
-
-interface JsonObject {
-  [key: string]: JsonValue | undefined;
-}
-
-interface ContentPart {
+export interface ContentPart {
   type?: string;
   text?: string;
   image_url?: { url?: string };
 }
 
-type MessageContent = string | ContentPart[] | null | undefined;
+export type MessageContent = string | Array<ContentPart> | null | undefined;
 
-interface ToolCallInput {
+export interface ToolCallInput {
   id?: string;
   function?: { name?: string; arguments?: string | JsonObject };
 }
 
-interface ToolMessage {
+export interface ToolMessage {
   role?: string;
   content?: MessageContent;
-  tool_calls?: ToolCallInput[];
+  tool_calls?: Array<ToolCallInput>;
   tool_call_id?: string;
+  thinkingBlocks?: Array<AnthropicThinkingBlock>;
 }
 
-interface ToolDefLike {
+export interface ToolDefLike {
   name: string;
   description?: string;
   inputSchema: JsonObject;
@@ -43,31 +43,57 @@ interface EffortContext {
   level: EffortLevel;
 }
 
-interface AnthropicToolResult {
+export interface EffortSentInfo {
+  dialect: string;
+  level: EffortLevel;
+  source: string;
+  fields: JsonObject;
+}
+
+export interface AnthropicToolResult {
   text?: string;
   tool_calls?: Array<{ id: string; function: { name: string; arguments: string } }>;
   reasoning?: string;
-  effortSent?: { dialect: string; level: EffortLevel; source: string; fields: Record<string, unknown> } | null;
+  thinkingBlocks?: Array<AnthropicThinkingBlock>;
+  effortSent?: EffortSentInfo | null;
   usage?: TokenUsage;
+  finishReason?: NormalizedFinishReason;
+  rawFinishReason?: string;
 }
 
 type AnthropicBlock =
+  | AnthropicThinkingBlock
   | { type: 'text'; text: string }
   | { type: 'image'; source: { type: 'base64'; media_type: string; data: string } | { type: 'url'; url: string } }
   | { type: 'tool_use'; id: string; name: string; input: JsonObject }
-  | { type: 'tool_result'; tool_use_id: string; content: string | AnthropicBlock[] };
+  | { type: 'tool_result'; tool_use_id: string; content: string | Array<AnthropicBlock> };
 
-interface AnthropicTurn {
+type AnthropicTurn = {
   role: 'user' | 'assistant';
-  content: string | AnthropicBlock[];
+  content: string | Array<AnthropicBlock>;
+};
+
+export interface AnthropicMessagesPayload {
+  system?: string;
+  messages: Array<AnthropicTurn>;
 }
+
+interface AnthropicHeaders {
+  [name: string]: string;
+}
+
+type AnthropicToolPayload = {
+  name: string;
+  description: string;
+  input_schema: JsonObject;
+};
 
 function parseJsonObject(raw: string | JsonObject | undefined): JsonObject {
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw;
   if (typeof raw !== 'string') return {};
   try {
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    const parsed: unknown = JSON.parse(raw);
+    return isJsonObject(parsed) ? parsed : {};
   } catch {
     return {};
   }
@@ -82,10 +108,10 @@ function contentTextOf(content: MessageContent): string {
     .join('\n\n');
 }
 
-function toAnthropicBlocks(content: MessageContent): AnthropicBlock[] {
+function toAnthropicBlocks(content: MessageContent): Array<AnthropicBlock> {
   if (typeof content === 'string') return content ? [{ type: 'text', text: content }] : [];
   if (!Array.isArray(content)) return [];
-  const blocks: AnthropicBlock[] = [];
+  const blocks: Array<AnthropicBlock> = [];
   for (const part of content) {
     if (!part || typeof part !== 'object') continue;
     if (part.type === 'text' && typeof part.text === 'string' && part.text) {
@@ -103,12 +129,12 @@ function toAnthropicBlocks(content: MessageContent): AnthropicBlock[] {
   return blocks;
 }
 
-function pushUserBlocks(turns: AnthropicTurn[], blocks: AnthropicBlock[]): void {
+function pushUserBlocks(turns: Array<AnthropicTurn>, blocks: Array<AnthropicBlock>): void {
   if (blocks.length === 0) return;
-  const last = turns[turns.length - 1];
+  const last = turns.at(-1);
   if (last && last.role === 'user') {
     const textBlock: AnthropicBlock = { type: 'text', text: typeof last.content === 'string' ? last.content : '' };
-    const existing: AnthropicBlock[] = typeof last.content === 'string'
+    const existing: Array<AnthropicBlock> = typeof last.content === 'string'
       ? (last.content ? [textBlock] : [])
       : last.content;
     last.content = [...existing, ...blocks];
@@ -117,12 +143,9 @@ function pushUserBlocks(turns: AnthropicTurn[], blocks: AnthropicBlock[]): void 
   turns.push({ role: 'user', content: blocks });
 }
 
-export function toAnthropicMessagesPayload(messages: ToolMessage[]): {
-  system?: string;
-  messages: AnthropicTurn[];
-} {
-  const systemParts: string[] = [];
-  const turns: AnthropicTurn[] = [];
+export function toAnthropicMessagesPayload(messages: Array<ToolMessage>): AnthropicMessagesPayload {
+  const systemParts: Array<string> = [];
+  const turns: Array<AnthropicTurn> = [];
 
   for (const msg of messages || []) {
     const role = msg?.role;
@@ -132,7 +155,10 @@ export function toAnthropicMessagesPayload(messages: ToolMessage[]): {
       continue;
     }
     if (role === 'assistant') {
-      const blocks = toAnthropicBlocks(msg.content);
+      const thinking = Array.isArray(msg.thinkingBlocks)
+        ? msg.thinkingBlocks.filter((b) => b && (b.type === 'redacted_thinking' ? typeof b.data === 'string' && b.data.length > 0 : b.type === 'thinking' && typeof b.signature === 'string' && b.signature.length > 0))
+        : [];
+      const blocks: Array<AnthropicBlock> = [...thinking, ...toAnthropicBlocks(msg.content)];
       const calls = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
       for (let i = 0; i < calls.length; i++) {
         const tc = calls[i];
@@ -167,10 +193,9 @@ export function toAnthropicMessagesPayload(messages: ToolMessage[]): {
   }
 
   const system = systemParts.join('\n\n');
-  return {
-    ...(system ? { system } : {}),
-    messages: turns
-  };
+  const out: AnthropicMessagesPayload = { messages: turns };
+  if (system) out.system = system;
+  return out;
 }
 
 function anthropicEffortPatch(effort: EffortContext): EffortPatch {
@@ -182,8 +207,8 @@ function anthropicEffortPatch(effort: EffortContext): EffortPatch {
 
 export async function callAnthropicWithTools(
   settings: LlmSettings,
-  messages: ToolMessage[],
-  tools: ToolDefLike[] | undefined,
+  messages: Array<ToolMessage>,
+  tools: Array<ToolDefLike> | undefined,
   toolChoice: 'auto' | 'none',
   providerId: string,
   signal: AbortSignal,
@@ -201,7 +226,7 @@ export async function callAnthropicWithTools(
   if (custom) assertSecureCustomTransport(custom, apiKey);
   else assertSecureEndpointTransport(url, apiKey, 'anthropic');
 
-  const headers: Record<string, string> = {
+  const headers: AnthropicHeaders = {
     'content-type': 'application/json',
     'anthropic-version': '2023-06-01',
     'anthropic-dangerous-direct-browser-access': 'true'
@@ -210,22 +235,25 @@ export async function callAnthropicWithTools(
     headers['x-api-key'] = apiKey;
   }
 
-  const anthropicTools = (tools || []).map((t) => ({
+  const anthropicTools: Array<AnthropicToolPayload> = (tools || []).map((t) => ({
     name: t.name,
     description: t.description || '',
     input_schema: t.inputSchema
   }));
 
   const { system, messages: anthropicMessages } = toAnthropicMessagesPayload(messages);
-  const payload = {
+  const payload: JsonObject = {
     model: settings.model || 'claude-3-5-sonnet-20241022',
-    ...(system ? { system } : {}),
     messages: anthropicMessages,
-    ...(anthropicTools.length ? { tools: anthropicTools, tool_choice: { type: toolChoice === 'none' ? 'none' : 'auto' } } : {}),
     max_tokens: maxTokensOf(settings) || DEFAULT_MAX_TOKENS,
     temperature: settings.temperature ?? 0.1,
     stream: true
   };
+  if (system) payload.system = system;
+  if (anthropicTools.length) {
+    payload.tools = anthropicTools;
+    payload.tool_choice = { type: toolChoice === 'none' ? 'none' : 'auto' };
+  }
 
   const watch = watchFetch({
     apiKey: custom?.keyMode === 'none' ? '' : apiKey,
@@ -262,7 +290,7 @@ export async function callAnthropicWithTools(
     const rawBody = watch.body() ?? scrubKey(await response.text(), apiKey);
     const error = Object.assign(new Error(rawBody), { status: response.status, headers: response.headers, rawBody });
     const context = { baseUrl: root, apiKey, rawBody };
-    const proto: 'anthropic' = 'anthropic';
+    const proto = 'anthropic' as const;
     const customContext = { ...context, providerLabel: custom?.displayName || providerId, protocol: proto };
     const inner = custom
       ? describeCustomFailure(error, customContext)
@@ -276,21 +304,32 @@ export async function callAnthropicWithTools(
   const parsed = await readAnthropicStream(response, onActivity);
   watch.recordBody(parsed.raw, response.status);
   const usage = parsed.usage;
-
-  if (parsed.toolCalls.length > 0) {
-    return {
-      tool_calls: parsed.toolCalls,
-      ...(parsed.text ? { text: parsed.text } : {}),
-      ...(parsed.thinking ? { reasoning: parsed.thinking } : {}),
-      effortSent: sent,
-      ...(usage ? { usage } : {})
-    };
+  const finish: Pick<AnthropicToolResult, 'finishReason' | 'rawFinishReason'> = {};
+  if (parsed.stopReason !== undefined) {
+    finish.finishReason = normalizeFinishReason(parsed.stopReason);
+    finish.rawFinishReason = parsed.stopReason;
   }
 
-  return {
+  if (parsed.toolCalls.length > 0) {
+    const result: AnthropicToolResult = {
+      tool_calls: parsed.toolCalls,
+      effortSent: sent,
+      ...finish
+    };
+    if (parsed.text) result.text = parsed.text;
+    if (parsed.thinking) result.reasoning = parsed.thinking;
+    if (parsed.thinkingBlocks?.length) result.thinkingBlocks = parsed.thinkingBlocks;
+    if (usage) result.usage = usage;
+    return result;
+  }
+
+  const result: AnthropicToolResult = {
     text: parsed.text || '',
-    ...(parsed.thinking ? { reasoning: parsed.thinking } : {}),
     effortSent: sent,
-    ...(usage ? { usage } : {})
+    ...finish
   };
+  if (parsed.thinking) result.reasoning = parsed.thinking;
+  if (parsed.thinkingBlocks?.length) result.thinkingBlocks = parsed.thinkingBlocks;
+  if (usage) result.usage = usage;
+  return result;
 }

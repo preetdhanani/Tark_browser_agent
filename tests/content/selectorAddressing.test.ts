@@ -33,7 +33,7 @@ interface NodeSpec {
   style?: { cursor?: string; display?: string; opacity?: string };
   rect?: { width: number; height: number; top?: number };
   onClick?: boolean;
-  children?: NodeSpec[];
+  children?: Array<NodeSpec>;
 }
 
 class FakeNode {
@@ -43,7 +43,7 @@ class FakeNode {
   style: { cursor?: string; display?: string; opacity?: string };
   rect: { width: number; height: number; top: number };
   text: string;
-  children: FakeNode[] = [];
+  children: Array<FakeNode> = [];
   parentElement: FakeNode | null = null;
   previousElementSibling: FakeNode | null = null;
   ownerDocument: FakeDocument;
@@ -81,7 +81,7 @@ class FakeNode {
     this.attrs[name] = value;
   }
 
-  getBoundingClientRect(): { width: number; height: number; top: number; bottom: number; left: number; right: number } {
+  getBoundingClientRect() {
     return { width: this.rect.width, height: this.rect.height, top: this.rect.top, bottom: this.rect.top + this.rect.height, left: 10, right: 10 + this.rect.width };
   }
 
@@ -138,7 +138,7 @@ class FakeDocument {
   documentElement: { scrollHeight: number };
   body: FakeNode;
   activeElement: FakeNode;
-  private all: FakeNode[] = [];
+  private all: Array<FakeNode> = [];
 
   constructor(title: string, pageHeight: number, bodySpec: NodeSpec) {
     this.title = title;
@@ -163,11 +163,11 @@ class FakeDocument {
   }
 
   /** Every element in document order, body excluded (like doc.querySelectorAll('*') on a page). */
-  elements(): FakeNode[] {
+  elements(): Array<FakeNode> {
     return this.all.filter((n) => n !== this.body);
   }
 
-  querySelectorAll(selector: string): FakeNode[] {
+  querySelectorAll(selector: string): Array<FakeNode> {
     return this.elements().filter((el) => selector.split(',').some((alt) => matchComplex(el, alt.trim())));
   }
 
@@ -217,7 +217,7 @@ function matchSimple(el: FakeNode, simple: string): boolean {
 }
 
 function matchComplex(el: FakeNode, selector: string): boolean {
-  const seq = selector.trim().replace(/>/g, ' > ').split(/\s+/).filter(Boolean);
+  const seq = selector.trim().replaceAll('>', ' > ').split(/\s+/).filter(Boolean);
   if (seq.length === 0) return false;
   let node: FakeNode | null = el;
   let i = seq.length - 1;
@@ -306,10 +306,25 @@ const PAGE_SPEC: NodeSpec = {
   ],
 };
 
+interface FakePageWindow {
+  location: { href: string; hostname: string };
+  innerWidth: number;
+  innerHeight: number;
+  scrollY: number;
+  getComputedStyle: (el: FakeNode) => { cursor: string };
+  CSS: { escape: (s: string) => string };
+  domCompressor?: DOMCompressor;
+}
+
 interface Built {
   doc: FakeDocument;
-  win: Record<string, unknown>;
-  all: FakeNode[];
+  win: FakePageWindow;
+  all: Array<FakeNode>;
+}
+
+interface SnapshotResult {
+  snapshot: DomSnapshot;
+  compressor: DOMCompressor;
 }
 
 function buildPage(spec: NodeSpec = PAGE_SPEC): Built {
@@ -333,13 +348,13 @@ function buildPage(spec: NodeSpec = PAGE_SPEC): Built {
   return { doc, win, all: doc.elements() };
 }
 
-function snapshotOf(built: Built): { snapshot: DomSnapshot; compressor: DOMCompressor } {
+function snapshotOf(built: Built): SnapshotResult {
   const compressor = new DOMCompressor();
-  (built.win as Record<string, unknown>).domCompressor = compressor;
-  const snapshot = withGlobals(
+  built.win.domCompressor = compressor;
+  const snapshot = withGlobals<DomSnapshot, { window: FakePageWindow; document: FakeDocument; CSS: { escape: (s: string) => string } }>(
     { window: built.win, document: built.doc, CSS: { escape: (s: string) => s } },
     () => compressor.getSnapshot()
-  ) as DomSnapshot;
+  );
   return { snapshot, compressor };
 }
 

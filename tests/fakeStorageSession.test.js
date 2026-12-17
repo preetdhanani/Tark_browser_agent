@@ -15,7 +15,7 @@ const SESSION_QUOTA_MESSAGE = 'Session storage quota bytes exceeded. Values were
 const LOCAL_QUOTA_MESSAGE = 'QUOTA_BYTES quota exceeded';
 const TEN_MB = 10 * 1024 * 1024;
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
 // ---------------------------------------------------------------------------------------------
 // Byte counting
@@ -48,7 +48,7 @@ test('bytes: more hand-counted values', async () => {
   const store = createFakeStorage();
   const { local } = store.connect();
   await local.set({ key: 'value' }); // 'key' 3 + '"value"' 7 = 10
-  await local.set({ n: 12345 }); //  'n' 1 + '12345' 5 = 6
+  await local.set({ n: 12_345 }); //  'n' 1 + '12345' 5 = 6
   await local.set({ z: null }); //  'z' 1 + 'null' 4 = 5
   await local.set({ list: [1, 2, 3] }); // 'list' 4 + '[1,2,3]' 7 = 11
   assert.deepEqual(store.local.usage(), { key: 10, list: 11, n: 6, z: 5 });
@@ -96,8 +96,8 @@ test('bytes: usage() shows the bytes per key, and the store reports both areas',
 
 test('quota: both areas default to 10 MB and QUOTA_BYTES says so', () => {
   const { local, session } = createFakeStorage().connect();
-  assert.equal(session.QUOTA_BYTES, 10485760);
-  assert.equal(local.QUOTA_BYTES, 10485760);
+  assert.equal(session.QUOTA_BYTES, 10_485_760);
+  assert.equal(local.QUOTA_BYTES, 10_485_760);
 });
 
 test('quota: a set over the limit rejects with the session message and writes nothing', async () => {
@@ -325,7 +325,7 @@ test('remove and clear: missing keys are ignored, and both call styles work', as
   await conn.local.remove('a');
   await conn.local.remove(['b', 'not there']);
   assert.deepEqual(await conn.local.get(null), { c: 3 });
-  await new Promise((resolve) => conn.local.clear(resolve));
+  await new Promise((resolve) => { conn.local.clear(() => resolve()); });
   assert.deepEqual(store.local.keys(), []);
 });
 
@@ -333,7 +333,7 @@ test('getKeys: all keys, sorted, in both call styles', async () => {
   const conn = createFakeStorage().connect();
   await conn.session.set({ zed: 1, alpha: 2, 'sf:lg:ix:7': 3 });
   assert.deepEqual(await conn.session.getKeys(), ['alpha', 'sf:lg:ix:7', 'zed']);
-  const viaCallback = await new Promise((resolve) => conn.session.getKeys(resolve));
+  const viaCallback = await new Promise((resolve) => { conn.session.getKeys(resolve); });
   assert.deepEqual(viaCallback, ['alpha', 'sf:lg:ix:7', 'zed']);
 });
 
@@ -347,7 +347,7 @@ test('getKeys takes no arguments but a callback: a key prefix or any other argum
   // What Chrome accepts: nothing, an explicit undefined for the optional callback, or the callback.
   assert.deepEqual(await conn.session.getKeys(), ['a', 'sf:lg:cp:1']);
   assert.deepEqual(await conn.session.getKeys(undefined), ['a', 'sf:lg:cp:1']);
-  assert.deepEqual(await new Promise((resolve) => conn.session.getKeys(resolve)), ['a', 'sf:lg:cp:1']);
+  assert.deepEqual(await new Promise((resolve) => { conn.session.getKeys(resolve); }), ['a', 'sf:lg:cp:1']);
 });
 
 test('setAccessLevel is recorded, and the area starts as TRUSTED_CONTEXTS', async () => {
@@ -391,22 +391,22 @@ test('lastError: set only while the failing callback runs, undefined before and 
   const conn = store.connect();
   assert.equal(conn.lastError, undefined);
   const during = [];
-  await new Promise((resolve) =>
+  await new Promise((resolve) => {
     conn.session.set({ a: 'too long for five bytes' }, () => {
       during.push(conn.lastError?.message);
       resolve();
-    })
-  );
+    });
+  });
   assert.deepEqual(during, [SESSION_QUOTA_MESSAGE]);
   assert.equal(conn.lastError, undefined);
   // a success afterwards sees no error
   const ok = [];
-  await new Promise((resolve) =>
+  await new Promise((resolve) => {
     conn.session.set({ a: 1 }, () => {
       ok.push(conn.lastError);
       resolve();
-    })
-  );
+    });
+  });
   assert.deepEqual(ok, [undefined]);
 });
 

@@ -7,7 +7,6 @@ import { highlightElement, clearActiveHighlights } from '../../src/content/curso
 import { cdp } from '../../src/background/browser/cdp.ts';
 import { TarkMCPServer, SAME_PICTURE_NOTE } from '../../src/background/mcp/server.ts';
 import { ProgressTracker, repeatHint } from '../../src/background/mcp/progress.ts';
-import type { RunRuntime } from '../../src/background/runner/runtimeRegistry.ts';
 import { fakeChrome } from '../helpers/fakeChrome.ts';
 
 const CONTENT_SRC = fs.readFileSync(new URL('../../content/content.js', import.meta.url), 'utf8');
@@ -16,17 +15,17 @@ function setupContentFixture(opts: {
   activeElement?: any;
   body?: any;
   elementFromPoint?: (x: number, y: number) => any;
-  elementsFromPoint?: (x: number, y: number) => any[];
-  querySelectorAll?: (sel: string) => any[];
+  elementsFromPoint?: (x: number, y: number) => Array<any>;
+  querySelectorAll?: (sel: string) => Array<any>;
   getElement?: (id: any) => any;
   getComputedStyle?: (el: any) => any;
 } = {}) {
   let listener: any = null;
-  let observerCb: ((records?: any[]) => void) | null = null;
+  let observerCb: ((records?: Array<any>) => void) | null = null;
   let observed = false;
 
   class FakeMutationObserver {
-    constructor(cb: (records?: any[]) => void) {
+    constructor(cb: (records?: Array<any>) => void) {
       observerCb = cb;
     }
     observe() {
@@ -41,12 +40,12 @@ function setupContentFixture(opts: {
     body: opts.body ?? { nodeType: 1, innerText: 'Fixture' },
     activeElement: opts.activeElement ?? null,
     elementFromPoint: opts.elementFromPoint ?? (() => null),
-    ...(opts.elementsFromPoint ? { elementsFromPoint: opts.elementsFromPoint } : {}),
     querySelectorAll: opts.querySelectorAll ?? (() => []),
     createTreeWalker: () => ({ nextNode: () => null }),
     createRange: () => null,
     getElementById: () => null,
   };
+  if (opts.elementsFromPoint) doc.elementsFromPoint = opts.elementsFromPoint;
 
   const win: any = {
     location: { href: 'https://example.test/page' },
@@ -78,9 +77,9 @@ function setupContentFixture(opts: {
     win,
     doc,
     observed,
-    fireMutations: (records?: any[]) => observerCb?.(records),
+    fireMutations: (records?: Array<any>) => observerCb?.(records),
     dispatch: (action: string, payload?: any): Promise<any> =>
-      new Promise((resolve) => listener({ action, payload }, {}, resolve)),
+      new Promise((resolve) => { listener({ action, payload }, {}, resolve); }),
   };
 }
 
@@ -358,7 +357,7 @@ test('visibleTextLines and EFFECT_PROBE detect shadow DOM + checkbox toggle whil
       runtime: { onMessage: { addListener: (fn: any) => { listener = fn; } } },
     });
     return {
-      dispatch: (action: string) => new Promise<any>((r) => listener({ action }, {}, r)),
+      dispatch: (action: string) => new Promise<any>((r) => { listener({ action }, {}, r); }),
       toggleCheckbox: () => { checkbox.checked = true; },
       changeShadowText: (t: string) => { shadowCountText = t; },
       clearFocus: () => { doc.activeElement = null; },
@@ -576,7 +575,7 @@ test('VERIFY_CLICK_POINT and RESOLVE_ELEMENT_POINT pierce non-role floating tool
   };
 
   let hitNode: any = dataTip;
-  let stackNodes: any[] = [dataTip, submitBtn];
+  let stackNodes: Array<any> = [dataTip, submitBtn];
   const fix = setupContentFixture({
     getElement: (id: any) => (id === 1 ? submitBtn : null),
     elementFromPoint: () => hitNode,
@@ -615,7 +614,7 @@ test('VERIFY_CLICK_POINT and RESOLVE_ELEMENT_POINT pierce non-role floating tool
 
 test('visibleTextLines supplemental portal pass appends late alert/dialog text after body cap without duplicating early alerts', async () => {
   const mkRect = () => ({ left: 10, top: 10, right: 200, bottom: 30, width: 190, height: 20 });
-  const textNodes: any[] = [];
+  const textNodes: Array<any> = [];
   for (let i = 0; i < 1205; i++) {
     const p: any = { nodeType: 1, tagName: 'P', getAttribute: () => null, closest: () => null, contains: () => false, getBoundingClientRect: mkRect };
     textNodes.push({ nodeType: 3, nodeValue: `Line ${i}`, parentElement: p });
@@ -631,12 +630,12 @@ test('visibleTextLines supplemental portal pass appends late alert/dialog text a
     getBoundingClientRect: mkRect,
   };
   lateAlertText.parentElement = lateAlert;
-  let mainBodyNodes: any[] = [...textNodes];
-  let overlayNodes: any[] = [];
+  let mainBodyNodes: Array<any> = [...textNodes];
+  let overlayNodes: Array<any> = [];
 
   let listener: any = null;
   class FakeMO { observe() {} disconnect() {} }
-  const makeWalker = (nodes: any[]) => {
+  const makeWalker = (nodes: Array<any>) => {
     let idx = 0;
     return { nextNode: () => (idx < nodes.length ? nodes[idx++] : null) };
   };
@@ -673,9 +672,9 @@ test('visibleTextLines supplemental portal pass appends late alert/dialog text a
     else (globalThis as any).MutationObserver = origMO;
   }
 
-  await new Promise((resolve) => listener({ action: 'EFFECT_PROBE_BEGIN' }, {}, resolve));
+  await new Promise((resolve) => { listener({ action: 'EFFECT_PROBE_BEGIN' }, {}, resolve); });
   mainBodyNodes = [...textNodes, lateAlert, lateAlertText];
   overlayNodes = [lateAlert];
-  const end: any = await new Promise((resolve) => listener({ action: 'EFFECT_PROBE_END' }, {}, resolve));
+  const end: any = await new Promise((resolve) => { listener({ action: 'EFFECT_PROBE_END' }, {}, resolve); });
   assert.ok(end.detail.added.includes('Accepted submission 100%'), `late alert must survive MAX_LINES cap, got: ${end.detail.added}`);
 });

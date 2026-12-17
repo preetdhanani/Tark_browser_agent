@@ -24,6 +24,7 @@ import {
   ollamaThink,
   oneLevelLower,
   readOllamaShow,
+  refusedEffortField,
   rememberAnthropicList,
   rememberGeminiList,
   rememberOpenRouterList,
@@ -32,11 +33,29 @@ import {
 import { callProviderWithTools } from '../../src/background/llm/index.ts';
 import { fetchAvailableModels } from '../../src/background/llm/models.ts';
 import { jsonResponse, spyFetch } from '../helpers/llmWire.ts';
+import type { SentRequest } from '../helpers/llmWire.ts';
+import { isJsonObject } from '../../src/shared/json.ts';
+import type { JsonObject, JsonValue } from '../../src/shared/json.ts';
+
+function bodyOf(request: SentRequest | undefined): JsonObject {
+  assert.ok(request && isJsonObject(request.body), 'expected JSON object request body');
+  return request.body;
+}
+
+function listOf(value: JsonValue | undefined): Array<JsonValue> {
+  assert.ok(Array.isArray(value), 'expected array');
+  return value;
+}
+
+function objOf(value: JsonValue | undefined): JsonObject {
+  assert.ok(isJsonObject(value), 'expected object');
+  return value;
+}
 
 const TOOLS = [{ name: 'finish', description: 'Done', inputSchema: { type: 'object', properties: { answer: { type: 'string' } } } }];
 const HISTORY = [{ role: 'system', content: 'SYS' }, { role: 'user', content: 'Go' }];
 
-const openaiReply = (message: Record<string, unknown> = { content: 'ok' }) => jsonResponse({ choices: [{ index: 0, message: { role: 'assistant', ...message }, finish_reason: 'stop' }] });
+const openaiReply = (message: JsonObject = { content: 'ok' }) => jsonResponse({ choices: [{ index: 0, message: { role: 'assistant', ...message }, finish_reason: 'stop' }] });
 
 const NEMOTRON = { provider: 'nvidia', apiKey: 'nvapi-test', model: 'nvidia/nemotron-3.5-super-vl-120b-a12b' };
 
@@ -124,7 +143,7 @@ test('the request fields of every dialect', () => {
   assert.equal(ollamaThink('ollama-level', 'max', ['low', 'medium', 'high']), 'high');
   assert.equal(ollamaThink('ollama-level', 'off', ['low', 'medium', 'high']), 'low');
   assert.deepEqual(geminiThinkingConfig('gemini-budget', 'off'), { thinkingBudget: 0 });
-  assert.deepEqual(geminiThinkingConfig('gemini-budget', 'high'), { thinkingBudget: 12000 });
+  assert.deepEqual(geminiThinkingConfig('gemini-budget', 'high'), { thinkingBudget: 12_000 });
   assert.deepEqual(geminiThinkingConfig('gemini-level', 'medium'), { thinkingLevel: 'MEDIUM' });
   assert.equal(geminiThinkingConfig('gemini-level', 'auto'), undefined);
 });
@@ -132,7 +151,7 @@ test('the request fields of every dialect', () => {
 test('a budget raises max_tokens above it, and auto leaves the body alone', () => {
   const base = { model: 'm', temperature: 0.1, max_tokens: 8192 };
   const nemotron = applyEffortPatch(base, effortPatch('nemotron', 'max'));
-  assert.equal(nemotron.max_tokens, 32000, 'the budget plus room for the answer, capped at 32000');
+  assert.equal(nemotron.max_tokens, 32_000, 'the budget plus room for the answer, capped at 32000');
   assert.equal(applyEffortPatch(base, effortPatch('nemotron', 'low')).max_tokens, 1024 + 8192);
   assert.equal(nemotron.temperature, 0.1);
   assert.equal(applyEffortPatch(base, effortPatch('nemotron', 'auto')), base, 'auto leaves the body as it was');
@@ -141,17 +160,18 @@ test('a budget raises max_tokens above it, and auto leaves the body alone', () =
 test('wire: NVIDIA Nemotron gets enable_thinking and a reasoning budget, and its reasoning_content comes back for the log', async (t) => {
   const sent = spyFetch(t, () => openaiReply({ content: 'ok', reasoning_content: 'I should finish.' }));
   const reply = await callProviderWithTools('nvidia', NEMOTRON, HISTORY, '', { tools: TOOLS, effort: 'low' });
-  const body = sent[0].body;
+  const body = bodyOf(sent[0]);
   assert.deepEqual(body.chat_template_kwargs, { enable_thinking: true });
   assert.equal(body.reasoning_budget, 1024);
-  assert.equal(body.max_tokens, 16384);
+  assert.equal(body.max_tokens, 16_384);
   assert.equal(reply.reasoning, 'I should finish.');
   assert.equal(reply.effortSent?.dialect, 'nemotron');
   assert.deepEqual(reply.effortSent?.fields, { chat_template_kwargs: { enable_thinking: true }, reasoning_budget: 1024 });
 
   sent.length = 0;
   const auto = await callProviderWithTools('nvidia', NEMOTRON, HISTORY, '', { tools: TOOLS });
-  for (const field of ['chat_template_kwargs', 'reasoning_budget', 'reasoning_effort']) assert.equal(field in sent[0].body, false, `auto sends no ${field}`);
+  const autoBody = bodyOf(sent[0]);
+  for (const field of ['chat_template_kwargs', 'reasoning_budget', 'reasoning_effort']) assert.equal(field in autoBody, false, `auto sends no ${field}`);
   assert.equal(auto.effortSent, null);
 });
 
@@ -164,26 +184,28 @@ test('wire: a custom endpoint gets no reasoning field at any level', async (t) =
     customProviders: { 'my-gw': { id: 'my-gw', displayName: 'Gateway', protocol: 'openai', baseUrl: 'https://gw.example/v1', keyMode: 'key', models: [] } }
   } as any;
   const reply = await callProviderWithTools('my-gw', settings, HISTORY, '', { tools: TOOLS, effort: 'max' });
+  const body = bodyOf(sent[0]);
   for (const field of ['chat_template_kwargs', 'reasoning_budget', 'reasoning_effort', 'thinking', 'reasoning', 'output_config']) {
-    assert.equal(field in sent[0].body, false, `no ${field}`);
+    assert.equal(field in body, false, `no ${field}`);
   }
-  assert.equal(sent[0].body.max_tokens, 16384);
+  assert.equal('max_tokens' in body, false);
   assert.equal(reply.effortSent, null);
 });
 
 test('wire: OpenAI reasoning models get reasoning_effort, no temperature, and max_completion_tokens', async (t) => {
   const sent = spyFetch(t, () => openaiReply());
   await callProviderWithTools('openai', { provider: 'openai', apiKey: 'sk', model: 'o3' }, HISTORY, '', { tools: TOOLS, effort: 'medium' });
-  const body = sent[0].body;
+  const body = bodyOf(sent[0]);
   assert.equal(body.reasoning_effort, 'medium');
   assert.equal('temperature' in body, false);
   assert.equal('max_tokens' in body, false);
-  assert.equal(body.max_completion_tokens, 16384);
+  assert.equal(body.max_completion_tokens, 16_384);
 
   sent.length = 0;
   await callProviderWithTools('openai', { provider: 'openai', apiKey: 'sk', model: 'gpt-4o-mini' }, HISTORY, '', { tools: TOOLS, effort: 'high' });
-  assert.equal('reasoning_effort' in sent[0].body, false, 'a model that cannot reason gets nothing');
-  assert.equal(sent[0].body.temperature, 0.1);
+  const miniBody = bodyOf(sent[0]);
+  assert.equal('reasoning_effort' in miniBody, false, 'a model that cannot reason gets nothing');
+  assert.equal(miniBody.temperature, 0.1);
 });
 
 test('wire: a 400 that lists the accepted values is learned, the round is sent again with one of them, and later calls use it', async (t) => {
@@ -196,8 +218,8 @@ test('wire: a 400 that lists the accepted values is learned, the round is sent a
   });
   const settings = { provider: 'openai', apiKey: 'sk', model: 'gpt-5.9-preview' };
   const reply = await callProviderWithTools('openai', settings, HISTORY, '', { tools: TOOLS, effort: 'max' });
-  assert.equal(sent[0].body.reasoning_effort, 'xhigh');
-  assert.equal(sent[1].body.reasoning_effort, 'high', 'max is now the strongest accepted value');
+  assert.equal(bodyOf(sent[0]).reasoning_effort, 'xhigh');
+  assert.equal(bodyOf(sent[1]).reasoning_effort, 'high', 'max is now the strongest accepted value');
   assert.equal(reply.effortSent?.fields.reasoning_effort, 'high');
   assert.deepEqual(effortSupportOf(settings).levels, ['auto', 'off', 'low', 'medium', 'high']);
 });
@@ -210,13 +232,13 @@ test('wire: a 400 that refuses the field sends the round again without it, and t
   });
   const reply = await callProviderWithTools('nvidia', NEMOTRON, HISTORY, '', { tools: TOOLS, effort: 'high' });
   assert.equal(sent.length, 2);
-  assert.equal('reasoning_budget' in sent[1].body, false);
+  assert.equal('reasoning_budget' in bodyOf(sent[1]), false);
   assert.equal(reply.effortSent, null);
   assert.equal(effortSupportOf(NEMOTRON).source, 'learned');
 
   await callProviderWithTools('nvidia', NEMOTRON, HISTORY, '', { tools: TOOLS, effort: 'high' });
   assert.equal(sent.length, 3, 'one request: nothing to refuse any more');
-  assert.equal('reasoning_budget' in sent[2].body, false);
+  assert.equal('reasoning_budget' in bodyOf(sent[2]), false);
 });
 
 test('wire: a 400 about something else is not taken for a refused effort', async (t) => {
@@ -230,20 +252,22 @@ test('wire: a 400 about something else is not taken for a refused effort', async
 test('wire: Ollama gets think from /api/show, and a model that refuses it gets the round again without it', async (t) => {
   const sent = spyFetch(t, (request) => {
     if (request.url.endsWith('/api/show')) return jsonResponse({ capabilities: ['completion', 'tools', 'thinking'] });
-    if (request.body?.think !== undefined && request.body.model === 'old:1b') return jsonResponse({ error: '"old:1b" does not support thinking' }, 400);
+    if (isJsonObject(request.body) && request.body.think !== undefined && request.body.model === 'old:1b') {
+      return jsonResponse({ error: '"old:1b" does not support thinking' }, 400);
+    }
     return jsonResponse({ message: { role: 'assistant', content: 'ok', thinking: 'hmm' }, done: true });
   });
   const reply = await callProviderWithTools('ollama', { provider: 'ollama', model: 'qwen3:8b', baseUrl: 'http://localhost:11434' }, HISTORY, '', { tools: TOOLS, effort: 'off' });
   const chat = sent.filter((r) => r.url.endsWith('/api/chat'));
-  assert.equal(chat[0].body.think, false);
+  assert.equal(bodyOf(chat[0]).think, false);
   assert.equal(reply.reasoning, 'hmm');
   assert.equal(reply.effortSent?.dialect, 'ollama-bool');
 
   const old = await callProviderWithTools('ollama', { provider: 'ollama', model: 'old:1b', baseUrl: 'http://localhost:11434' }, HISTORY, '', { tools: TOOLS, effort: 'high' });
-  const oldChat = sent.filter((r) => r.url.endsWith('/api/chat') && r.body.model === 'old:1b');
+  const oldChat = sent.filter((r) => r.url.endsWith('/api/chat') && isJsonObject(r.body) && r.body.model === 'old:1b');
   assert.equal(oldChat.length, 2);
-  assert.equal(oldChat[0].body.think, true);
-  assert.equal('think' in oldChat[1].body, false);
+  assert.equal(bodyOf(oldChat[0]).think, true);
+  assert.equal('think' in bodyOf(oldChat[1]), false);
   assert.equal(old.effortSent, null);
 });
 
@@ -317,13 +341,13 @@ test('wire: Gemini gets generationConfig.thinkingConfig', async (t) => {
     { status: 200, headers: { 'content-type': 'text/event-stream' } }
   ));
   const reply = await callProviderWithTools('gemini', { provider: 'gemini', apiKey: 'AIza', model: 'gemini-2.5-flash' }, HISTORY, '', { tools: TOOLS, effort: 'high' });
-  assert.deepEqual(sent[0].body.generationConfig.thinkingConfig, { thinkingBudget: 12000 });
-  assert.deepEqual(reply.effortSent?.fields, { thinkingConfig: { thinkingBudget: 12000 } });
+  assert.deepEqual(objOf(bodyOf(sent[0]).generationConfig).thinkingConfig, { thinkingBudget: 12_000 });
+  assert.deepEqual(reply.effortSent?.fields, { thinkingConfig: { thinkingBudget: 12_000 } });
 });
 
 test('Max never asks for more than 32000 tokens, the cap of Claude Opus 4', () => {
   const body = applyEffortPatch({ model: 'm', temperature: 0.1, max_tokens: 8192 }, effortPatch('anthropic-budget', 'max'));
-  assert.equal(body.max_tokens, 32000);
+  assert.equal(body.max_tokens, 32_000);
   assert.ok((body.thinking as any).budget_tokens < (body.max_tokens as number), 'the budget stays below max_tokens');
 });
 
@@ -332,8 +356,9 @@ test('wire: a token limit raised by the effort and refused sends the round again
   const sent = spyFetch(t, () => (++calls === 1 ? jsonResponse({ error: { message: 'max_tokens: 32000 > 16000, which is the maximum allowed' } }, 400) : openaiReply()));
   await callProviderWithTools('nvidia', NEMOTRON, HISTORY, '', { tools: TOOLS, effort: 'max' });
   assert.equal(sent.length, 2);
-  assert.equal(sent[1].body.max_tokens, 16384);
-  assert.equal('reasoning_budget' in sent[1].body, false);
+  const body1 = bodyOf(sent[1]);
+  assert.equal(body1.max_tokens, 16_384);
+  assert.equal('reasoning_budget' in body1, false);
 });
 
 test('wire: a 400 that only mentions reasoning_details is not a refused effort', async (t) => {
@@ -346,9 +371,9 @@ test('wire: OpenRouter reasoning_details go back to OpenRouter only', async (t) 
   const history = [...HISTORY, { role: 'assistant', content: '', tool_calls: [{ id: 'c1', function: { name: 'finish', arguments: '{}' } }], reasoning_details: [{ type: 'reasoning.text', text: 'x' }] }, { role: 'tool', tool_call_id: 'c1', content: 'ok' }];
   const sent = spyFetch(t, () => openaiReply());
   await callProviderWithTools('openrouter', { provider: 'openrouter', apiKey: 'or', model: 'x/y' }, history, '', { tools: TOOLS });
-  assert.ok(sent[0].body.messages.some((m: any) => Array.isArray(m.reasoning_details)));
+  assert.ok(listOf(bodyOf(sent[0]).messages).some((m) => Array.isArray(objOf(m).reasoning_details)));
   await callProviderWithTools('nvidia', NEMOTRON, history, '', { tools: TOOLS });
-  assert.ok(sent[1].body.messages.every((m: any) => !('reasoning_details' in m)), 'NIM refuses unknown message fields');
+  assert.ok(listOf(bodyOf(sent[1]).messages).every((m) => !('reasoning_details' in objOf(m))), 'NIM refuses unknown message fields');
 });
 
 test('wire: a level the model does not offer is sent as the nearest one it does (Off on Gemini 2.5 Pro is Low)', async (t) => {
@@ -357,7 +382,7 @@ test('wire: a level the model does not offer is sent as the nearest one it does 
     { status: 200, headers: { 'content-type': 'text/event-stream' } }
   ));
   await callProviderWithTools('gemini', { provider: 'gemini', apiKey: 'AIza', model: 'gemini-2.5-pro' }, HISTORY, '', { tools: TOOLS, effort: 'off' });
-  assert.deepEqual(sent[0].body.generationConfig.thinkingConfig, { thinkingBudget: 1024 }, 'never thinkingBudget 0, which 2.5 Pro refuses');
+  assert.deepEqual(objOf(bodyOf(sent[0]).generationConfig).thinkingConfig, { thinkingBudget: 1024 }, 'never thinkingBudget 0, which 2.5 Pro refuses');
 });
 
 test('wire: Gemini that refuses the thinkingConfig gets the round again without it', async (t) => {
@@ -367,16 +392,18 @@ test('wire: Gemini that refuses the thinkingConfig gets the round again without 
     : new Response(`data: ${JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ text: 'done' }] }, index: 0 }] })}\r\n\r\n`, { status: 200, headers: { 'content-type': 'text/event-stream' } })));
   const reply = await callProviderWithTools('gemini', { provider: 'gemini', apiKey: 'AIza', model: 'gemini-3-flash' }, HISTORY, '', { tools: TOOLS, effort: 'high' });
   assert.equal(sent.length, 2);
-  assert.equal(sent[1].body.generationConfig?.thinkingConfig, undefined);
+  const cfg = bodyOf(sent[1]).generationConfig;
+  assert.equal(isJsonObject(cfg) ? cfg.thinkingConfig : undefined, undefined);
   assert.equal(reply.effortSent, null);
 });
 
 test('wire: OpenAI reasoning models never get a temperature, not even on Auto', async (t) => {
   const sent = spyFetch(t, () => openaiReply());
   await callProviderWithTools('openai', { provider: 'openai', apiKey: 'sk', model: 'gpt-5.5' }, HISTORY, '', { tools: TOOLS });
-  assert.equal('temperature' in sent[0].body, false);
-  assert.equal('max_tokens' in sent[0].body, false);
-  assert.equal(sent[0].body.max_completion_tokens, 16384);
+  const body = bodyOf(sent[0]);
+  assert.equal('temperature' in body, false);
+  assert.equal('max_tokens' in body, false);
+  assert.equal(body.max_completion_tokens, 16_384);
 });
 
 test('a level that thinks is never sent as Off: Low on an on/off model is Medium (on), not Off', () => {
@@ -394,8 +421,88 @@ test('wire: built-in Anthropic on the tool path posts to /v1/messages and sends 
   }), { status: 200, headers: { 'content-type': 'application/json' } }));
   const reply = await callProviderWithTools('anthropic', { provider: 'anthropic', apiKey: 'sk', model: 'claude-sonnet-4-5-20250929' }, HISTORY, '', { tools: TOOLS, effort: 'high' });
   assert.equal(sent[0].url, 'https://api.anthropic.com/v1/messages');
-  assert.deepEqual(sent[0].body.thinking, { type: 'enabled', budget_tokens: 12000 });
-  assert.equal(sent[0].body.max_tokens, 20192);
+  const body = bodyOf(sent[0]);
+  assert.deepEqual(body.thinking, { type: 'enabled', budget_tokens: 12_000 });
+  assert.equal(body.max_tokens, 20_192);
   assert.equal(reply.effortSent?.dialect, 'anthropic-budget');
   assert.equal(reply.effortSent?.level, 'high');
+});
+
+test('Anthropic thinking and redacted_thinking blocks replay before tool_use, unsigned thinking drops, and OpenAI/Ollama strip thinkingBlocks', async (t) => {
+  const { readAnthropicStream } = await import('../../src/background/llm/stream.ts');
+  const { toAnthropicMessagesPayload } = await import('../../src/background/llm/anthropicTools.ts');
+  const { toOllamaMessages, withTypedToolCalls } = await import('../../src/background/llm/index.ts');
+
+  const sse = [
+    'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}\n\n',
+    'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"step 1"}}\n\n',
+    'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig_abc"}}\n\n',
+    'event: content_block_start\ndata: {"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"enc_xyz"}}\n\n',
+    'event: content_block_start\ndata: {"type":"content_block_start","index":2,"content_block":{"type":"thinking","thinking":"unsigned"}}\n\n',
+    'event: content_block_start\ndata: {"type":"content_block_start","index":3,"content_block":{"type":"tool_use","id":"tu_1","name":"finish","input":{"answer":"ok"}}}\n\n',
+    'data: [DONE]\n\n'
+  ].join('');
+  const parsed = await readAnthropicStream(new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } }));
+  assert.deepEqual(parsed.thinkingBlocks, [
+    { type: 'thinking', thinking: 'step 1', signature: 'sig_abc' },
+    { type: 'redacted_thinking', data: 'enc_xyz' }
+  ]);
+
+  const messages = [
+    { role: 'user', content: 'Go' },
+    {
+      role: 'assistant',
+      content: 'Calling finish',
+      thinkingBlocks: parsed.thinkingBlocks,
+      tool_calls: [{ id: 'tu_1', function: { name: 'finish', arguments: '{"answer":"ok"}' } }]
+    },
+    { role: 'tool', tool_call_id: 'tu_1', content: 'done' }
+  ];
+  const payload = toAnthropicMessagesPayload(messages);
+  assert.deepEqual(payload.messages[1], {
+    role: 'assistant',
+    content: [
+      { type: 'thinking', thinking: 'step 1', signature: 'sig_abc' },
+      { type: 'redacted_thinking', data: 'enc_xyz' },
+      { type: 'text', text: 'Calling finish' },
+      { type: 'tool_use', id: 'tu_1', name: 'finish', input: { answer: 'ok' } }
+    ]
+  });
+
+  assert.equal('thinkingBlocks' in withTypedToolCalls(messages)[1], false);
+  assert.equal('thinkingBlocks' in toOllamaMessages(messages)[1], false);
+
+  const sent = spyFetch(t, () => new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } }));
+  const reply = await callProviderWithTools('anthropic', { provider: 'anthropic', apiKey: 'sk', model: 'claude-sonnet-4-5-20250929' }, [{ role: 'user', content: 'Go' }], '', { tools: TOOLS, effort: 'high' });
+  assert.deepEqual(reply.thinkingBlocks, parsed.thinkingBlocks);
+  assert.equal(sent.length, 1);
+});
+
+test('incidental 400 mentioning thinking does not disable effort, and refused effort expires after TTL', async (t) => {
+  assert.equal(
+    refusedEffortField(400, 'messages.1.content.0: Expected `thinking` or `redacted_thinking`, but found `tool_use`.', { thinking: { type: 'enabled' } }),
+    false
+  );
+  assert.equal(
+    refusedEffortField(400, 'Unsupported parameter: `thinking`', { thinking: { type: 'enabled' } }),
+    true
+  );
+
+  let now = 1_000_000;
+  const origNow = Date.now;
+  Date.now = () => now;
+  t.after(() => { Date.now = origNow; });
+
+  let calls = 0;
+  const sent = spyFetch(t, () => {
+    calls += 1;
+    return calls === 1 ? jsonResponse({ message: 'Unsupported parameter(s): `reasoning_budget`', code: 400 }, 400) : openaiReply();
+  });
+  await callProviderWithTools('nvidia', NEMOTRON, HISTORY, '', { tools: TOOLS, effort: 'high' });
+  assert.equal(effortSupportOf(NEMOTRON).source, 'learned');
+
+  now += 6 * 60 * 1000;
+  assert.equal(effortSupportOf(NEMOTRON).source, 'registry');
+  await callProviderWithTools('nvidia', NEMOTRON, HISTORY, '', { tools: TOOLS, effort: 'high' });
+  assert.equal('reasoning_budget' in bodyOf(sent.at(-1)), true);
 });

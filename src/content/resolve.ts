@@ -8,22 +8,21 @@ export interface ResolvedElement {
 }
 
 function isVisibleEnough(el: Element): boolean {
-  const anyEl = el as HTMLElement;
-  if (typeof anyEl.getBoundingClientRect !== 'function') return true;
+  if (typeof el.getBoundingClientRect !== 'function') return true;
   try {
-    const rect = anyEl.getBoundingClientRect();
+    const rect = el.getBoundingClientRect();
     return rect.width > 0 && rect.height > 0;
-  } catch (_) {
+  } catch {
     return true;
   }
 }
 
 export function resolveElementDetailed(
   elementId: number | string,
-  doc: Document = typeof document !== 'undefined' ? document : (null as unknown as Document),
+  doc: Document | null = typeof document !== 'undefined' ? document : null,
   win: (Window & typeof globalThis) | undefined = typeof window !== 'undefined' ? window : undefined
 ): ResolvedElement {
-  const compressor = win && (win as any).domCompressor ? (win as any).domCompressor : null;
+  const compressor = win && win.domCompressor ? win.domCompressor : null;
   const liveNode = compressor && typeof compressor.getElement === 'function' ? compressor.getElement(elementId) : null;
 
   if (liveNode && doc && isAttached(liveNode, doc)) {
@@ -32,7 +31,7 @@ export function resolveElementDetailed(
 
   let locator: ElementLocator | null = null;
   if (compressor && Array.isArray(compressor.elements)) {
-    const item = compressor.elements.find((e: any) => e.id === Number(elementId));
+    const item = compressor.elements.find((e) => e.id === Number(elementId));
     if (item && item.locator) {
       locator = item.locator;
     }
@@ -42,7 +41,7 @@ export function resolveElementDetailed(
     return { element: null };
   }
 
-  const cssObj = (win && (win as any).CSS) || (typeof CSS !== 'undefined' ? CSS : undefined);
+  const cssObj = (win && win.CSS) || (typeof CSS !== 'undefined' ? CSS : undefined);
   const escapeCss = (val: string) =>
     cssObj && typeof cssObj.escape === 'function' ? cssObj.escape(val) : val;
 
@@ -57,19 +56,23 @@ export function resolveElementDetailed(
       }
     }
     if (locator.attrs['data-testid'] && typeof doc.querySelectorAll === 'function') {
-      let matches: Element[] = [];
+      let matches: Array<Element>;
       try {
         matches = Array.from(doc.querySelectorAll(`[data-testid="${escapeCss(locator.attrs['data-testid'])}"]`));
-      } catch (_) {}
+      } catch {
+        matches = [];
+      }
       if (matches.length === 1 && attached(matches[0]) && isVisibleEnough(matches[0])) {
         return { element: matches[0], recoveredBy: 'stable-id' };
       }
     }
     if (locator.attrs.name && typeof doc.querySelectorAll === 'function') {
-      let matches: Element[] = [];
+      let matches: Array<Element>;
       try {
         matches = Array.from(doc.querySelectorAll(`[name="${escapeCss(locator.attrs.name)}"]`));
-      } catch (_) {}
+      } catch {
+        matches = [];
+      }
       if (matches.length === 1 && attached(matches[0]) && isVisibleEnough(matches[0])) {
         return { element: matches[0], recoveredBy: 'stable-id' };
       }
@@ -81,7 +84,7 @@ export function resolveElementDetailed(
 
 export function resolveElement(
   elementId: number | string,
-  doc: Document = typeof document !== 'undefined' ? document : (null as unknown as Document),
+  doc: Document | null = typeof document !== 'undefined' ? document : null,
   win: (Window & typeof globalThis) | undefined = typeof window !== 'undefined' ? window : undefined
 ): Element | null {
   return resolveElementDetailed(elementId, doc, win).element;

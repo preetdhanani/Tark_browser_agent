@@ -1,3 +1,6 @@
+import { isJsonObject, readJsonNumber, readJsonString } from '../../shared/json.ts';
+import type { JsonObject, JsonValue } from '../../shared/json.ts';
+import { Logger } from '../../shared/logger.ts';
 import { GEMINI_EMPTY_TEXT, UnreadableReplyError } from './errors.ts';
 import { usageOfOllama, usageOfOpenAI } from './usage.ts';
 import type { TokenUsage } from './types.ts';
@@ -19,17 +22,22 @@ export interface StreamToolCall {
 export interface OpenAiStreamResult {
   content: string;
   reasoning?: string;
-  reasoningDetails?: object[];
-  toolCalls: StreamToolCall[];
+  reasoningDetails?: Array<JsonValue>;
+  toolCalls: Array<StreamToolCall>;
   usage?: TokenUsage;
   finishReason?: string;
   raw: string;
 }
 
+export type AnthropicThinkingBlock =
+  | { type: 'thinking'; thinking: string; signature: string }
+  | { type: 'redacted_thinking'; data: string };
+
 export interface AnthropicStreamResult {
   text: string;
   thinking?: string;
-  toolCalls: StreamToolCall[];
+  thinkingBlocks?: Array<AnthropicThinkingBlock>;
+  toolCalls: Array<StreamToolCall>;
   usage?: TokenUsage;
   stopReason?: string;
   raw: string;
@@ -38,7 +46,7 @@ export interface AnthropicStreamResult {
 export interface GeminiStreamResult {
   text: string;
   thinking?: string;
-  toolCalls: StreamToolCall[];
+  toolCalls: Array<StreamToolCall>;
   usage?: TokenUsage;
   finishReason?: string;
   raw: string;
@@ -47,7 +55,7 @@ export interface GeminiStreamResult {
 export interface OllamaStreamResult {
   content: string;
   thinking: string;
-  toolCalls: StreamToolCall[];
+  toolCalls: Array<StreamToolCall>;
   usage?: TokenUsage;
   doneReason?: string;
   promptEvalCount?: number;
@@ -58,17 +66,37 @@ interface ContentBlock {
   type?: string;
   text?: string;
   thinking?: string;
+  signature?: string;
+  data?: string;
   id?: string;
   name?: string;
-  input?: Record<string, string | number | boolean | null | object>;
+  input?: JsonObject;
 }
 
-export function anthropicTextOf(blocks: ContentBlock[] | undefined): string {
+export function anthropicTextOf(blocks: Array<ContentBlock> | undefined): string {
   if (!Array.isArray(blocks)) return '';
-  return blocks
-    .filter((block) => block?.type === 'text' && typeof block.text === 'string')
-    .map((block) => block.text || '')
-    .join('');
+  let out = '';
+  for (const block of blocks) {
+    if (block?.type === 'text' && typeof block.text === 'string') out += block.text;
+  }
+  return out;
+}
+
+function parseJsonObject(raw: string): JsonObject | null {
+  const parsed: unknown = JSON.parse(raw);
+  return isJsonObject(parsed) ? parsed : null;
+}
+
+function parseJsonObjects(raw: string): Array<JsonObject> | null {
+  const parsed: unknown = JSON.parse(raw);
+  if (isJsonObject(parsed)) return [parsed];
+  if (!Array.isArray(parsed)) return null;
+  const out: Array<JsonObject> = [];
+  for (const item of parsed) {
+    if (!isJsonObject(item)) return null;
+    out.push(item);
+  }
+  return out;
 }
 
 async function readBodyChunks(
@@ -101,8 +129,8 @@ async function readBodyChunks(
   } finally {
     try {
       reader.releaseLock();
-    } catch {
-      void 0;
+    } catch (releaseError) {
+      Logger.debug('ApiClients', `[STREAM] Failed to release reader lock: ${releaseError instanceof Error ? releaseError.message : String(releaseError)}`);
     }
   }
 }
@@ -120,7 +148,7 @@ async function readSseOrJson(
       : 'unknown';
   let raw = '';
   let lineBuf = '';
-  let pendingData: string[] = [];
+  let pendingData: Array<string> = [];
 
   const flushEvent = (eof: boolean) => {
     if (pendingData.length === 0) return;
@@ -129,9 +157,12 @@ async function readSseOrJson(
     if (!payload || payload === '[DONE]') return;
     try {
       onEvent(payload);
-    } catch (err) {
-      if (err instanceof UnreadableReplyError) throw err;
-      throw new Error(eof ? 'Provider returned a truncated SSE stream' : `Malformed SSE event: ${err instanceof Error ? err.message : String(err)}`);
+    } catch (error) {
+      if (error instanceof UnreadableReplyError) throw error;
+      throw new Error(
+        eof ? 'Provider returned a truncated SSE stream' : `Malformed SSE event: ${error instanceof Error ? error.message : String(error)}`,
+        { cause: error }
+      );
     }
   };
 
@@ -199,27 +230,69 @@ async function readSseOrJson(
   return { mode, raw };
 }
 
-function parseJsonOrThrow(raw: string, status: number) {
+function parseJsonOrThrow(raw: string, status: number): JsonObject {
+  let parsed: JsonObject | null;
   try {
-    return JSON.parse(raw);
-  } catch {
-    throw new UnreadableReplyError(status, new Error('Invalid JSON'));
+    parsed = parseJsonObject(raw);
+  } catch (error) {
+    throw new UnreadableReplyError(status, new Error('Invalid JSON', { cause: error }));
   }
+  if (!parsed) {
+    throw new UnreadableReplyError(status, new Error('Not a chat reply'));
+  }
+  return parsed;
 }
 
-function textValueOfOpenAiContent(content: string | ContentBlock[] | null | undefined): string {
+function textValueOfOpenAiContent(content: JsonValue | undefined): string {
   if (typeof content === 'string') return content;
   if (!Array.isArray(content)) return '';
-  return content
-    .filter((block) => block?.type === 'text' && typeof block.text === 'string')
-    .map((block) => block.text || '')
-    .join('');
+  let out = '';
+  for (const block of content) {
+    if (isJsonObject(block) && block.type === 'text' && typeof block.text === 'string') {
+      out += block.text;
+    }
+  }
+  return out;
+}
+
+function readErrorMessage(err: JsonValue): string {
+  if (typeof err === 'string') return err;
+  if (isJsonObject(err)) {
+    const msg = readJsonString(err, 'message');
+    if (msg) return msg;
+  }
+  return JSON.stringify(err);
+}
+
+function readAnthropicContentBlocks(rawList: Array<JsonValue>): Array<ContentBlock> {
+  const blocks: Array<ContentBlock> = [];
+  for (const item of rawList) {
+    if (!isJsonObject(item)) continue;
+    const block: ContentBlock = {};
+    const type = readJsonString(item, 'type');
+    if (type !== undefined) block.type = type;
+    const text = readJsonString(item, 'text');
+    if (text !== undefined) block.text = text;
+    const thinking = readJsonString(item, 'thinking');
+    if (thinking !== undefined) block.thinking = thinking;
+    const signature = readJsonString(item, 'signature');
+    if (signature !== undefined) block.signature = signature;
+    const data = readJsonString(item, 'data');
+    if (data !== undefined) block.data = data;
+    const id = readJsonString(item, 'id');
+    if (id !== undefined) block.id = id;
+    const name = readJsonString(item, 'name');
+    if (name !== undefined) block.name = name;
+    if (isJsonObject(item.input)) block.input = item.input;
+    blocks.push(block);
+  }
+  return blocks;
 }
 
 export async function readOpenAiStream(response: Response, touch?: () => void): Promise<OpenAiStreamResult> {
   let content = '';
   let reasoning = '';
-  const reasoningDetails: object[] = [];
+  const reasoningDetails: Array<JsonValue> = [];
   const toolMap = new Map<number, { id: string; name: string; arguments: string }>();
   let usage: TokenUsage | undefined;
   let finishReason: string | undefined;
@@ -227,34 +300,40 @@ export async function readOpenAiStream(response: Response, touch?: () => void): 
   let streamError: string | undefined;
 
   const { mode, raw } = await readSseOrJson(response, touch, (payload) => {
-    const chunk = JSON.parse(payload);
+    const chunk = parseJsonObject(payload);
     hadEvent = true;
-    if (chunk?.error) {
-      streamError = typeof chunk.error === 'string' ? chunk.error : (chunk.error.message || JSON.stringify(chunk.error));
+    if (!chunk) return;
+    if (chunk.error) {
+      streamError = readErrorMessage(chunk.error);
       return;
     }
     const chunkUsage = usageOfOpenAI(chunk);
     if (chunkUsage) usage = chunkUsage;
-    const choice = chunk?.choices?.[0];
+    const choice = Array.isArray(chunk.choices) && isJsonObject(chunk.choices[0]) ? chunk.choices[0] : null;
     if (!choice) return;
-    if (typeof choice.finish_reason === 'string') finishReason = choice.finish_reason;
-    const delta = choice.delta || choice.message;
+    const choiceFinish = readJsonString(choice, 'finish_reason');
+    if (choiceFinish !== undefined) finishReason = choiceFinish;
+    const delta = isJsonObject(choice.delta) ? choice.delta : (isJsonObject(choice.message) ? choice.message : null);
     if (!delta) return;
     if (typeof delta.content === 'string') content += delta.content;
     else if (Array.isArray(delta.content)) content += textValueOfOpenAiContent(delta.content);
-    const thought = delta.reasoning_content ?? delta.reasoning;
-    if (typeof thought === 'string' && thought) reasoning += thought;
+    const thought = readJsonString(delta, 'reasoning_content') ?? readJsonString(delta, 'reasoning');
+    if (thought) reasoning += thought;
     if (Array.isArray(delta.reasoning_details)) reasoningDetails.push(...delta.reasoning_details);
     if (Array.isArray(delta.tool_calls)) {
       for (let i = 0; i < delta.tool_calls.length; i++) {
         const tc = delta.tool_calls[i];
-        const idx = typeof tc?.index === 'number' ? tc.index : i;
+        if (!isJsonObject(tc)) continue;
+        const idx = readJsonNumber(tc, 'index') ?? i;
         const entry = toolMap.get(idx) || { id: '', name: '', arguments: '' };
-        if (typeof tc?.id === 'string' && tc.id) entry.id = tc.id;
-        if (typeof tc?.function?.name === 'string' && tc.function.name) entry.name += tc.function.name;
-        if (typeof tc?.function?.arguments === 'string') entry.arguments += tc.function.arguments;
-        else if (tc?.function?.arguments && typeof tc.function.arguments === 'object') {
-          entry.arguments += JSON.stringify(tc.function.arguments);
+        const id = readJsonString(tc, 'id');
+        if (id) entry.id = id;
+        const fn = isJsonObject(tc.function) ? tc.function : null;
+        if (fn) {
+          const fnName = readJsonString(fn, 'name');
+          if (fnName) entry.name += fnName;
+          if (typeof fn.arguments === 'string') entry.arguments += fn.arguments;
+          else if (isJsonObject(fn.arguments)) entry.arguments += JSON.stringify(fn.arguments);
         }
         toolMap.set(idx, entry);
       }
@@ -265,43 +344,49 @@ export async function readOpenAiStream(response: Response, touch?: () => void): 
 
   if (mode === 'json') {
     const data = parseJsonOrThrow(raw, response.status);
-    if (!data || typeof data !== 'object' || data.error || (!Array.isArray(data.choices) && !data.output)) {
+    if (data.error || (!Array.isArray(data.choices) && !data.output)) {
       throw new UnreadableReplyError(response.status, new Error('Not a chat reply'));
     }
-    const choice = data.choices?.[0];
+    const choice = Array.isArray(data.choices) && isJsonObject(data.choices[0]) ? data.choices[0] : null;
     if (!choice && !data.output) {
       throw new UnreadableReplyError(response.status, new Error('Not a chat reply'));
     }
-    const msg = choice?.message || {};
-    const msgContent = msg.content !== undefined
+    const msg = choice && isJsonObject(choice.message) ? choice.message : null;
+    const firstOutput = Array.isArray(data.output) && isJsonObject(data.output[0]) ? data.output[0] : null;
+    const firstContent = firstOutput && Array.isArray(firstOutput.content) && isJsonObject(firstOutput.content[0]) ? firstOutput.content[0] : null;
+    const outputText = firstContent ? (readJsonString(firstContent, 'text') ?? '') : '';
+    const msgContent = msg && msg.content !== undefined
       ? textValueOfOpenAiContent(msg.content)
-      : (typeof choice?.text === 'string' ? choice.text : (data.output?.[0]?.content?.[0]?.text || ''));
-    const thought = msg.reasoning_content ?? msg.reasoning;
-    const toolCalls: StreamToolCall[] = Array.isArray(msg.tool_calls)
-      ? msg.tool_calls.map((tc: { id?: string; function?: { name?: string; arguments?: string | object } }, i: number) => ({
-          id: tc.id || `call_${i}`,
+      : (choice ? (readJsonString(choice, 'text') ?? outputText) : outputText);
+    const thought = msg ? (readJsonString(msg, 'reasoning_content') ?? readJsonString(msg, 'reasoning')) : undefined;
+    const toolCalls: Array<StreamToolCall> = [];
+    if (msg && Array.isArray(msg.tool_calls)) {
+      for (let i = 0; i < msg.tool_calls.length; i++) {
+        const tc = msg.tool_calls[i];
+        if (!isJsonObject(tc)) continue;
+        const fn = isJsonObject(tc.function) ? tc.function : null;
+        toolCalls.push({
+          id: readJsonString(tc, 'id') || `call_${i}`,
           function: {
-            name: tc.function?.name || '',
-            arguments: typeof tc.function?.arguments === 'string' ? tc.function.arguments : JSON.stringify(tc.function?.arguments ?? {})
+            name: (fn && readJsonString(fn, 'name')) || '',
+            arguments: fn && typeof fn.arguments === 'string' ? fn.arguments : JSON.stringify(fn?.arguments ?? {})
           }
-        }))
-      : [];
-    return {
-      content: msgContent,
-      ...(typeof thought === 'string' && thought ? { reasoning: thought } : {}),
-      ...(Array.isArray(msg.reasoning_details) && msg.reasoning_details.length ? { reasoningDetails: msg.reasoning_details } : {}),
-      toolCalls,
-      usage: usageOfOpenAI(data),
-      ...(typeof choice?.finish_reason === 'string' ? { finishReason: choice.finish_reason } : {}),
-      raw
-    };
+        });
+      }
+    }
+    const result: OpenAiStreamResult = { content: msgContent, toolCalls, usage: usageOfOpenAI(data), raw };
+    if (thought) result.reasoning = thought;
+    if (msg && Array.isArray(msg.reasoning_details) && msg.reasoning_details.length) result.reasoningDetails = msg.reasoning_details;
+    const choiceFinish = choice ? readJsonString(choice, 'finish_reason') : undefined;
+    if (choiceFinish !== undefined) result.finishReason = choiceFinish;
+    return result;
   }
 
   if (!hadEvent) {
     throw new UnreadableReplyError(response.status, new Error('Empty SSE stream'));
   }
 
-  const toolCalls: StreamToolCall[] = Array.from(toolMap.entries())
+  const toolCalls: Array<StreamToolCall> = Array.from(toolMap.entries())
     .sort((a, b) => a[0] - b[0])
     .filter(([, tc]) => tc.name)
     .map(([idx, tc]) => ({
@@ -312,20 +397,22 @@ export async function readOpenAiStream(response: Response, touch?: () => void): 
       }
     }));
 
-  return {
-    content,
-    ...(reasoning ? { reasoning } : {}),
-    ...(reasoningDetails.length ? { reasoningDetails } : {}),
-    toolCalls,
-    ...(usage ? { usage } : {}),
-    ...(finishReason ? { finishReason } : {}),
-    raw
-  };
+  const result: OpenAiStreamResult = { content, toolCalls, raw };
+  if (reasoning) result.reasoning = reasoning;
+  if (reasoningDetails.length) result.reasoningDetails = reasoningDetails;
+  if (usage) result.usage = usage;
+  if (finishReason) result.finishReason = finishReason;
+  return result;
+}
+
+function validAnthropicThinkingBlocks(blocks: Array<AnthropicThinkingBlock>): Array<AnthropicThinkingBlock> {
+  return blocks.filter((b) => (b.type === 'redacted_thinking' ? b.data.length > 0 : b.signature.length > 0));
 }
 
 export async function readAnthropicStream(response: Response, touch?: () => void): Promise<AnthropicStreamResult> {
   let text = '';
   let thinking = '';
+  const thinkingBlocksMap = new Map<number, AnthropicThinkingBlock>();
   const toolBlocks = new Map<number, { id: string; name: string; json: string }>();
   let inputTokens = 0;
   let outputTokens = 0;
@@ -335,54 +422,92 @@ export async function readAnthropicStream(response: Response, touch?: () => void
   let streamError: string | undefined;
 
   const { mode, raw } = await readSseOrJson(response, touch, (payload) => {
-    const chunk = JSON.parse(payload);
+    const chunk = parseJsonObject(payload);
     hadEvent = true;
-    if (chunk?.type === 'error' || chunk?.error) {
-      streamError = chunk.error?.message || chunk.message || 'Anthropic stream error';
+    if (!chunk) return;
+    const chunkType = readJsonString(chunk, 'type');
+    if (chunkType === 'error' || chunk.error) {
+      const errObj = isJsonObject(chunk.error) ? chunk.error : null;
+      streamError = (errObj && readJsonString(errObj, 'message')) || readJsonString(chunk, 'message') || 'Anthropic stream error';
       return;
     }
-    if (chunk?.type === 'message_start') {
-      const u = chunk.message?.usage;
-      if (u && typeof u.input_tokens === 'number') {
-        inputTokens = u.input_tokens;
+    if (chunkType === 'message_start') {
+      const msg = isJsonObject(chunk.message) ? chunk.message : null;
+      const u = msg && isJsonObject(msg.usage) ? msg.usage : null;
+      const inTok = u ? readJsonNumber(u, 'input_tokens') : undefined;
+      if (inTok !== undefined) {
+        inputTokens = inTok;
         hasUsage = true;
       }
-      if (u && typeof u.output_tokens === 'number') {
-        outputTokens = u.output_tokens;
+      const outTok = u ? readJsonNumber(u, 'output_tokens') : undefined;
+      if (outTok !== undefined) {
+        outputTokens = outTok;
         hasUsage = true;
       }
-    } else if (chunk?.type === 'content_block_start') {
-      const block = chunk.content_block;
-      const idx = typeof chunk.index === 'number' ? chunk.index : 0;
-      if (block?.type === 'text' && typeof block.text === 'string') {
-        text += block.text;
-      } else if (block?.type === 'thinking' && typeof block.thinking === 'string') {
-        thinking += block.thinking;
-      } else if (block?.type === 'tool_use' && typeof block.name === 'string') {
-        const initialJson = block.input && typeof block.input === 'object' && Object.keys(block.input).length > 0
-          ? JSON.stringify(block.input)
-          : '';
-        toolBlocks.set(idx, { id: block.id || `toolu_${idx}`, name: block.name, json: initialJson });
+    } else if (chunkType === 'content_block_start') {
+      const block = isJsonObject(chunk.content_block) ? chunk.content_block : null;
+      const idx = readJsonNumber(chunk, 'index') ?? 0;
+      const blockType = block ? readJsonString(block, 'type') : undefined;
+      if (block && blockType === 'text') {
+        const blockText = readJsonString(block, 'text');
+        if (blockText !== undefined) text += blockText;
+      } else if (block && blockType === 'thinking') {
+        const initialThinking = readJsonString(block, 'thinking') ?? '';
+        const initialSignature = readJsonString(block, 'signature') ?? '';
+        thinkingBlocksMap.set(idx, { type: 'thinking', thinking: initialThinking, signature: initialSignature });
+        thinking += initialThinking;
+      } else if (block && blockType === 'redacted_thinking') {
+        const data = readJsonString(block, 'data');
+        if (data !== undefined) thinkingBlocksMap.set(idx, { type: 'redacted_thinking', data });
+      } else if (block && blockType === 'tool_use') {
+        const name = readJsonString(block, 'name');
+        if (name !== undefined) {
+          const initialJson = isJsonObject(block.input) && Object.keys(block.input).length > 0
+            ? JSON.stringify(block.input)
+            : '';
+          toolBlocks.set(idx, { id: readJsonString(block, 'id') || `toolu_${idx}`, name, json: initialJson });
+        }
       }
-    } else if (chunk?.type === 'content_block_delta') {
-      const delta = chunk.delta;
-      const idx = typeof chunk.index === 'number' ? chunk.index : 0;
-      if (delta?.type === 'text_delta' && typeof delta.text === 'string') {
-        text += delta.text;
-      } else if (delta?.type === 'thinking_delta' && typeof delta.thinking === 'string') {
-        thinking += delta.thinking;
-      } else if (delta?.type === 'input_json_delta' && typeof delta.partial_json === 'string') {
-        const entry = toolBlocks.get(idx);
-        if (entry) entry.json += delta.partial_json;
+    } else if (chunkType === 'content_block_delta') {
+      const delta = isJsonObject(chunk.delta) ? chunk.delta : null;
+      const idx = readJsonNumber(chunk, 'index') ?? 0;
+      const deltaType = delta ? readJsonString(delta, 'type') : undefined;
+      if (delta && deltaType === 'text_delta') {
+        const deltaText = readJsonString(delta, 'text');
+        if (deltaText !== undefined) text += deltaText;
+      } else if (delta && deltaType === 'thinking_delta') {
+        const deltaThinking = readJsonString(delta, 'thinking');
+        if (deltaThinking !== undefined) {
+          thinking += deltaThinking;
+          const entry = thinkingBlocksMap.get(idx);
+          if (entry?.type === 'thinking') entry.thinking += deltaThinking;
+        }
+      } else if (delta && deltaType === 'signature_delta') {
+        const deltaSignature = readJsonString(delta, 'signature');
+        if (deltaSignature !== undefined) {
+          const entry = thinkingBlocksMap.get(idx);
+          if (entry?.type === 'thinking') entry.signature += deltaSignature;
+        }
+      } else if (delta && deltaType === 'input_json_delta') {
+        const partial = readJsonString(delta, 'partial_json');
+        if (partial !== undefined) {
+          const entry = toolBlocks.get(idx);
+          if (entry) entry.json += partial;
+        }
       }
-    } else if (chunk?.type === 'message_delta') {
-      if (typeof chunk.delta?.stop_reason === 'string') stopReason = chunk.delta.stop_reason;
-      if (typeof chunk.usage?.output_tokens === 'number') {
-        outputTokens = chunk.usage.output_tokens;
+    } else if (chunkType === 'message_delta') {
+      const delta = isJsonObject(chunk.delta) ? chunk.delta : null;
+      const reason = delta ? readJsonString(delta, 'stop_reason') : undefined;
+      if (reason !== undefined) stopReason = reason;
+      const u = isJsonObject(chunk.usage) ? chunk.usage : null;
+      const outTok = u ? readJsonNumber(u, 'output_tokens') : undefined;
+      if (outTok !== undefined) {
+        outputTokens = outTok;
         hasUsage = true;
       }
-      if (typeof chunk.usage?.input_tokens === 'number') {
-        inputTokens = chunk.usage.input_tokens;
+      const inTok = u ? readJsonNumber(u, 'input_tokens') : undefined;
+      if (inTok !== undefined) {
+        inputTokens = inTok;
         hasUsage = true;
       }
     }
@@ -392,40 +517,54 @@ export async function readAnthropicStream(response: Response, touch?: () => void
 
   if (mode === 'json') {
     const data = parseJsonOrThrow(raw, response.status);
-    if (!data || typeof data !== 'object' || data.error || data.type === 'error' || !Array.isArray(data.content)) {
+    if (data.error || data.type === 'error' || !Array.isArray(data.content)) {
       throw new UnreadableReplyError(response.status, new Error('Not a chat reply'));
     }
-    const blocks: ContentBlock[] = data.content;
+    const blocks = readAnthropicContentBlocks(data.content);
     const joinedText = anthropicTextOf(blocks);
-    const joinedThinking = blocks
-      .filter((b) => b?.type === 'thinking' && typeof b.thinking === 'string')
-      .map((b) => b.thinking || '')
-      .join('');
-    const toolCalls: StreamToolCall[] = blocks
-      .filter((b) => b?.type === 'tool_use' && typeof b.name === 'string')
-      .map((b, i) => ({
-        id: b.id || `toolu_${i}`,
-        function: {
-          name: b.name || '',
-          arguments: JSON.stringify(b.input ?? {})
-        }
-      }));
-    const usage = data.usage ? { promptTokens: data.usage.input_tokens ?? 0, outputTokens: data.usage.output_tokens ?? 0 } : undefined;
-    return {
-      text: joinedText,
-      ...(joinedThinking ? { thinking: joinedThinking } : {}),
-      toolCalls,
-      ...(usage ? { usage } : {}),
-      ...(typeof data.stop_reason === 'string' ? { stopReason: data.stop_reason } : {}),
-      raw
-    };
+    let joinedThinking = '';
+    const rawThinkingBlocks: Array<AnthropicThinkingBlock> = [];
+    const toolCalls: Array<StreamToolCall> = [];
+    for (const b of blocks) {
+      if (b.type === 'thinking' && typeof b.thinking === 'string') {
+        joinedThinking += b.thinking;
+      }
+      if (b.type === 'thinking' && typeof b.signature === 'string') {
+        rawThinkingBlocks.push({ type: 'thinking', thinking: typeof b.thinking === 'string' ? b.thinking : '', signature: b.signature });
+      } else if (b.type === 'redacted_thinking' && typeof b.data === 'string') {
+        rawThinkingBlocks.push({ type: 'redacted_thinking', data: b.data });
+      } else if (b.type === 'tool_use' && typeof b.name === 'string') {
+        toolCalls.push({
+          id: b.id || `toolu_${toolCalls.length}`,
+          function: {
+            name: b.name,
+            arguments: JSON.stringify(b.input ?? {})
+          }
+        });
+      }
+    }
+    const thinkingBlocks = validAnthropicThinkingBlocks(rawThinkingBlocks);
+    const dataUsage = isJsonObject(data.usage) ? data.usage : null;
+    const usage = dataUsage
+      ? { promptTokens: readJsonNumber(dataUsage, 'input_tokens') ?? 0, outputTokens: readJsonNumber(dataUsage, 'output_tokens') ?? 0 }
+      : undefined;
+    const result: AnthropicStreamResult = { text: joinedText, toolCalls, raw };
+    if (joinedThinking) result.thinking = joinedThinking;
+    if (thinkingBlocks.length) result.thinkingBlocks = thinkingBlocks;
+    if (usage) result.usage = usage;
+    const dataStopReason = readJsonString(data, 'stop_reason');
+    if (dataStopReason !== undefined) result.stopReason = dataStopReason;
+    return result;
   }
 
   if (!hadEvent) {
     throw new UnreadableReplyError(response.status, new Error('Empty SSE stream'));
   }
 
-  const toolCalls: StreamToolCall[] = Array.from(toolBlocks.entries())
+  const thinkingBlocks = validAnthropicThinkingBlocks(
+    Array.from(thinkingBlocksMap.entries()).sort((a, b) => a[0] - b[0]).map(([, b]) => b)
+  );
+  const toolCalls: Array<StreamToolCall> = Array.from(toolBlocks.entries())
     .sort((a, b) => a[0] - b[0])
     .map(([, b]) => ({
       id: b.id,
@@ -435,81 +574,82 @@ export async function readAnthropicStream(response: Response, touch?: () => void
       }
     }));
 
-  return {
-    text,
-    ...(thinking ? { thinking } : {}),
-    toolCalls,
-    ...(hasUsage ? { usage: { promptTokens: inputTokens, outputTokens } } : {}),
-    ...(stopReason ? { stopReason } : {}),
-    raw
-  };
+  const result: AnthropicStreamResult = { text, toolCalls, raw };
+  if (thinking) result.thinking = thinking;
+  if (thinkingBlocks.length) result.thinkingBlocks = thinkingBlocks;
+  if (hasUsage) result.usage = { promptTokens: inputTokens, outputTokens };
+  if (stopReason) result.stopReason = stopReason;
+  return result;
 }
 
 export async function readGeminiStream(response: Response, touch?: () => void): Promise<GeminiStreamResult> {
   let text = '';
   let thinking = '';
-  const toolCalls: StreamToolCall[] = [];
+  const toolCalls: Array<StreamToolCall> = [];
   let usage: TokenUsage | undefined;
   let finishReason: string | undefined;
   let hadData = false;
   let streamError: string | undefined;
 
-  const applyCandidatePayload = (chunk: {
-    error?: string | { message?: string };
-    candidates?: Array<{
-      finishReason?: string;
-      content?: { parts?: Array<{ text?: string; thought?: boolean; functionCall?: { name?: string; args?: object } }> };
-    }>;
-    usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
-  }) => {
-    if (chunk?.error) {
-      streamError = typeof chunk.error === 'string' ? chunk.error : (chunk.error.message || JSON.stringify(chunk.error));
+  const applyCandidatePayload = (chunk: JsonObject) => {
+    if (chunk.error) {
+      streamError = readErrorMessage(chunk.error);
       return;
     }
-    const candidate = chunk?.candidates?.[0];
-    if (typeof candidate?.finishReason === 'string') finishReason = candidate.finishReason;
-    for (const part of candidate?.content?.parts ?? []) {
-      if (part?.thought === true && typeof part.text === 'string' && part.text) {
-        thinking += part.text;
-      } else if (typeof part?.text === 'string' && part.text) {
-        text += part.text;
+    const candidate = Array.isArray(chunk.candidates) && isJsonObject(chunk.candidates[0]) ? chunk.candidates[0] : null;
+    const candidateFinish = candidate ? readJsonString(candidate, 'finishReason') : undefined;
+    if (candidateFinish !== undefined) finishReason = candidateFinish;
+    const candidateContent = candidate && isJsonObject(candidate.content) ? candidate.content : null;
+    const parts = candidateContent && Array.isArray(candidateContent.parts) ? candidateContent.parts : [];
+    for (const part of parts) {
+      if (!isJsonObject(part)) continue;
+      const partText = readJsonString(part, 'text');
+      if (part.thought === true && partText) {
+        thinking += partText;
+      } else if (partText) {
+        text += partText;
       }
-      if (part?.functionCall && typeof part.functionCall.name === 'string' && part.functionCall.name) {
+      const fn = isJsonObject(part.functionCall) ? part.functionCall : null;
+      const fnName = fn ? readJsonString(fn, 'name') : undefined;
+      if (fn && fnName) {
         toolCalls.push({
           id: `call_${toolCalls.length}`,
           function: {
-            name: part.functionCall.name,
-            arguments: JSON.stringify(part.functionCall.args ?? {})
+            name: fnName,
+            arguments: JSON.stringify(fn.args ?? {})
           }
         });
       }
     }
-    if (chunk?.usageMetadata) {
+    const meta = isJsonObject(chunk.usageMetadata) ? chunk.usageMetadata : null;
+    if (meta) {
       usage = {
-        promptTokens: chunk.usageMetadata.promptTokenCount ?? 0,
-        outputTokens: chunk.usageMetadata.candidatesTokenCount ?? 0
+        promptTokens: readJsonNumber(meta, 'promptTokenCount') ?? 0,
+        outputTokens: readJsonNumber(meta, 'candidatesTokenCount') ?? 0
       };
     }
   };
 
   const { mode, raw } = await readSseOrJson(response, touch, (payload) => {
-    const chunk = JSON.parse(payload);
+    const chunk = parseJsonObject(payload);
     hadData = true;
-    applyCandidatePayload(chunk);
+    if (chunk) applyCandidatePayload(chunk);
   });
 
   if (streamError) throw new Error(streamError);
 
   if (mode === 'json') {
-    let parsed;
+    let items: Array<JsonObject> | null;
     try {
-      parsed = JSON.parse(raw);
-    } catch {
+      items = parseJsonObjects(raw);
+    } catch (error) {
+      throw new Error('[GoogleGenerativeAI Error]: Failed to parse stream', { cause: error });
+    }
+    if (!items) {
       throw new Error('[GoogleGenerativeAI Error]: Failed to parse stream');
     }
-    const items = Array.isArray(parsed) ? parsed : [parsed];
     for (const item of items) {
-      if (!item || typeof item !== 'object' || (!Array.isArray(item.candidates) && !item.error)) {
+      if (!Array.isArray(item.candidates) && !item.error) {
         throw new Error('[GoogleGenerativeAI Error]: Failed to parse stream');
       }
       hadData = true;
@@ -525,20 +665,17 @@ export async function readGeminiStream(response: Response, touch?: () => void): 
     throw new Error(GEMINI_EMPTY_TEXT);
   }
 
-  return {
-    text,
-    ...(thinking ? { thinking } : {}),
-    toolCalls,
-    ...(usage ? { usage } : {}),
-    ...(finishReason ? { finishReason } : {}),
-    raw
-  };
+  const result: GeminiStreamResult = { text, toolCalls, raw };
+  if (thinking) result.thinking = thinking;
+  if (usage) result.usage = usage;
+  if (finishReason) result.finishReason = finishReason;
+  return result;
 }
 
 export async function readOllamaStream(response: Response, touch?: () => void): Promise<OllamaStreamResult> {
   let content = '';
   let thinking = '';
-  const toolCalls: StreamToolCall[] = [];
+  const toolCalls: Array<StreamToolCall> = [];
   let promptEvalCount: number | undefined;
   let evalCount: number | undefined;
   let doneReason: string | undefined;
@@ -549,31 +686,44 @@ export async function readOllamaStream(response: Response, touch?: () => void): 
   const processLine = (line: string) => {
     const trimmed = line.trim();
     if (!trimmed) return;
-    let parsed;
+    let parsed: JsonObject | null;
     try {
-      parsed = JSON.parse(trimmed);
+      parsed = parseJsonObject(trimmed);
     } catch {
       throw new OllamaParseError(`Failed to parse Ollama reply: ${trimmed.slice(0, 200)}`, trimmed);
     }
     parsedAny = true;
-    if (typeof parsed?.error === 'string' && parsed.error) throw new Error(parsed.error);
-    if (typeof parsed?.message?.content === 'string') content += parsed.message.content;
-    if (typeof parsed?.message?.thinking === 'string') thinking += parsed.message.thinking;
-    if (Array.isArray(parsed?.message?.tool_calls)) {
-      for (const tc of parsed.message.tool_calls) {
-        if (!tc?.function?.name) continue;
-        toolCalls.push({
-          id: tc.id || `call_${toolCalls.length}`,
-          function: {
-            name: tc.function.name,
-            arguments: typeof tc.function.arguments === 'string' ? tc.function.arguments : JSON.stringify(tc.function.arguments ?? {})
-          }
-        });
+    if (!parsed) return;
+    const errText = readJsonString(parsed, 'error');
+    if (errText) throw new Error(errText);
+    const msg = isJsonObject(parsed.message) ? parsed.message : null;
+    if (msg) {
+      const msgContent = readJsonString(msg, 'content');
+      if (msgContent !== undefined) content += msgContent;
+      const msgThinking = readJsonString(msg, 'thinking');
+      if (msgThinking !== undefined) thinking += msgThinking;
+      if (Array.isArray(msg.tool_calls)) {
+        for (const tc of msg.tool_calls) {
+          if (!isJsonObject(tc)) continue;
+          const fn = isJsonObject(tc.function) ? tc.function : null;
+          const fnName = fn ? readJsonString(fn, 'name') : undefined;
+          if (!fn || !fnName) continue;
+          toolCalls.push({
+            id: readJsonString(tc, 'id') || `call_${toolCalls.length}`,
+            function: {
+              name: fnName,
+              arguments: typeof fn.arguments === 'string' ? fn.arguments : JSON.stringify(fn.arguments ?? {})
+            }
+          });
+        }
       }
     }
-    if (typeof parsed?.done_reason === 'string') doneReason = parsed.done_reason;
-    if (typeof parsed?.prompt_eval_count === 'number') promptEvalCount = parsed.prompt_eval_count;
-    if (typeof parsed?.eval_count === 'number') evalCount = parsed.eval_count;
+    const reason = readJsonString(parsed, 'done_reason');
+    if (reason !== undefined) doneReason = reason;
+    const promptCount = readJsonNumber(parsed, 'prompt_eval_count');
+    if (promptCount !== undefined) promptEvalCount = promptCount;
+    const evalTok = readJsonNumber(parsed, 'eval_count');
+    if (evalTok !== undefined) evalCount = evalTok;
   };
 
   await readBodyChunks(
@@ -600,14 +750,10 @@ export async function readOllamaStream(response: Response, touch?: () => void): 
     throw new Error(`Failed to parse Ollama reply: ${raw.trim().slice(0, 200)}`);
   }
 
-  const usage = usageOfOllama({ prompt_eval_count: promptEvalCount, eval_count: evalCount });
-  return {
-    content,
-    thinking,
-    toolCalls,
-    ...(usage ? { usage } : {}),
-    ...(doneReason ? { doneReason } : {}),
-    ...(typeof promptEvalCount === 'number' ? { promptEvalCount } : {}),
-    raw
-  };
+  const usage = usageOfOllama({ prompt_eval_count: promptEvalCount ?? null, eval_count: evalCount ?? null });
+  const result: OllamaStreamResult = { content, thinking, toolCalls, raw };
+  if (usage) result.usage = usage;
+  if (doneReason) result.doneReason = doneReason;
+  if (typeof promptEvalCount === 'number') result.promptEvalCount = promptEvalCount;
+  return result;
 }

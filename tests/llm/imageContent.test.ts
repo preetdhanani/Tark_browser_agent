@@ -88,6 +88,7 @@ test('the whole history is converted in one pass, tool arguments included', () =
 
   assert.equal(converted[0].content, 'rules');
   // Ollama wants the tool arguments as an OBJECT, and answers 400 for a string.
+  assert.ok(converted[1].tool_calls);
   assert.deepEqual(converted[1].tool_calls[0].function.arguments, { reason: 'look' });
   assert.equal(converted[2].content, 'Captured the page.');
   assert.deepEqual(converted[3].images, ['/9j/4AAQSkZJRg==']);

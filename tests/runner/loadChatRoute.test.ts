@@ -29,8 +29,8 @@ test('a chat opens in another tab only once the tab that holds it let go, and go
   await rig.waitForStatus(100, 'idle');
   const chatId = (await rig.state(100))['chatId'];
   assert.match(String(chatId), /^chat_/);
-  await new Promise((r) => setTimeout(r, 50));
-  const saved = await new Promise<any>((resolve) => chrome.storage.local.get([chatKey(chatId), 'sf:chats'], resolve));
+  await new Promise<void>((r) => { setTimeout(r, 50); });
+  const saved = await new Promise<any>((resolve) => { chrome.storage.local.get([chatKey(chatId), 'sf:chats'], resolve); });
   assert.ok(saved[chatKey(chatId)], 'the background saved the chat');
   assert.equal(saved[chatKey(chatId)].task, 'How many certifications does this page list?');
 
@@ -50,8 +50,8 @@ test('a chat opens in another tab only once the tab that holds it let go, and go
   await rig.waitForStatus(200, 'idle');
   const request = rig.httpCalls.slice(before).find((c) => c.url.endsWith('/chat/completions'))?.body;
   assert.match(firstUserOf(request), /The page lists 10 certifications\./, 'the reopened chat is in the chain');
-  await new Promise((r) => setTimeout(r, 50));
-  const index = await new Promise<any>((resolve) => chrome.storage.local.get(['sf:chats'], resolve));
+  await new Promise<void>((r) => { setTimeout(r, 50); });
+  const index = await new Promise<any>((resolve) => { chrome.storage.local.get(['sf:chats'], resolve); });
   assert.equal(index['sf:chats'].filter((c: any) => c.id === chatId).length, 1, 'still one entry for the chat');
   assert.equal(index['sf:chats'][0].id, chatId, 'and it is the newest');
 });

@@ -18,6 +18,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { runScrollAction } from '../../src/content/scrollActions.ts';
+import type { ScrollActionResponse, ScrollActionSuccess } from '../../src/content/scrollActions.ts';
+
+function expectScrollSuccess(res: ScrollActionResponse | null): asserts res is ScrollActionSuccess {
+  assert.ok(res, 'scroll action must return a response');
+  assert.equal(res.success, true);
+}
 
 /** A scrolling panel inside the open shadow root of a host element, on an otherwise still page. */
 function shadowPanelPage() {
@@ -100,12 +106,13 @@ test('W2-C1: a scroll by element id into a shadow root is measured on the panel,
   const env = { resolveElement: (id: number | string) => (String(id) === '3' ? panel : null) };
 
   const target = await runScrollAction({ action: 'scroll_target', element_id: 3 }, doc, win, env);
-  assert.equal(target.success, true);
+  expectScrollSuccess(target);
+  assert.ok(target.result.label !== undefined);
   assert.match(target.result.label, /Card list/, 'the panel inside the shadow root is the picked box');
 
   // The kept box must survive into the measure step: isConnected, not document.contains.
   const measured = await runScrollAction({ action: 'scroll_measure', quietMs: 10, maxMs: 60 }, doc, win, env);
-  assert.equal(measured.success, true);
+  expectScrollSuccess(measured);
   assert.equal(measured.result.top, 40, 'the measure reads the panel, which sits at 40px');
   assert.equal(measured.result.max, 1600, 'the panel can scroll 1600px, not the window');
 });
@@ -114,13 +121,14 @@ test('W2-C1: a point scroll into a web component picks the panel inside the host
   const { doc, win, panel } = shadowPanelPage();
 
   const target = await runScrollAction({ action: 'scroll_target', x: 300, y: 300 }, doc, win, {});
-  assert.equal(target.success, true);
+  expectScrollSuccess(target);
   assert.deepEqual(target.result.point, { x: 300, y: 300 });
+  assert.ok(target.result.label !== undefined);
   assert.match(target.result.label, /Card list/, 'the deep hit-test finds the panel inside the host');
 
   // The fallback then moves THAT box: the panel, never the window.
   const fallback = await runScrollAction({ action: 'scroll_fallback', delta: 200 }, doc, win, {});
-  assert.equal(fallback.success, true);
+  expectScrollSuccess(fallback);
   assert.equal(panel.scrollTop, 240, 'the fallback scrolled the shadow panel by 200px');
   assert.equal(win.scrollY, 0, 'the window stayed still');
   assert.equal(fallback.result.top, 240);
@@ -133,5 +141,6 @@ test('W2-C1: a scroll box that really left the page is still dropped', async () 
 
   panel.isConnected = false; // the web component removed the panel
   const measured = await runScrollAction({ action: 'scroll_measure', quietMs: 10, maxMs: 60 }, doc, win, env);
+  expectScrollSuccess(measured);
   assert.equal(measured.result.top, 0, 'a detached box is not measured; the window (at 0) is');
 });

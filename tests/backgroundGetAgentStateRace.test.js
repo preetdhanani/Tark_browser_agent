@@ -66,7 +66,7 @@ test('GET_AGENT_STATE does not answer while the log restore is still in flight',
     global.__messageListener({ action: 'GET_AGENT_STATE' }, {}, (res) => { settled = true; resolve(res); });
   });
 
-  await new Promise((r) => setTimeout(r, 20));
+  await new Promise((r) => { setTimeout(r, 20); });
   assert.equal(settled, false,
     'answering early with an empty logs array is the exact race that used to wipe the panel\'s already-restored logs');
 

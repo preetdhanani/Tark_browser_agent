@@ -1,11 +1,15 @@
 
-import { cdp as defaultCdp, CDPManager } from './cdp.ts';
+import type { CDPManager } from './cdp.ts';
+import { cdp as defaultCdp } from './cdp.ts';
 import { describeRestrictedUrl } from './tabs.ts';
 import type { ResolvePointResponse } from '../../content/types.ts';
+import { isJsonObject, readJsonBoolean, readJsonNumber, readJsonString } from '../../shared/json.ts';
+import type { JsonObject, JsonValue } from '../../shared/json.ts';
 import { Logger } from '../../shared/logger.ts';
 import { MASKED_CLICK_REFUSAL, MASKED_TYPE_REFUSAL, BOT_CHECK_PATTERN, HIGH_RISK_ACTION_PATTERN } from '../../shared/safetyPatterns.ts';
 import { MASKED_FIELD_KINDS } from '../../shared/maskedFields.ts';
-import { TOP_FRAME, FRAME_ANSWER_MS, chromeFramePort, frameIdAtPath, type FramePort } from './frames.ts';
+import { TOP_FRAME, FRAME_ANSWER_MS, chromeFramePort, frameIdAtPath } from './frames.ts';
+import type { FramePort } from './frames.ts';
 import type { EffectDetail, KeyModifier } from '../types.ts';
 
 export class SecurityRefusalError extends Error {
@@ -79,10 +83,10 @@ function focusFormIsRisky(
 function formTargetsOtherHost(formTarget: { formActionHost?: string } | undefined | null, pageUrl: string | undefined): boolean {
   const targetHost = String(formTarget?.formActionHost || '').toLowerCase();
   if (!targetHost) return false;
-  let pageHost = '';
+  let pageHost: string;
   try {
     pageHost = new URL(String(pageUrl || '')).host.toLowerCase();
-  } catch (_) {
+  } catch {
     return true;
   }
   return targetHost !== pageHost;
@@ -90,7 +94,7 @@ function formTargetsOtherHost(formTarget: { formActionHost?: string } | undefine
 
 function originOf(url: string | undefined | null): string {
   if (!url) return '';
-  try { return new URL(url).origin; } catch (_) { return ''; }
+  try { return new URL(url).origin; } catch { return ''; }
 }
 
 export interface DispatchOptions {
@@ -114,8 +118,8 @@ export interface DispatchResult {
   error?: string;
   label?: string | null;
   submitted?: boolean;
-  result?: unknown;
-  results?: unknown;
+  result?: JsonValue;
+  results?: JsonValue;
   via: 'cdp' | 'synthetic' | 'background';
   effect?: string;
   urlAfter?: string;
@@ -127,7 +131,7 @@ export interface DispatchResult {
   securityRefusal?: boolean;
 }
 
-interface ScrollReading {
+interface ScrollReading extends JsonObject {
   top: number;
   max: number;
   height: number;
@@ -135,7 +139,7 @@ interface ScrollReading {
   atBottom: boolean;
 }
 
-function pickReading(raw: any): ScrollReading {
+function pickReading(raw: JsonObject | undefined): ScrollReading {
   return {
     top: Number(raw?.top) || 0,
     max: Number(raw?.max) || 0,
@@ -152,7 +156,19 @@ interface KeyDefinition {
   unmodifiedText?: string;
 }
 
-const SPECIAL_KEYS: Record<string, KeyDefinition> = {
+interface KeyDefinitionMap {
+  [key: string]: KeyDefinition;
+}
+
+interface StringMap {
+  [key: string]: string;
+}
+
+interface PunctuationMap {
+  [key: string]: [string, number];
+}
+
+const SPECIAL_KEYS: KeyDefinitionMap = {
   Enter: { code: 'Enter', windowsVirtualKeyCode: 13, text: '\r', unmodifiedText: '\r' },
   Tab: { code: 'Tab', windowsVirtualKeyCode: 9 },
   Escape: { code: 'Escape', windowsVirtualKeyCode: 27 },
@@ -190,9 +206,9 @@ export const KEY_MODIFIER_BITS: Record<KeyModifier, number> = { alt: 1, ctrl: 2,
 
 export const SELECT_ALL_KEY = 'select_all';
 
-const KEY_ALIASES: Record<string, string> = { return: 'Enter', esc: 'Escape', del: 'Delete', up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight' };
+const KEY_ALIASES: StringMap = { return: 'Enter', esc: 'Escape', del: 'Delete', up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight' };
 
-const PUNCTUATION: Record<string, [string, number]> = {
+const PUNCTUATION: PunctuationMap = {
   '-': ['Minus', 189], '_': ['Minus', 189], '=': ['Equal', 187], '+': ['Equal', 187],
   '[': ['BracketLeft', 219], '{': ['BracketLeft', 219], ']': ['BracketRight', 221], '}': ['BracketRight', 221],
   '\\': ['Backslash', 220], '|': ['Backslash', 220], ';': ['Semicolon', 186], ':': ['Semicolon', 186],
@@ -204,7 +220,7 @@ const PUNCTUATION: Record<string, [string, number]> = {
   ' ': ['Space', 32]
 };
 
-const SHORTCUT_COMMANDS: Record<string, string> = { a: 'selectAll', c: 'copy', x: 'cut', v: 'paste', z: 'undo', y: 'redo' };
+const SHORTCUT_COMMANDS: StringMap = { a: 'selectAll', c: 'copy', x: 'cut', v: 'paste', z: 'undo', y: 'redo' };
 
 export interface ResolvedKey {
   key: string;
@@ -212,7 +228,7 @@ export interface ResolvedKey {
   windowsVirtualKeyCode: number;
   text?: string;
   modifiers: number;
-  commands?: string[];
+  commands?: Array<string>;
   label: string;
 }
 
@@ -220,19 +236,32 @@ export const PRESS_KEY_FORMS =
   `a key name (${SPECIAL_KEY_NAMES.join(', ')}), a single printable character such as "a" or "5", or "${SELECT_ALL_KEY}"`;
 
 function isPrintableChar(key: string): boolean {
-  const chars = [...key];
+  const chars = Array.from(key);
   if (chars.length !== 1) return false;
   const cp = chars[0].codePointAt(0) ?? 0;
   return cp >= 0x20 && cp !== 0x7f;
 }
 
+function asModifierList<T>(value: T): value is T & ReadonlyArray<JsonValue | undefined> {
+  return Array.isArray(value);
+}
+
 export function resolveKey(rawKey: unknown, rawModifiers: unknown = [], { mac = false }: { mac?: boolean } = {}): ResolvedKey | { error: string } {
   const key = typeof rawKey === 'string' ? rawKey : '';
-  const mods = Array.isArray(rawModifiers) ? rawModifiers : rawModifiers === undefined || rawModifiers === null ? [] : null;
-  if (!mods) return { error: 'Error: press_key modifiers must be an array of "ctrl", "shift", "alt" or "meta".' };
-  const bad = mods.filter((m) => !Object.prototype.hasOwnProperty.call(KEY_MODIFIER_BITS, String(m)));
-  if (bad.length) return { error: `Error: press_key does not know the modifier ${JSON.stringify(bad[0])}. Use "ctrl", "shift", "alt" or "meta".` };
-  const held = new Set(mods as KeyModifier[]);
+  const held = new Set<KeyModifier>();
+  if (rawModifiers !== undefined && rawModifiers !== null) {
+    if (!asModifierList(rawModifiers)) {
+      return { error: 'Error: press_key modifiers must be an array of "ctrl", "shift", "alt" or "meta".' };
+    }
+    for (const item of rawModifiers) {
+      const mod = String(item);
+      if (mod === 'alt' || mod === 'ctrl' || mod === 'meta' || mod === 'shift') {
+        held.add(mod);
+      } else {
+        return { error: `Error: press_key does not know the modifier ${JSON.stringify(item)}. Use "ctrl", "shift", "alt" or "meta".` };
+      }
+    }
+  }
 
   if (key === SELECT_ALL_KEY) {
     const primary: KeyModifier = mac ? 'meta' : 'ctrl';
@@ -285,20 +314,193 @@ export function resolveKey(rawKey: unknown, rawModifiers: unknown = [], { mac = 
 
 function bitsOf(held: Set<KeyModifier>): number {
   let bits = 0;
-  for (const m of held) bits |= KEY_MODIFIER_BITS[m];
+  for (const m of held) bits += KEY_MODIFIER_BITS[m];
   return bits;
 }
 
 function labelOf(held: Set<KeyModifier>, keyName: string): string {
-  const order: KeyModifier[] = ['ctrl', 'alt', 'shift', 'meta'];
+  const order: Array<KeyModifier> = ['ctrl', 'alt', 'shift', 'meta'];
   const names: Record<KeyModifier, string> = { ctrl: 'Ctrl', alt: 'Alt', shift: 'Shift', meta: 'Meta' };
-  return [...order.filter((m) => held.has(m)).map((m) => names[m]), keyName].join('+');
+  const parts: Array<string> = [];
+  for (const m of order) {
+    if (held.has(m)) parts.push(names[m]);
+  }
+  parts.push(keyName);
+  return parts.join('+');
 }
 
 export function isMacPlatform(): boolean {
-  const nav: any = typeof navigator !== 'undefined' ? navigator : null;
-  const platform = String(nav?.userAgentData?.platform || nav?.platform || '');
+  if (typeof navigator === 'undefined') return false;
+  const nav = navigator;
+  let uaPlatform = '';
+  if ('userAgentData' in nav && isJsonObject(nav.userAgentData)) {
+    uaPlatform = readJsonString(nav.userAgentData, 'platform') ?? '';
+  }
+  const platform = uaPlatform || ('platform' in nav && typeof nav.platform === 'string' ? nav.platform : '');
   return /mac/i.test(platform);
+}
+
+export interface ApprovedClickFacts extends JsonObject {
+  what?: string;
+  isSubmitControl?: boolean;
+  formActionHost?: string;
+  formHasMaskedField?: boolean;
+  formSubmitLabel?: string;
+}
+
+export interface ActionPayload extends JsonObject {
+  action?: string;
+  element_id?: number | string;
+  index?: number | string;
+  elementId?: number | string;
+  button?: string;
+  click_count?: number | string;
+  approvedClick?: ApprovedClickFacts;
+  x?: number | string;
+  y?: number | string;
+  text?: string | number | boolean | null;
+  submit?: boolean;
+  mode?: string;
+  key?: string;
+  modifiers?: Array<string>;
+  confirmedByUser?: boolean;
+  direction?: string;
+  pages?: number | string;
+  url?: string;
+  amount?: number | string;
+  seconds?: number | string;
+  expected_outcome?: string;
+  step?: number;
+}
+
+interface FrameClickRoute {
+  path?: string;
+  point?: { x: number; y: number };
+}
+
+interface VerifyPointResponse extends VerifiedPointFacts {
+  success?: boolean;
+  fieldKind?: string;
+  what?: string;
+  withinTarget?: boolean;
+  frameUnresolvable?: boolean;
+  frame?: FrameClickRoute;
+}
+
+interface ProbeFocus {
+  label: string;
+  editable: boolean;
+  fieldKind?: string;
+  tag?: string;
+  inputType?: string;
+  isSubmitControl?: boolean;
+  formHasMaskedField?: boolean;
+  formTarget?: { formActionHost?: string; formMethod?: string };
+  formSubmitLabel?: string;
+}
+
+interface ProbeBaseline {
+  url?: string;
+  focus?: ProbeFocus | null;
+}
+
+interface SyntheticActionResponse {
+  success: boolean;
+  message?: string;
+  error?: string;
+  label?: string | null;
+  submitted?: boolean;
+  result?: JsonValue;
+  results?: JsonValue;
+  effect?: string;
+  urlAfter?: string;
+  stale?: boolean;
+  obscuredBy?: string;
+  fieldText?: string | null;
+}
+
+interface ProbeResult {
+  effect: string;
+  detail?: EffectDetail;
+}
+
+interface DispatchKeyParams extends JsonObject {
+  type: 'keyDown' | 'rawKeyDown' | 'keyUp';
+  key: string;
+  code: string;
+  windowsVirtualKeyCode: number;
+  modifiers?: number;
+  text?: string;
+  unmodifiedText?: string;
+  commands?: Array<string>;
+}
+
+function parseFrameRoute(raw: JsonValue | undefined): FrameClickRoute | undefined {
+  if (!isJsonObject(raw)) return undefined;
+  const route: FrameClickRoute = {};
+  const path = readJsonString(raw, 'path');
+  if (path !== undefined) route.path = path;
+  if (isJsonObject(raw.point)) {
+    const px = readJsonNumber(raw.point, 'x');
+    const py = readJsonNumber(raw.point, 'y');
+    if (px !== undefined && py !== undefined) route.point = { x: px, y: py };
+  }
+  return route;
+}
+
+function parseFrameVerifyResponse(raw: JsonObject): VerifyPointResponse {
+  const out: VerifyPointResponse = {
+    success: readJsonBoolean(raw, 'success'),
+    fieldKind: readJsonString(raw, 'fieldKind'),
+    what: readJsonString(raw, 'what'),
+    withinTarget: readJsonBoolean(raw, 'withinTarget'),
+    frameUnresolvable: readJsonBoolean(raw, 'frameUnresolvable'),
+    isSubmitControl: readJsonBoolean(raw, 'isSubmitControl'),
+    formHasMaskedField: readJsonBoolean(raw, 'formHasMaskedField'),
+    formSubmitLabel: readJsonString(raw, 'formSubmitLabel'),
+    frame: parseFrameRoute(raw.frame)
+  };
+  if (isJsonObject(raw.formTarget)) {
+    out.formTarget = { formActionHost: readJsonString(raw.formTarget, 'formActionHost') };
+  }
+  return out;
+}
+
+interface VerifiedPointFacts {
+  what?: string;
+  isSubmitControl?: boolean;
+  formTarget?: { formActionHost?: string } | null;
+  formHasMaskedField?: boolean;
+  formSubmitLabel?: string;
+}
+
+function clickRiskChanged(actual: VerifiedPointFacts, approved: ApprovedClickFacts): string | null {
+  const actualSubmit = actual.isSubmitControl === true;
+  const approvedSubmit = approved.isSubmitControl === true;
+  if (actualSubmit && !approvedSubmit) {
+    return 'Refused by security policy: the target changed into a form submit control before the press, so the click was not sent.';
+  }
+  if (actualSubmit && actual.formHasMaskedField === true && approved.formHasMaskedField !== true) {
+    return 'Refused by security policy: the target form gained a sensitive field before the press, so the click was not sent.';
+  }
+  if (actualSubmit) {
+    const actualHost = String(actual.formTarget?.formActionHost || '').toLowerCase();
+    const approvedHost = String(approved.formActionHost || '').toLowerCase();
+    if (actualHost && actualHost !== approvedHost) {
+      return 'Refused by security policy: the form target changed before the press, so the click was not sent.';
+    }
+  }
+  const actualRiskText = actualSubmit ? `${String(actual.what || '')} ${String(actual.formSubmitLabel || '')}` : String(actual.what || '');
+  const approvedRiskText = approvedSubmit ? `${String(approved.what || '')} ${String(approved.formSubmitLabel || '')}` : String(approved.what || '');
+  const actualMatch = HIGH_RISK_ACTION_PATTERN.exec(actualRiskText);
+  const approvedMatch = HIGH_RISK_ACTION_PATTERN.exec(approvedRiskText);
+  if (actualMatch && !approvedMatch) {
+    return 'Refused by security policy: the point changed to a sensitive control before the press, so the click was not sent.';
+  }
+  if (actualMatch && approvedMatch && actualMatch[0].toLowerCase() !== approvedMatch[0].toLowerCase()) {
+    return 'Refused by security policy: the sensitive control changed before the press, so the click was not sent.';
+  }
+  return null;
 }
 
 export class InputDispatcher {
@@ -318,7 +520,7 @@ export class InputDispatcher {
 
   async dispatchAction(
     tabId: number,
-    actionPayload: Record<string, any>,
+    actionPayload: ActionPayload,
     options: DispatchOptions = {}
   ): Promise<DispatchResult> {
     const { signal, docId, sleep, control } = options;
@@ -345,7 +547,7 @@ export class InputDispatcher {
       if (restricted) {
         return { success: false, error: `Refused by security policy: ${restricted}`, via: 'synthetic' };
       }
-    } catch (_) {
+    } catch {
       return { success: false, error: 'Refused by security policy: the tab could not be read, so no action was sent to it.', via: 'synthetic' };
     }
 
@@ -392,12 +594,12 @@ export class InputDispatcher {
     signal?: AbortSignal,
     sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
   ): Promise<void> {
-    return sleep ? sleep(ms, signal) : new Promise((r) => setTimeout(r, ms));
+    return sleep ? sleep(ms, signal) : new Promise<void>((r) => { setTimeout(r, ms); });
   }
 
   private async handleClick(
     tabId: number,
-    payload: Record<string, any>,
+    payload: ActionPayload,
     docId?: string,
     signal?: AbortSignal,
     sleep?: (ms: number, signal?: AbortSignal) => Promise<void>,
@@ -415,11 +617,13 @@ export class InputDispatcher {
     const clickCount = Math.min(3, Math.max(1, Math.trunc(Number(payload.click_count) || 1)));
     const isStandardLeft = button === 'left' && clickCount === 1;
 
-    let urlBefore = '';
+    let urlBefore: string;
     try {
       const tab = await this.getTab(tabId);
       urlBefore = tab?.url || '';
-    } catch (_) {}
+    } catch {
+      urlBefore = '';
+    }
 
     const attach = await this.ensureCdpAttached(tabId);
     if (!attach.ok) {
@@ -470,33 +674,37 @@ export class InputDispatcher {
       await this.clickCoordinates(tabId, resolveRes.point.x, resolveRes.point.y, signal, sleep, control, {
         elementId: Number(targetId),
         expectedOrigin: originOf(urlBefore),
+        approvedClick: payload.approvedClick,
         button,
         clickCount,
         state: clickState
       });
-    } catch (err: any) {
-      if (err instanceof SecurityRefusalError) {
-        return { success: false, error: err.message, via: 'cdp', securityRefusal: true };
+    } catch (error) {
+      if (error instanceof SecurityRefusalError) {
+        return { success: false, error: error.message, via: 'cdp', securityRefusal: true };
       }
+      const errMsg = error instanceof Error ? error.message : String(error);
       if (signal?.aborted || control?.stopRequested || control?.pauseRequested || !isStandardLeft || clickState.pressStarted) {
         return {
           success: false,
-          error: err.message || 'Action aborted',
+          error: errMsg || 'Action aborted',
           via: 'cdp'
         };
       }
-      return await this.syntheticWithUrlChange(tabId, payload, `CDP click failed: ${err.message || err}`, urlBefore, docId, true);
+      return await this.syntheticWithUrlChange(tabId, payload, `CDP click failed: ${errMsg}`, urlBefore, docId, true);
     }
 
     await this.waitMs(300, signal, sleep);
 
     const probe = await this.probeEnd(tabId);
     let effect = probe.effect;
-    let urlAfter = '';
+    let urlAfter: string;
     try {
       const tab = await this.getTab(tabId);
       urlAfter = tab?.url || '';
-    } catch (_) {}
+    } catch {
+      urlAfter = '';
+    }
     if (urlAfter && urlBefore !== urlAfter) {
       effect = 'url_changed';
     }
@@ -505,20 +713,21 @@ export class InputDispatcher {
     const verb = button === 'right' ? 'Right-clicked' : clickCount === 2 ? 'Double-clicked' : clickCount === 3 ? 'Triple-clicked' : 'Clicked';
     const message = `${verb} element [${targetId}]${label ? ` ("${label}")` : ''}`;
 
-    return {
+    const out: DispatchResult = {
       success: true,
       label,
       message,
       effect,
       urlAfter: urlAfter || undefined,
-      via: 'cdp',
-      ...(probe.detail ? { effectDetail: probe.detail } : {})
+      via: 'cdp'
     };
+    if (probe.detail) out.effectDetail = probe.detail;
+    return out;
   }
 
   private async handleClickAt(
     tabId: number,
-    payload: Record<string, any>,
+    payload: ActionPayload,
     signal?: AbortSignal,
     sleep?: (ms: number, signal?: AbortSignal) => Promise<void>,
     control?: { stopRequested?: boolean; pauseRequested?: boolean; signal?: AbortSignal }
@@ -531,11 +740,13 @@ export class InputDispatcher {
     const button = payload.button === 'right' ? 'right' : 'left';
     const clickCount = Math.min(3, Math.max(1, Math.trunc(Number(payload.click_count) || 1)));
 
-    let urlBefore = '';
+    let urlBefore: string;
     try {
       const tab = await this.getTab(tabId);
       urlBefore = tab?.url || '';
-    } catch (_) {}
+    } catch {
+      urlBefore = '';
+    }
 
     const attach = await this.ensureCdpAttached(tabId);
     if (!attach.ok) {
@@ -551,36 +762,41 @@ export class InputDispatcher {
     try {
       await this.clickCoordinates(tabId, x, y, signal, sleep, control, {
         expectedOrigin: originOf(urlBefore),
+        approvedClick: payload.approvedClick,
         button,
         clickCount
       });
-    } catch (err: any) {
-      if (err instanceof SecurityRefusalError) {
-        return { success: false, error: err.message, via: 'cdp', securityRefusal: true };
+    } catch (error) {
+      if (error instanceof SecurityRefusalError) {
+        return { success: false, error: error.message, via: 'cdp', securityRefusal: true };
       }
-      return { success: false, error: err.message || 'The coordinate click failed.', via: 'cdp' };
+      const errMsg = error instanceof Error ? error.message : String(error);
+      return { success: false, error: errMsg || 'The coordinate click failed.', via: 'cdp' };
     }
 
     await this.waitMs(300, signal, sleep);
 
     const probe = await this.probeEnd(tabId);
     let effect = probe.effect;
-    let urlAfter = '';
+    let urlAfter: string;
     try {
       const tab = await this.getTab(tabId);
       urlAfter = tab?.url || '';
-    } catch (_) {}
+    } catch {
+      urlAfter = '';
+    }
     if (urlAfter && urlBefore !== urlAfter) effect = 'url_changed';
 
     const verb = button === 'right' ? 'Right-clicked' : clickCount === 2 ? 'Double-clicked' : clickCount === 3 ? 'Triple-clicked' : 'Clicked';
-    return {
+    const out: DispatchResult = {
       success: true,
       message: `${verb} at (${Math.round(x)}, ${Math.round(y)})`,
       effect,
       urlAfter: urlAfter || undefined,
-      via: 'cdp',
-      ...(probe.detail ? { effectDetail: probe.detail } : {})
+      via: 'cdp'
     };
+    if (probe.detail) out.effectDetail = probe.detail;
+    return out;
   }
 
   private async handleHover(
@@ -595,11 +811,11 @@ export class InputDispatcher {
     if (targetId === undefined || targetId === null) {
       return { success: false, error: 'Hover action requires an element_id.', via: 'cdp' };
     }
-    let urlBefore = '';
+    let urlBefore: string;
     try {
       const tab = await this.getTab(tabId);
       urlBefore = tab?.url || '';
-    } catch (_) {
+    } catch {
       urlBefore = '';
     }
     const attach = await this.ensureCdpAttached(tabId);
@@ -630,23 +846,24 @@ export class InputDispatcher {
         elementId: Number(targetId),
         expectedOrigin: originOf(urlBefore)
       });
-    } catch (err) {
-      if (err instanceof SecurityRefusalError) {
-        return { success: false, error: err.message, via: 'cdp', securityRefusal: true };
+    } catch (error) {
+      if (error instanceof SecurityRefusalError) {
+        return { success: false, error: error.message, via: 'cdp', securityRefusal: true };
       }
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = error instanceof Error ? error.message : String(error);
       return { success: false, error: msg || 'CDP hover failed.', via: 'cdp' };
     }
     const probe = await this.probeEnd(tabId);
     const label = resolveRes.text || null;
-    return {
+    const out: DispatchResult = {
       success: true,
       label,
       message: `Hovered over element [${targetId}]${label ? ` ("${label}")` : ''}`,
       effect: probe.effect,
-      via: 'cdp',
-      ...(probe.detail ? { effectDetail: probe.detail } : {})
+      via: 'cdp'
     };
+    if (probe.detail) out.effectDetail = probe.detail;
+    return out;
   }
 
   private async handleHoverAt(
@@ -661,11 +878,11 @@ export class InputDispatcher {
     if (!Number.isFinite(x) || !Number.isFinite(y)) {
       return { success: false, error: 'A coordinate hover needs a numeric x and y.', via: 'cdp' };
     }
-    let urlBefore = '';
+    let urlBefore: string;
     try {
       const tab = await this.getTab(tabId);
       urlBefore = tab?.url || '';
-    } catch (_) {
+    } catch {
       urlBefore = '';
     }
     const attach = await this.ensureCdpAttached(tabId);
@@ -680,21 +897,22 @@ export class InputDispatcher {
     await this.probeBegin(tabId);
     try {
       await this.hoverCoordinates(tabId, x, y, signal, sleep, control, { expectedOrigin: originOf(urlBefore) });
-    } catch (err) {
-      if (err instanceof SecurityRefusalError) {
-        return { success: false, error: err.message, via: 'cdp', securityRefusal: true };
+    } catch (error) {
+      if (error instanceof SecurityRefusalError) {
+        return { success: false, error: error.message, via: 'cdp', securityRefusal: true };
       }
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = error instanceof Error ? error.message : String(error);
       return { success: false, error: msg || 'The coordinate hover failed.', via: 'cdp' };
     }
     const probe = await this.probeEnd(tabId);
-    return {
+    const out: DispatchResult = {
       success: true,
       message: `Hovered at (${Math.round(x)}, ${Math.round(y)})`,
       effect: probe.effect,
-      via: 'cdp',
-      ...(probe.detail ? { effectDetail: probe.detail } : {})
+      via: 'cdp'
     };
+    if (probe.detail) out.effectDetail = probe.detail;
+    return out;
   }
 
   private async hoverCoordinates(
@@ -715,18 +933,20 @@ export class InputDispatcher {
 
   private async syntheticWithUrlChange(
     tabId: number,
-    payload: Record<string, any>,
+    payload: ActionPayload,
     reason: string,
     urlBefore: string,
     docId?: string,
     alreadyCheckedSecurity = false
   ): Promise<DispatchResult> {
     const res = await this.fallbackToSynthetic(tabId, payload, reason, docId, alreadyCheckedSecurity);
-    let urlAfter = '';
+    let urlAfter: string;
     try {
       const tab = await this.getTab(tabId);
       urlAfter = tab?.url || '';
-    } catch (_) {}
+    } catch {
+      urlAfter = '';
+    }
     if (urlAfter && urlBefore !== urlAfter) {
       res.effect = 'url_changed';
       res.urlAfter = urlAfter;
@@ -736,23 +956,25 @@ export class InputDispatcher {
 
   private async handleType(
     tabId: number,
-    payload: Record<string, any>,
+    payload: ActionPayload,
     docId?: string,
     signal?: AbortSignal,
     sleep?: (ms: number, signal?: AbortSignal) => Promise<void>,
     control?: { stopRequested?: boolean; pauseRequested?: boolean; signal?: AbortSignal }
   ): Promise<DispatchResult> {
     const targetId = payload.element_id ?? payload.index ?? payload.elementId;
-    const text = payload.text == null ? '' : String(payload.text);
+    const text = payload.text === undefined || payload.text === null ? '' : String(payload.text);
     const submit = Boolean(payload.submit);
     const mode = payload.mode === 'append' ? 'append' : payload.mode === 'insert' ? 'insert' : 'replace';
     const hasTarget = targetId !== undefined && targetId !== null;
 
-    let urlBefore = '';
+    let urlBefore: string;
     try {
       const tab = await this.getTab(tabId);
       urlBefore = tab?.url || '';
-    } catch (_) {}
+    } catch {
+      urlBefore = '';
+    }
 
     const attach = await this.ensureCdpAttached(tabId);
     if (!attach.ok) {
@@ -815,7 +1037,7 @@ export class InputDispatcher {
       label = focus?.label || null;
     }
 
-    let fieldText: string | null = null;
+    let fieldText: string | null;
     try {
       if (point) {
         await this.clickCoordinates(tabId, point.x, point.y, signal, sleep, control, {
@@ -854,7 +1076,9 @@ export class InputDispatcher {
             try {
               const { commands: _commands, ...up } = prepare;
               await this.cdp.sendCommand(tabId, 'Input.dispatchKeyEvent', { type: 'keyUp', ...up }, control);
-            } catch (_) {}
+            } catch (error) {
+              Logger.debug('InputDispatcher', 'keyUp cleanup skipped', error);
+            }
           }
         }
       }
@@ -882,7 +1106,7 @@ export class InputDispatcher {
                   code: 'Backspace',
                   windowsVirtualKeyCode: 8
                 }, control);
-              } catch (_) {
+              } catch {
                 delDownSent = false;
               }
             }
@@ -924,17 +1148,20 @@ export class InputDispatcher {
                 code: 'Enter',
                 windowsVirtualKeyCode: 13
               }, control);
-            } catch (_) {}
+            } catch (error) {
+              Logger.debug('InputDispatcher', 'Enter keyUp cleanup skipped', error);
+            }
           }
         }
       }
-    } catch (err: any) {
-      if (err instanceof SecurityRefusalError) {
-        return { success: false, error: err.message, via: 'cdp', securityRefusal: true };
+    } catch (error) {
+      if (error instanceof SecurityRefusalError) {
+        return { success: false, error: error.message, via: 'cdp', securityRefusal: true };
       }
+      const errMsg = error instanceof Error ? error.message : String(error);
       return {
         success: false,
-        error: err.message || 'CDP type failed.',
+        error: errMsg || 'CDP type failed.',
         via: 'cdp'
       };
     }
@@ -945,11 +1172,13 @@ export class InputDispatcher {
 
     const probe = await this.probeEnd(tabId);
     let effect = probe.effect;
-    let urlAfter = '';
+    let urlAfter: string;
     try {
       const tab = await this.getTab(tabId);
       urlAfter = tab?.url || '';
-    } catch (_) {}
+    } catch {
+      urlAfter = '';
+    }
     if (urlAfter && urlBefore !== urlAfter) {
       effect = 'url_changed';
     }
@@ -958,7 +1187,7 @@ export class InputDispatcher {
     const len = String(text ?? '').length;
     const message = `Typed ${len} ${len === 1 ? 'character' : 'characters'} into ${where}${label ? ` ("${label}")` : ''}`;
 
-    return {
+    const out: DispatchResult = {
       success: true,
       label,
       submitted: submit,
@@ -966,14 +1195,15 @@ export class InputDispatcher {
       effect,
       urlAfter: urlAfter || undefined,
       via: 'cdp',
-      fieldText,
-      ...(probe.detail ? { effectDetail: probe.detail } : {})
+      fieldText
     };
+    if (probe.detail) out.effectDetail = probe.detail;
+    return out;
   }
 
   private async handlePressKey(
     tabId: number,
-    payload: Record<string, any>,
+    payload: ActionPayload,
     signal?: AbortSignal,
     sleep?: (ms: number, signal?: AbortSignal) => Promise<void>,
     control?: { stopRequested?: boolean; pauseRequested?: boolean; signal?: AbortSignal }
@@ -1008,7 +1238,7 @@ export class InputDispatcher {
     }
 
     const noShortcut = (resolved.modifiers & 7) === 0;
-    const isEnterActivation = noShortcut && resolved.key === 'Enter';
+    const isEnterActivation = resolved.key === 'Enter';
     const isSpaceActivation = noShortcut && (resolved.code === 'Space' || resolved.key === ' ');
     if ((isEnterActivation || isSpaceActivation) && isFrameFocus(focus)) {
       return { success: false, error: frameSubmitRefusal(), via: 'cdp', securityRefusal: true };
@@ -1019,20 +1249,21 @@ export class InputDispatcher {
       }
     }
 
-    let urlBefore = '';
+    let urlBefore: string;
     try {
       const tab = await this.getTab(tabId);
       urlBefore = tab?.url || '';
-    } catch (_) {
+    } catch {
       urlBefore = '';
     }
 
     try {
       await this.sendResolvedKey(tabId, resolved, signal, control);
-    } catch (err: any) {
+    } catch (error) {
+      const errMsg = error instanceof Error ? error.message : String(error);
       return {
         success: false,
-        error: err.message || 'CDP keypress failed.',
+        error: errMsg || 'CDP keypress failed.',
         via: 'cdp'
       };
     }
@@ -1041,30 +1272,31 @@ export class InputDispatcher {
 
     const probe = await this.probeEnd(tabId);
     let effect = probe.effect;
-    let urlAfter = '';
+    let urlAfter: string;
     try {
       const tab = await this.getTab(tabId);
       urlAfter = tab?.url || '';
-    } catch (_) {
+    } catch {
       urlAfter = '';
     }
     if (urlAfter && urlBefore !== urlAfter) {
       effect = 'url_changed';
     }
-    return {
+    const out: DispatchResult = {
       success: true,
       message: `Pressed ${resolved.label}`,
       label: resolved.label,
       effect,
       urlAfter: urlAfter || undefined,
-      via: 'cdp',
-      ...(probe.detail ? { effectDetail: probe.detail } : {})
+      via: 'cdp'
     };
+    if (probe.detail) out.effectDetail = probe.detail;
+    return out;
   }
 
   private async handleScroll(
     tabId: number,
-    payload: Record<string, any>,
+    payload: ActionPayload,
     control?: { stopRequested?: boolean; pauseRequested?: boolean; signal?: AbortSignal }
   ): Promise<DispatchResult> {
     const rawDir = payload.direction === 'up' || payload.direction === 'top' || payload.direction === 'bottom'
@@ -1074,45 +1306,67 @@ export class InputDispatcher {
     const rawPages = Number(payload.pages);
     const pages = Number.isInteger(rawPages) ? Math.min(5, Math.max(1, rawPages)) : 1;
     let frameId = 0;
-    const ask = async (body: Record<string, unknown>): Promise<any> => {
+    const ask = async (body: JsonObject): Promise<JsonObject> => {
       if (frameId !== 0) {
         const answer = await this.frames.send(tabId, { frameId }, { action: 'FRAME_SCROLL', payload: body }, FRAME_ANSWER_MS);
         return answer ?? { success: false, error: 'The embedded frame did not answer. Nothing was scrolled.' };
       }
       try {
-        return await this.sendToTab<any>(tabId, { action: 'EXECUTE_ACTION', payload: body });
-      } catch (err: any) {
-        return { success: false, error: err?.message || String(err) };
+        return await this.sendToTab<JsonObject>(tabId, { action: 'EXECUTE_ACTION', payload: body });
+      } catch (error) {
+        return { success: false, error: error instanceof Error ? error.message : String(error) };
       }
     };
-    let target = await ask({
+    const targetPayload: JsonObject = {
       action: 'scroll_target',
-      direction: logicalDir,
-      ...(payload.element_id !== undefined && payload.element_id !== null ? { element_id: payload.element_id } : {}),
-      ...(Number.isFinite(Number(payload.x)) && Number.isFinite(Number(payload.y)) && payload.x !== undefined && payload.y !== undefined ? { x: Number(payload.x), y: Number(payload.y) } : {})
-    });
+      direction: logicalDir
+    };
+    if (payload.element_id !== undefined && payload.element_id !== null) {
+      targetPayload.element_id = payload.element_id;
+    }
+    if (Number.isFinite(Number(payload.x)) && Number.isFinite(Number(payload.y)) && payload.x !== undefined && payload.y !== undefined) {
+      targetPayload.x = Number(payload.x);
+      targetPayload.y = Number(payload.y);
+    }
+    let target = await ask(targetPayload);
     const offset = { left: 0, top: 0 };
     const topAnswer = target;
-    for (let hops = 0; target?.success && target.result?.frame && hops < 8; hops++) {
+    for (let hops = 0; target.success === true && isJsonObject(target.result) && isJsonObject(target.result.frame) && hops < 8; hops++) {
       const route = target.result.frame;
-      frameId = (await frameIdAtPath(tabId, String(route.path || ''), this.frames).catch(() => null)) ?? -1;
-      offset.left += Number(route.offset?.left) || 0;
-      offset.top += Number(route.offset?.top) || 0;
-      target = frameId > 0 ? await ask({ action: 'scroll_target', direction: logicalDir, ...(route.point ? { x: route.point.x, y: route.point.y } : {}) }) : null;
-      if (!target?.success || !target.result) {
+      frameId = (await frameIdAtPath(tabId, readJsonString(route, 'path') ?? '', this.frames).catch(() => null)) ?? -1;
+      const routeOffset = isJsonObject(route.offset) ? route.offset : null;
+      offset.left += Number(routeOffset?.left) || 0;
+      offset.top += Number(routeOffset?.top) || 0;
+      if (frameId > 0) {
+        const hopBody: JsonObject = { action: 'scroll_target', direction: logicalDir };
+        if (isJsonObject(route.point)) {
+          const rx = readJsonNumber(route.point, 'x');
+          const ry = readJsonNumber(route.point, 'y');
+          if (rx !== undefined) hopBody.x = rx;
+          if (ry !== undefined) hopBody.y = ry;
+        }
+        target = await ask(hopBody);
+      } else {
+        target = { success: false };
+      }
+      if (target.success !== true || !isJsonObject(target.result)) {
         frameId = 0;
         offset.left = 0;
         offset.top = 0;
-        target = { ...topAnswer, result: { ...topAnswer.result, frame: undefined } };
+        const topResult = isJsonObject(topAnswer.result) ? { ...topAnswer.result, frame: undefined } : undefined;
+        target = { ...topAnswer, result: topResult };
         break;
       }
     }
-    if (!target?.success || !target.result) {
-      return { success: false, error: target?.error || 'The page did not answer, so it is not known what to scroll. Nothing was scrolled.', via: 'cdp' };
+    if (target.success !== true || !isJsonObject(target.result)) {
+      return { success: false, error: readJsonString(target, 'error') || 'The page did not answer, so it is not known what to scroll. Nothing was scrolled.', via: 'cdp' };
     }
-    const { label, step } = target.result;
-    const point = { x: (Number(target.result.point?.x) || 0) + offset.left, y: (Number(target.result.point?.y) || 0) + offset.top };
-    const before: ScrollReading = pickReading(target.result);
+    const targetResult = target.result;
+    const label = readJsonString(targetResult, 'label') ?? '';
+    const step = readJsonNumber(targetResult, 'step');
+    const rawPoint = isJsonObject(targetResult.point) ? targetResult.point : null;
+    const point = { x: (Number(rawPoint?.x) || 0) + offset.left, y: (Number(rawPoint?.y) || 0) + offset.top };
+    const before: ScrollReading = pickReading(targetResult);
     await this.probeBegin(tabId);
 
     const atEdge = (p: ScrollReading) => (logicalDir === 'down' ? p.atBottom : p.atTop);
@@ -1124,16 +1378,20 @@ export class InputDispatcher {
     let usedFallback = false;
     if (!atEdge(before)) {
       if (rawDir === 'top' || rawDir === 'bottom') {
-        const jumped = await ask({ action: 'scroll_jump', to: rawDir, ...(bottomQuietMs ? { bottomQuietMs } : {}) });
-        if (jumped?.success && jumped.result) after = pickReading(jumped.result);
+        const jumpBody: JsonObject = { action: 'scroll_jump', to: rawDir };
+        if (bottomQuietMs) jumpBody.bottomQuietMs = bottomQuietMs;
+        const jumped = await ask(jumpBody);
+        if (jumped.success === true && isJsonObject(jumped.result)) after = pickReading(jumped.result);
         via = 'synthetic';
       } else {
         const measured = await this.wheelAndMeasure(tabId, point, delta, before, control, ask, bottomQuietMs, pages > 1 ? 2000 : undefined);
         after = measured.after;
         syntheticReason = measured.reason;
         if (after.top === before.top && !atEdge(after)) {
-          const moved = await ask({ action: 'scroll_fallback', delta, ...(bottomQuietMs ? { bottomQuietMs } : {}) });
-          if (moved?.success && moved.result) after = pickReading(moved.result);
+          const fallbackBody: JsonObject = { action: 'scroll_fallback', delta };
+          if (bottomQuietMs) fallbackBody.bottomQuietMs = bottomQuietMs;
+          const moved = await ask(fallbackBody);
+          if (moved.success === true && isJsonObject(moved.result)) after = pickReading(moved.result);
           via = 'synthetic';
           usedFallback = true;
           syntheticReason = syntheticReason || 'the mouse wheel did not move it';
@@ -1145,15 +1403,24 @@ export class InputDispatcher {
     const probe = await this.probeEnd(tabId);
     const moved = after.top - before.top;
     const grew = logicalDir === 'down' && after.max > before.max;
-    return {
+    const scrollResult: JsonObject = {
+      moved,
+      label,
+      direction: rawDir,
+      fallback: usedFallback,
+      ...after
+    };
+    if (grew) scrollResult.grew = true;
+    const out: DispatchResult = {
       success: true,
       via,
-      ...(syntheticReason ? { syntheticReason } : {}),
       effect: probe.effect,
       message: moved !== 0 ? `Scrolled ${label} ${moved > 0 ? 'down' : 'up'} ${Math.abs(moved)}px` : `Did not move ${label}`,
-      result: { moved, label, direction: rawDir, fallback: usedFallback, ...(grew ? { grew: true } : {}), ...after },
-      ...(probe.detail ? { effectDetail: probe.detail } : {})
+      result: scrollResult
     };
+    if (syntheticReason) out.syntheticReason = syntheticReason;
+    if (probe.detail) out.effectDetail = probe.detail;
+    return out;
   }
 
   private async wheelAndMeasure(
@@ -1162,7 +1429,7 @@ export class InputDispatcher {
     delta: number,
     before: ScrollReading,
     control: { stopRequested?: boolean; pauseRequested?: boolean; signal?: AbortSignal } | undefined,
-    ask: (body: Record<string, unknown>) => Promise<any>,
+    ask: (body: JsonObject) => Promise<JsonObject>,
     bottomQuietMs?: number,
     maxMs?: number
   ): Promise<{ after: ScrollReading; reason?: string }> {
@@ -1172,30 +1439,32 @@ export class InputDispatcher {
       await this.cdp.sendCommand(tabId, 'Input.dispatchMouseEvent', {
         type: 'mouseWheel', x: Math.round(point?.x ?? 0), y: Math.round(point?.y ?? 0), deltaX: 0, deltaY: delta
       }, control);
-    } catch (err: any) {
-      return { after: before, reason: `the mouse wheel failed: ${err?.message || err}` };
+    } catch (error) {
+      const errMsg = error instanceof Error ? error.message : String(error);
+      return { after: before, reason: `the mouse wheel failed: ${errMsg}` };
     }
-    const measured = await ask({
-      action: 'scroll_measure',
-      ...(bottomQuietMs ? { bottomQuietMs } : {}),
-      ...(maxMs ? { maxMs } : {})
-    });
-    return { after: measured?.success && measured.result ? pickReading(measured.result) : before };
+    const measureBody: JsonObject = { action: 'scroll_measure' };
+    if (bottomQuietMs) measureBody.bottomQuietMs = bottomQuietMs;
+    if (maxMs) measureBody.maxMs = maxMs;
+    const measured = await ask(measureBody);
+    return { after: measured.success === true && isJsonObject(measured.result) ? pickReading(measured.result) : before };
   }
 
   private async verifyClickPoint(
     tabId: number,
     x: number,
     y: number,
-    verify?: { elementId?: number; expectedOrigin?: string }
+    verify?: { elementId?: number; expectedOrigin?: string; approvedClick?: ApprovedClickFacts }
   ): Promise<void> {
-    let check: any = null;
+    let check: VerifyPointResponse | null;
     try {
-      check = await this.sendToTab(tabId, {
+      const verifyPayload: JsonObject = { x, y };
+      if (verify?.elementId !== undefined) verifyPayload.element_id = verify.elementId;
+      check = await this.sendToTab<VerifyPointResponse | null>(tabId, {
         action: 'VERIFY_CLICK_POINT',
-        payload: { x, y, ...(verify?.elementId !== undefined ? { element_id: verify.elementId } : {}) }
+        payload: verifyPayload
       });
-    } catch (_) {
+    } catch {
       check = null;
     }
     if (!check || check.success !== true) {
@@ -1214,19 +1483,21 @@ export class InputDispatcher {
     if (check.frameUnresolvable) {
       throw new SecurityRefusalError(frameClickRefusal());
     }
-    let frameRoute = check.frame as { path?: string; point?: { x: number; y: number } } | undefined;
+    let finalTarget: VerifiedPointFacts = check;
+    let frameRoute = check.frame;
     const framePort = this.dispatchFrames ?? this.frames;
     for (let hops = 0; frameRoute && hops < 8; hops++) {
       const frameId = await frameIdAtPath(tabId, String(frameRoute.path || ''), framePort).catch(() => null);
       if (!frameId || !frameRoute.point) {
         throw new SecurityRefusalError(frameClickRefusal());
       }
-      const inner = await framePort.send(
+      const rawInner = await framePort.send(
         tabId,
         { frameId },
         { action: 'FRAME_VERIFY_CLICK_POINT', payload: { x: frameRoute.point.x, y: frameRoute.point.y } },
         FRAME_ANSWER_MS
       ).catch(() => null);
+      const inner = rawInner ? parseFrameVerifyResponse(rawInner) : null;
       if (!inner || inner.success !== true || inner.frameUnresolvable) {
         throw new SecurityRefusalError(frameClickRefusal());
       }
@@ -1237,10 +1508,15 @@ export class InputDispatcher {
       if (innerWhat && BOT_CHECK_PATTERN.test(innerWhat)) {
         throw new SecurityRefusalError(`Refused by security policy: the point now sits on a bot check (${innerWhat.trim().slice(0, 80)}). Tark never clicks or solves bot checks or CAPTCHAs.`);
       }
+      finalTarget = inner;
       frameRoute = inner.frame;
       if (hops === 7 && frameRoute) {
         throw new SecurityRefusalError(frameClickRefusal());
       }
+    }
+    if (verify?.approvedClick) {
+      const changed = clickRiskChanged(finalTarget, verify.approvedClick);
+      if (changed) throw new SecurityRefusalError(changed);
     }
     if (verify?.expectedOrigin) {
       const tab = await this.getTab(tabId).catch(() => null);
@@ -1258,14 +1534,11 @@ export class InputDispatcher {
     signal?: AbortSignal,
     sleep?: (ms: number, signal?: AbortSignal) => Promise<void>,
     control?: { stopRequested?: boolean; pauseRequested?: boolean; signal?: AbortSignal },
-    verify?: { elementId?: number; expectedOrigin?: string; button?: 'left' | 'right'; clickCount?: number; state?: { pressStarted: boolean } }
+    verify?: { elementId?: number; expectedOrigin?: string; approvedClick?: ApprovedClickFacts; button?: 'left' | 'right'; clickCount?: number; state?: { pressStarted: boolean } }
   ): Promise<void> {
     if (signal?.aborted || control?.stopRequested || control?.pauseRequested) throw new Error('Action aborted');
 
-    try {
-      await this.sendToTab(tabId, { action: 'SHOW_CLICK_ANIMATION', payload: { x, y } });
-    } catch (_) {
-    }
+    void this.sendToTab(tabId, { action: 'SHOW_CLICK_ANIMATION', payload: { x, y } }).catch(() => undefined);
 
     await this.cdp.sendCommand(tabId, 'Input.dispatchMouseEvent', {
       type: 'mouseMoved',
@@ -1309,7 +1582,8 @@ export class InputDispatcher {
               x,
               y
             }, control);
-          } catch (_) {
+          } catch (error) {
+            Logger.debug('InputDispatcher', 'mouseReleased cleanup skipped', error);
           }
         }
       }
@@ -1325,7 +1599,7 @@ export class InputDispatcher {
     key: string,
     signal?: AbortSignal,
     control?: { stopRequested?: boolean; pauseRequested?: boolean; signal?: AbortSignal },
-    modifiers: KeyModifier[] = []
+    modifiers: Array<KeyModifier> = []
   ): Promise<void> {
     const resolved = resolveKey(key, modifiers, { mac: this.mac });
     if ('error' in resolved) throw new Error(resolved.error);
@@ -1340,7 +1614,7 @@ export class InputDispatcher {
   ): Promise<void> {
     if (signal?.aborted || control?.stopRequested || control?.pauseRequested) throw new Error('Action aborted');
 
-    const downParams: Record<string, unknown> = {
+    const downParams: DispatchKeyParams = {
       type: def.text ? 'keyDown' : 'rawKeyDown',
       key: def.key,
       code: def.code,
@@ -1351,25 +1625,26 @@ export class InputDispatcher {
       downParams.text = def.text;
       downParams.unmodifiedText = def.text;
     }
-      // CDP's commands field carries editing shortcuts for some focus targets.
-      if (def.commands?.length) downParams.commands = def.commands;
+    if (def.commands?.length) downParams.commands = def.commands;
 
     let keyDownSent = false;
     try {
-      // Chromium emits keypress for text-bearing keyDown events, not rawKeyDown events.
       await this.cdp.sendCommand(tabId, 'Input.dispatchKeyEvent', downParams, control);
       keyDownSent = true;
     } finally {
       if (keyDownSent) {
         try {
-          await this.cdp.sendCommand(tabId, 'Input.dispatchKeyEvent', {
+          const upParams: DispatchKeyParams = {
             type: 'keyUp',
             key: def.key,
             code: def.code,
-            windowsVirtualKeyCode: def.windowsVirtualKeyCode,
-            ...(def.modifiers ? { modifiers: def.modifiers } : {})
-          }, control);
-        } catch (_) {}
+            windowsVirtualKeyCode: def.windowsVirtualKeyCode
+          };
+          if (def.modifiers) upParams.modifiers = def.modifiers;
+          await this.cdp.sendCommand(tabId, 'Input.dispatchKeyEvent', upParams, control);
+        } catch (error) {
+          Logger.debug('InputDispatcher', 'sendResolvedKey keyUp cleanup skipped', error);
+        }
       }
     }
   }
@@ -1385,10 +1660,11 @@ export class InputDispatcher {
         payload: { docId, element_id: elementId }
       });
       return response;
-    } catch (err: any) {
+    } catch (error) {
+      const errMsg = error instanceof Error ? error.message : String(error);
       return {
         success: false,
-        error: err.message || `Failed to resolve point for element [${elementId}].`
+        error: errMsg || `Failed to resolve point for element [${elementId}].`
       };
     }
   }
@@ -1403,36 +1679,23 @@ export class InputDispatcher {
     try {
       await this.cdp.attach(tabId);
       return { ok: true, reason: '' };
-    } catch (err: any) {
-      const detail = err?.message || String(err);
-      Logger.info('InputDispatcher', `CDP attach failed on tab [${tabId}], falling back to synthetic.`, err);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      Logger.info('InputDispatcher', `CDP attach failed on tab [${tabId}], falling back to synthetic.`, error);
       return { ok: false, reason: `debugger could not attach: ${detail}` };
     }
   }
 
-  private async probeBegin(tabId: number): Promise<{
-    url?: string;
-    focus?: {
-      label: string;
-      editable: boolean;
-      fieldKind?: string;
-      tag?: string;
-      inputType?: string;
-      isSubmitControl?: boolean;
-      formHasMaskedField?: boolean;
-      formTarget?: { formActionHost?: string; formMethod?: string };
-      formSubmitLabel?: string;
-    } | null;
-  } | null> {
+  private async probeBegin(tabId: number): Promise<ProbeBaseline | null> {
     try {
-      const res = await this.sendToTab<{ success: boolean; baseline?: any }>(tabId, { action: 'EFFECT_PROBE_BEGIN' });
+      const res = await this.sendToTab<{ success: boolean; baseline?: ProbeBaseline | null }>(tabId, { action: 'EFFECT_PROBE_BEGIN' });
       return res?.success && res.baseline && typeof res.baseline === 'object' ? res.baseline : null;
-    } catch (_) {
+    } catch {
       return null;
     }
   }
 
-  private async probeEnd(tabId: number): Promise<{ effect: string; detail?: EffectDetail }> {
+  private async probeEnd(tabId: number): Promise<ProbeResult> {
     try {
       const res = await this.sendToTab<{ success: boolean; effect?: string; detail?: EffectDetail }>(tabId, {
         action: 'EFFECT_PROBE_END'
@@ -1441,11 +1704,16 @@ export class InputDispatcher {
       const inFrame = this.frameScroll.get(tabId);
       if (detail && detail.base && inFrame) {
         const read = await this.frames.send(tabId, { frameId: inFrame.frameId }, { action: 'FRAME_SCROLL', payload: { action: 'scroll_measure', quietMs: 80, maxMs: 600 } }, FRAME_ANSWER_MS);
-        const top = Number(read?.result?.top);
-        if (read?.success && Number.isFinite(top)) detail = { ...detail, container: { label: inFrame.label, top, moved: top - inFrame.top } };
+        const readResult = read && isJsonObject(read.result) ? read.result : null;
+        const top = readResult ? readJsonNumber(readResult, 'top') : undefined;
+        if (read && readJsonBoolean(read, 'success') && top !== undefined && Number.isFinite(top)) {
+          detail = { ...detail, container: { label: inFrame.label, top, moved: top - inFrame.top } };
+        }
       }
-      return { effect: res?.effect || 'none', ...(detail ? { detail } : {}) };
-    } catch (_) {
+      const out: ProbeResult = { effect: res?.effect || 'none' };
+      if (detail) out.detail = detail;
+      return out;
+    } catch {
       return { effect: 'unknown' };
     }
   }
@@ -1462,7 +1730,7 @@ export class InputDispatcher {
 
   async fallbackToSynthetic(
     tabId: number,
-    actionPayload: Record<string, any>,
+    actionPayload: ActionPayload,
     reason?: string,
     docId?: string,
     alreadyCheckedSecurity = false
@@ -1470,13 +1738,15 @@ export class InputDispatcher {
     if (!alreadyCheckedSecurity && (actionPayload.action === 'click' || actionPayload.action === 'type')) {
       const targetId = actionPayload.element_id ?? actionPayload.index ?? actionPayload.elementId;
       if (targetId !== undefined && targetId !== null) {
-        let sec: Record<string, string | boolean> | null = null;
+        let sec: JsonObject | null;
         try {
-          sec = await this.sendToTab(tabId, {
+          const secPayload: JsonObject = { element_id: targetId };
+          if (docId) secPayload.docId = docId;
+          sec = await this.sendToTab<JsonObject | null>(tabId, {
             action: 'ELEMENT_SECURITY',
-            payload: { element_id: targetId, ...(docId ? { docId } : {}) }
+            payload: secPayload
           });
-        } catch (_) {
+        } catch {
           sec = null;
         }
         if (sec && typeof sec === 'object' && 'fieldKind' in sec && MASKED_FIELD_KINDS.has(String(sec.fieldKind))) {
@@ -1491,33 +1761,37 @@ export class InputDispatcher {
     }
     await this.probeBegin(tabId);
     try {
-      const response = await this.sendToTab<any>(tabId, {
+      const response = await this.sendToTab<SyntheticActionResponse | null>(tabId, {
         action: 'EXECUTE_ACTION',
         payload: actionPayload
       });
       if (!response) {
-        return {
+        const noAnswer: DispatchResult = {
           success: false,
           error: 'The content script did not answer the synthetic action request.',
-          via: 'synthetic',
-          ...(reason ? { syntheticReason: reason } : {})
+          via: 'synthetic'
         };
+        if (reason) noAnswer.syntheticReason = reason;
+        return noAnswer;
       }
       const probe = await this.probeEnd(tabId);
-      return {
+      const out: DispatchResult = {
         ...response,
-        via: 'synthetic',
-        ...(reason ? { syntheticReason: reason } : {}),
-        ...(probe.effect !== 'unknown' ? { effect: probe.effect } : {}),
-        ...(probe.detail ? { effectDetail: probe.detail } : {})
+        via: 'synthetic'
       };
-    } catch (err: any) {
-      return {
+      if (reason) out.syntheticReason = reason;
+      if (probe.effect !== 'unknown') out.effect = probe.effect;
+      if (probe.detail) out.effectDetail = probe.detail;
+      return out;
+    } catch (error) {
+      const errMsg = error instanceof Error ? error.message : String(error);
+      const out: DispatchResult = {
         success: false,
-        error: err.message || 'Synthetic action execution failed.',
-        via: 'synthetic',
-        ...(reason ? { syntheticReason: reason } : {})
+        error: errMsg || 'Synthetic action execution failed.',
+        via: 'synthetic'
       };
+      if (reason) out.syntheticReason = reason;
+      return out;
     }
   }
 
@@ -1540,11 +1814,34 @@ export class InputDispatcher {
         target: { tabId },
         world: 'MAIN',
         args: [text],
-        func: async (pasteText: string) => {
+        func: async (pasteText: string): Promise<boolean> => {
           try {
-            const page = Object(globalThis);
+            type PasteEvent = Event;
+            interface PasteElement {
+              shadowRoot?: { activeElement?: PasteElement | null } | null;
+              tagName?: string;
+              contentDocument?: { activeElement?: PasteElement | null } | null;
+              dispatchEvent(ev: PasteEvent): boolean;
+            }
+            interface ClipboardCtor {
+              new (type: string, init: { bubbles: boolean; cancelable: boolean; composed: boolean }): PasteEvent;
+            }
+            interface ClipboardObject {
+              read?: () => void;
+              readText?: () => void;
+            }
+            interface PastePageGlobal {
+              document?: { activeElement?: PasteElement | null } | null;
+              ClipboardEvent?: ClipboardCtor;
+              navigator?: { clipboard?: ClipboardObject };
+              setTimeout?: (cb: () => void, ms: number) => void;
+            }
+            const isPastePage = (g: PastePageGlobal | typeof globalThis): g is PastePageGlobal =>
+              'document' in g;
+            const page: PastePageGlobal | typeof globalThis = globalThis;
+            if (!isPastePage(page)) return false;
             const doc = page.document;
-            let el = doc ? doc.activeElement : null;
+            let el: PasteElement | null | undefined = doc ? doc.activeElement : null;
             while (el) {
               if (el.shadowRoot && el.shadowRoot.activeElement) {
                 el = el.shadowRoot.activeElement;
@@ -1576,17 +1873,17 @@ export class InputDispatcher {
               }
             };
             const cbObj = page.navigator && page.navigator.clipboard;
-            const hadRead = Boolean(cbObj && Object.prototype.hasOwnProperty.call(cbObj, 'read'));
-            const hadReadText = Boolean(cbObj && Object.prototype.hasOwnProperty.call(cbObj, 'readText'));
-            const origRead = hadRead ? Object.getOwnPropertyDescriptor(cbObj, 'read') : null;
-            const origReadText = hadReadText ? Object.getOwnPropertyDescriptor(cbObj, 'readText') : null;
+            const hadRead = Boolean(cbObj && Object.hasOwn(cbObj, 'read'));
+            const hadReadText = Boolean(cbObj && Object.hasOwn(cbObj, 'readText'));
+            const origRead = hadRead && cbObj ? Object.getOwnPropertyDescriptor(cbObj, 'read') : null;
+            const origReadText = hadReadText && cbObj ? Object.getOwnPropertyDescriptor(cbObj, 'readText') : null;
             let patched = false;
             if (cbObj) {
               try {
                 Object.defineProperty(cbObj, 'read', { value: () => Promise.resolve([]), configurable: true, writable: true });
                 Object.defineProperty(cbObj, 'readText', { value: () => Promise.resolve(pasteText), configurable: true, writable: true });
                 patched = true;
-              } catch (_) {
+              } catch {
                 patched = false;
               }
             }
@@ -1596,13 +1893,14 @@ export class InputDispatcher {
               el.dispatchEvent(ev);
               if (ev.defaultPrevented === true) {
                 for (let i = 0; i < 10; i++) await Promise.resolve();
-                if (typeof page.setTimeout === 'function') {
+                const timerFn = page.setTimeout;
+                if (typeof timerFn === 'function') {
                   try {
                     await new Promise<void>((resolve) => {
-                      page.setTimeout(resolve, 25);
+                      timerFn(resolve, 25);
                     });
-                  } catch (_) {
-                    void 0;
+                  } catch {
+                    return true;
                   }
                 }
                 return true;
@@ -1610,44 +1908,49 @@ export class InputDispatcher {
               return false;
             } finally {
               if (patched && cbObj) {
+                const resetClipboardProp = (obj: ClipboardObject, prop: 'read' | 'readText'): void => {
+                  delete obj[prop];
+                };
                 try {
                   if (hadRead && origRead) Object.defineProperty(cbObj, 'read', origRead);
-                  else delete cbObj.read;
+                  else resetClipboardProp(cbObj, 'read');
                   if (hadReadText && origReadText) Object.defineProperty(cbObj, 'readText', origReadText);
-                  else delete cbObj.readText;
-                } catch (_) {
+                  else resetClipboardProp(cbObj, 'readText');
+                } catch {
                   patched = false;
                 }
               }
             }
-          } catch (_) {
+          } catch {
             return false;
           }
         }
       });
       return Boolean(results && results[0] && results[0].result === true);
-    } catch (_) {
+    } catch {
       return false;
     }
   }
 
-  private sendToTab<T = any>(tabId: number, message: unknown): Promise<T> {
+  private sendToTab<T>(tabId: number, message: JsonObject): Promise<T> {
     return new Promise((resolve, reject) => {
       if (typeof chrome === 'undefined' || !chrome.tabs || !chrome.tabs.sendMessage) {
-        return reject(new Error('chrome.tabs.sendMessage is not available.'));
+        reject(new Error('chrome.tabs.sendMessage is not available.'));
+        return;
       }
       const timer = setTimeout(() => reject(new Error(answerDeadlineText(this.tabAnswerMs))), this.tabAnswerMs);
       try {
-        chrome.tabs.sendMessage(tabId, message, TOP_FRAME, (response) => {
+        chrome.tabs.sendMessage(tabId, message, TOP_FRAME, (response: T) => {
           clearTimeout(timer);
           if (chrome.runtime.lastError) {
-            return reject(new Error(chrome.runtime.lastError.message));
+            reject(new Error(chrome.runtime.lastError.message));
+            return;
           }
           resolve(response);
         });
-      } catch (err) {
+      } catch (error) {
         clearTimeout(timer);
-        reject(err);
+        reject(error);
       }
     });
   }

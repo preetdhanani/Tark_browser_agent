@@ -15,7 +15,7 @@ const STUCK = { point: { x: 1000, y: 550 }, label: 'the page', step: 880, top: 0
 
 function setup({ frameAnswers = true } = {}) {
   const lesson = { top: 0, max: 1400 };
-  const wheels: any[] = [];
+  const wheels: Array<any> = [];
   const position = () => ({ top: lesson.top, max: lesson.max, height: 800, atTop: lesson.top <= 1, atBottom: lesson.top >= lesson.max - 1 });
   const fc = fakeChrome({
     debugger: {
@@ -43,7 +43,7 @@ function setup({ frameAnswers = true } = {}) {
     }
   });
   (globalThis as any).chrome = fc.chrome;
-  const frameAsked: string[] = [];
+  const frameAsked: Array<string> = [];
   const frames: FramePort = {
     async inAllFrames() {
       return [{ frameId: 0, result: { depth: 0, path: '', agent: false, href: '' } }, { frameId: 7, documentId: 'd7', result: { depth: 1, path: '0', agent: true, href: 'https://lesson.example/' } }];
@@ -88,7 +88,7 @@ test('a deepest frame that does not answer falls back to the top page answer, no
   // names frame B; frame B's agent never answers.
   const topReading = { point: { x: 1000, y: 550 }, label: 'the page', step: 880, top: 0, max: 0, height: 1100, atTop: true, atBottom: true };
   const frameAReading = { point: { x: 50, y: 60 }, label: 'the embedded frame (lesson.example)', step: 640, top: 0, max: 1400, height: 800, atTop: true, atBottom: false };
-  const wheels: any[] = [];
+  const wheels: Array<any> = [];
   const fc = fakeChrome({
     debugger: {
       commands: {

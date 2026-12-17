@@ -2,10 +2,9 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { parseFragment } from 'parse5';
 
-export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+export const ROOT = path.resolve(import.meta.dirname, '..');
 export const FLOOR_FILE = path.join(ROOT, 'tests', 'quality-floor.json');
 
 
@@ -23,10 +22,10 @@ export const TIMER_HELPERS = new Set([
 
 
 export const METRICS = [
-  { key: 'anyOrUnknown', label: 'colon any / colon unknown', re: new RegExp(String.fromCharCode(58) + '\\s*(?:' + ['any', 'unknown'].join('|') + ')\\b', 'g') },
+  { key: 'anyOrUnknown', label: 'colon any / colon unknown', re: new RegExp(String.fromCharCode(58) + String.raw`\s*(?:` + ['any', 'unknown'].join('|') + String.raw`)\b`, 'g') },
   { key: 'asCasts', label: 'as casts', re: /\s+as\s+[A-Za-z_$][\w$.]*/g },
-  { key: 'asUnknownAs', label: 'double type assertions', re: new RegExp('\\s+' + ['as', 'unknown', 'as'].join('\\s+') + '\\s+[A-Za-z_$][\\w$.]*', 'g') },
-  { key: 'emptyCatch', label: 'empty catch', re: /catch\s*(?:\([^)]*\))?\s*\{\s*\}/g },
+  { key: 'asUnknownAs', label: 'double type assertions', re: new RegExp(String.raw`\s+` + ['as', 'unknown', 'as'].join(String.raw`\s+`) + String.raw`\s+[A-Za-z_$][\w$.]*`, 'g') },
+  { key: 'emptyCatch', label: 'empty catch', re: /catch\s*(?:\([^)]*\))?\s*\{\s*\}|catch\s*\(\s*([A-Za-z_$][\w$]*)\s*\)\s*\{\s*void\s+\1\s*;?\s*\}/g },
 ];
 
 
@@ -264,7 +263,7 @@ export function timerCountsByFile(dir = ROOT) {
 
 
 export function withoutComments(text) {
-  return text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  return text.replaceAll(/\/\*[\s\S]*?\*\//g, '').replaceAll(/^\s*\/\/.*$/gm, '');
 }
 
 
@@ -375,6 +374,6 @@ function main() {
   console.log(`quality: ${files} files, no ratchet went up.`);
 }
 
-if (fs.realpathSync(process.argv[1] ?? '') === fs.realpathSync(fileURLToPath(import.meta.url))) {
+if (fs.realpathSync(process.argv[1] ?? '') === fs.realpathSync(import.meta.filename)) {
   main();
 }

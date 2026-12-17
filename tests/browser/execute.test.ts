@@ -107,7 +107,7 @@ test('executeAction - reports none effect when navigate reaches the same URL', a
 });
 
 test('executeAction wait clamps to 1..30 s and runs in the background (BUG-36)', async () => {
-  const sleeps: number[] = [];
+  const sleeps: Array<number> = [];
   let dispatched = false;
   const res = await executeAction(
     101,
@@ -123,14 +123,14 @@ test('executeAction wait clamps to 1..30 s and runs in the background (BUG-36)',
     }
   );
 
-  assert.deepEqual(sleeps, [30000], `a cloud wait of 600 s parks for 30 s at most, slept ${sleeps}`);
+  assert.deepEqual(sleeps, [30_000], `a cloud wait of 600 s parks for 30 s at most, slept ${sleeps}`);
   assert.equal(dispatched, false, 'the wait runs in the background, not via the content script');
   assert.equal(res.success, true);
   assert.match(res.message || '', /Waited 30s/);
 });
 
 test('executeAction wait with amount 0 waits the legacy 1 s (BUG-36)', async () => {
-  const sleeps: number[] = [];
+  const sleeps: Array<number> = [];
   await executeAction(
     101,
     { action: 'wait', amount: 0 },
@@ -172,7 +172,7 @@ test('executeAction - read_page one-shot carries the part note', async () => {
         message: 'Page text (part 2 of 4, chars 3001-6000 of 12000, next: read_page with part 3):\n"""\nchunk two\n"""',
         result: { pageText: 'chunk two', note: 'part 2 of 4, chars 3001-6000 of 12000, next: read_page with part 3' },
       }),
-    } as any
+    }
   );
   assert.equal(res.success, true);
   assert.ok(res.oneShot);
@@ -230,7 +230,7 @@ test('executeAction - a synthetic read_page reports no effect', async () => {
 // waitComplete(4000) after every click (about 5.5 s per click on JupyterLab). The settle now waits
 // for "complete" only when a load really started, and the DOM-quiet wait is capped at 800 ms.
 function settleRig({ status = 'complete', urlAfter = 'https://app.example.com/', loadStarts = false } = {}) {
-  const calls: string[] = [];
+  const calls: Array<string> = [];
   let url = 'https://app.example.com/';
   const deps: any = {
     dispatchAction: async () => { url = urlAfter; return { success: true, via: 'cdp', effect: 'dom_changed', message: 'Clicked' }; },
@@ -309,7 +309,7 @@ test('watchLoadStart - a url-only update is not a load start, a status loading e
   fc.tabs.patch(101, { url: 'https://app.test/inbox/2' });
   const afterUrlOnly = await Promise.race([
     watch.then(() => 'started'),
-    new Promise((r) => setTimeout(() => r('pending'), 100)),
+    new Promise((r) => { setTimeout(() => r('pending'), 100); }),
   ]);
   assert.equal(afterUrlOnly, 'pending', 'a url-only update must not count as a load start');
 
@@ -391,7 +391,7 @@ test('executeAction - an existing tab with no URL yet keeps the loading wording'
 });
 
 test('executeAction - wait runs probe before/after sleep and detects DOM or URL changes', async () => {
-  const calls: string[] = [];
+  const calls: Array<string> = [];
   const domRes = await executeAction(101, { action: 'wait', amount: 2 }, {
     tabInfo: async () => ({ url: 'https://app.example.com/', title: 'App', windowId: 1, groupId: 0, status: 'complete' }),
     beginProbe: async () => { calls.push('beginProbe'); },
@@ -447,7 +447,7 @@ test('executeAction - wait runs probe before/after sleep and detects DOM or URL 
 });
 
 test('executeAction - wait allows up to 30s (M9) and click surfaces tab load timeouts (M3)', async () => {
-  const slept: number[] = [];
+  const slept: Array<number> = [];
   const waitRes = await executeAction(101, { action: 'wait', amount: 15 }, {
     tabInfo: async () => ({ url: 'https://app.example.com/', title: 'App', windowId: 1, groupId: 0, status: 'complete' }),
     beginProbe: async () => {},
@@ -455,7 +455,7 @@ test('executeAction - wait allows up to 30s (M9) and click surfaces tab load tim
     readProbe: async () => null
   });
   assert.equal(waitRes.success, true);
-  assert.deepEqual(slept, [15000]);
+  assert.deepEqual(slept, [15_000]);
 
   await executeAction(101, { action: 'wait', amount: 90 }, {
     tabInfo: async () => ({ url: 'https://app.example.com/', title: 'App', windowId: 1, groupId: 0, status: 'complete' }),
@@ -463,7 +463,7 @@ test('executeAction - wait allows up to 30s (M9) and click surfaces tab load tim
     sleep: async (ms) => { slept.push(ms); },
     readProbe: async () => null
   });
-  assert.equal(slept[1], 30000);
+  assert.equal(slept[1], 30_000);
 
   const slowRes = await executeAction(101, { action: 'click', element_id: 1 }, {
     dispatchAction: async () => ({ success: true, via: 'cdp', effect: 'dom_changed', message: 'Clicked' }),

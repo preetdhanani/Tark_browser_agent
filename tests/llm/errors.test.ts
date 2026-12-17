@@ -14,22 +14,24 @@ import { GEMINI_EMPTY_TEXT, assertApiKey, describeFailure, statusOf, wrapFailure
 import { callProvider, generateCompletion } from '../../src/background/llm/index.ts';
 import type { LlmSettings } from '../../src/background/llm/types.ts';
 import { jsonResponse, spyFetch, textReply } from '../helpers/llmWire.ts';
+import type { JsonObject } from '../../src/shared/json.ts';
 
 const MESSAGES = [{ role: 'user', content: 'hi' }];
 const KEY = 'sk-test-1234567890';
 
 const OPENAI_URL = 'https://api.openai.com/v1';
-const SETTINGS: Record<string, LlmSettings> = {
+const SETTINGS = {
   openrouter: { provider: 'openrouter', apiKey: KEY, model: 'anthropic/claude-3.5-sonnet' },
   openai: { provider: 'openai', apiKey: KEY, model: 'gpt-4o-mini', baseUrl: 'https://api.openai.com' },
   keyless: { provider: 'openai_compatible', model: 'local', baseUrl: 'http://localhost:1234' },
   anthropic: { provider: 'anthropic', apiKey: KEY, model: 'claude-3-5-sonnet-20241022' },
   gemini: { provider: 'gemini', apiKey: KEY, model: 'gemini-1.5-flash' },
   nvidia: { provider: 'nvidia', apiKey: KEY, model: 'meta/llama-3.3-70b-instruct', baseUrl: 'https://integrate.api.nvidia.com/v1' }
-};
+} satisfies Record<string, LlmSettings>;
 
-const failureOf = (promise: Promise<unknown>) => promise.then(() => assert.fail('the call was expected to fail'), (error: Error) => error);
-const fail = (name: string) => failureOf(generateCompletion(SETTINGS[name], MESSAGES, 'system'));
+const failureOf = (promise: Promise<unknown>): Promise<Error> =>
+  promise.then(() => assert.fail('the call was expected to fail'), (error: unknown) => (error instanceof Error ? error : new Error(String(error))));
+const fail = (name: keyof typeof SETTINGS) => failureOf(generateCompletion(SETTINGS[name], MESSAGES, 'system'));
 const textResponse = (text: string, status: number) => new Response(text, { status, headers: { 'content-type': 'text/plain' } });
 
 // ---------------------------------------------------------------------------------------------
@@ -38,13 +40,14 @@ const textResponse = (text: string, status: number) => new Response(text, { stat
 
 test('a missing key fails with today\'s text before any request is made', async (t) => {
   const sent = spyFetch(t);
-  const expected: Record<string, RegExp> = {
+  const expected = {
     openrouter: /^OpenRouter API Key is missing\. Please enter your OpenRouter API Key in Settings and click Save Settings\.$/,
     anthropic: /^Anthropic Claude API Key is missing\. Please enter your API Key in Settings\.$/,
     gemini: /^Google Gemini API Key is missing\. Please enter your Gemini API Key in the Settings tab and click Save Settings\.$/,
     nvidia: /^NVIDIA API Key is missing\. Please enter your NVIDIA API Key in Settings and click Save Settings\.$/
   };
-  for (const [name, pattern] of Object.entries(expected)) {
+  for (const name of ['openrouter', 'anthropic', 'gemini', 'nvidia'] as const) {
+    const pattern = expected[name];
     const error = await failureOf(generateCompletion({ ...SETTINGS[name], apiKey: '' }, MESSAGES, 'system'));
     assert.match(error.message, pattern, name);
     // A key that is only saved for the provider counts, and one with spaces around it is trimmed to nothing.
@@ -166,7 +169,7 @@ test('nvidia: 401, 403, 429, and other status diagnostics through the real clien
 test('no error text carries the API key, also when the server sends it back', async (t) => {
   const echo = `Incorrect API key provided: ${KEY}. You can find your API key at https://platform.openai.com/account/api-keys.`;
   spyFetch(t, () => textResponse(JSON.stringify({ error: { message: echo } }), 401));
-  for (const name of ['openrouter', 'openai', 'anthropic', 'gemini', 'nvidia']) {
+  for (const name of ['openrouter', 'openai', 'anthropic', 'gemini', 'nvidia'] as const) {
     const error = await fail(name);
     assert.doesNotMatch(error.message, new RegExp(KEY), name);
   }
@@ -197,17 +200,18 @@ const UNREADABLE_BODIES: Array<[string, () => Response, string]> = [
 ];
 
 test('a 200 that the client cannot read as a chat reply says so and shows what the server said, not an internal TypeError', async (t) => {
-  const wrapped: Record<string, (body: string) => string> = {
-    openrouter: (body) => `OpenRouter API connection error: OpenRouter API Error (200): not a chat reply: ${body}`,
-    openai: (body) => `API connection error (${OPENAI_URL}): API Error (200): not a chat reply: ${body}`,
-    keyless: (body) => `API connection error (http://localhost:1234/v1): API Error (200): not a chat reply: ${body}`,
-    anthropic: (body) => `Anthropic API Error: Anthropic API error (200): not a chat reply: ${body}`,
-    nvidia: (body) => `NVIDIA API connection error: NVIDIA API Error (200): not a chat reply: ${body}`
+  const wrapped = {
+    openrouter: (body: string) => `OpenRouter API connection error: OpenRouter API Error (200): not a chat reply: ${body}`,
+    openai: (body: string) => `API connection error (${OPENAI_URL}): API Error (200): not a chat reply: ${body}`,
+    keyless: (body: string) => `API connection error (http://localhost:1234/v1): API Error (200): not a chat reply: ${body}`,
+    anthropic: (body: string) => `Anthropic API Error: Anthropic API error (200): not a chat reply: ${body}`,
+    nvidia: (body: string) => `NVIDIA API connection error: NVIDIA API Error (200): not a chat reply: ${body}`
   };
   let next = UNREADABLE_BODIES[0];
   const sent = spyFetch(t, () => next[1]());
   for (next of UNREADABLE_BODIES) {
-    for (const [name, text] of Object.entries(wrapped)) {
+    for (const name of ['openrouter', 'openai', 'keyless', 'anthropic', 'nvidia'] as const) {
+      const text = wrapped[name];
       sent.length = 0;
       const error = await fail(name);
       assert.equal(error.message, text(next[2]), `${name}: ${next[0]}`);
@@ -226,7 +230,7 @@ test('an unreadable body is shown up to 600 characters', async (t) => {
 
 test('a reply whose body never arrives is a network failure, not an unreadable reply', async (t) => {
   spyFetch(t, () => new Response(new ReadableStream({ pull(controller) { controller.error(new TypeError('terminated')); } }), { status: 200, headers: { 'content-type': 'application/json' } }));
-  for (const name of ['openrouter', 'openai', 'anthropic', 'nvidia']) {
+  for (const name of ['openrouter', 'openai', 'anthropic', 'nvidia'] as const) {
     const error = await fail(name);
     assert.match(error.message, /terminated/, name);
     assert.doesNotMatch(error.message, /not a chat reply/, name);
@@ -236,32 +240,32 @@ test('a reply whose body never arrives is a network failure, not an unreadable r
 test('a call that was cancelled is never reported as an unreadable reply, even when the answer had come in before the cancel was seen', async (t) => {
   // A fetch that ignores the signal, and a task that is stopped while the answer is on its way: the client fails with its
   // own abort error, which has no status, and an answer whose body was read. That is a cancel, not "not a chat reply".
-  for (const name of ['openai', 'anthropic']) {
+  for (const name of ['openai', 'anthropic'] as const) {
     const task = new AbortController();
     spyFetch(t, (request) => { task.abort(new Error('the task was stopped')); return textReply(request.url); });
-    const error = await callProvider(SETTINGS[name].provider as string, SETTINGS[name], MESSAGES, 'system', { signal: task.signal }).then(() => null, (e: Error) => e);
+    const error = await callProvider(SETTINGS[name].provider, SETTINGS[name], MESSAGES, 'system', { signal: task.signal }).then(() => null, (error_: unknown) => (error_ instanceof Error ? error_ : new Error(String(error_))));
     if (error) assert.doesNotMatch(error.message, /not a chat reply/, name);
   }
 });
 
 test('a server that answers in the legacy completion shape, choices[0].text, is read as it always was', async (t) => {
   spyFetch(t, () => jsonResponse({ id: 'c1', object: 'text_completion', choices: [{ index: 0, text: 'from text field', finish_reason: 'stop' }] }));
-  for (const name of ['openrouter', 'openai', 'keyless', 'nvidia']) {
+  for (const name of ['openrouter', 'openai', 'keyless', 'nvidia'] as const) {
     assert.equal(await generateCompletion(SETTINGS[name], MESSAGES, 'system'), 'from text field', name);
   }
 });
 
 test('gemini: an empty text, a blocked reply and a reply with no candidate all say "empty text response"', async (t) => {
   const stream = (chunk: unknown) => new Response(`data: ${JSON.stringify(chunk)}\r\n\r\n`, { status: 200, headers: { 'content-type': 'text/event-stream' } });
-  const replies: Record<string, unknown> = {
-    'an empty text part': { candidates: [{ content: { role: 'model', parts: [{ text: '' }] }, finishReason: 'STOP', index: 0 }] },
-    'no parts': { candidates: [{ content: { role: 'model', parts: [] }, finishReason: 'STOP', index: 0 }] },
-    'a reply blocked for safety': { candidates: [{ finishReason: 'SAFETY', index: 0 }] },
-    'a prompt that was blocked': { promptFeedback: { blockReason: 'SAFETY' } }
-  };
+  const replies: Array<[string, JsonObject]> = [
+    ['an empty text part', { candidates: [{ content: { role: 'model', parts: [{ text: '' }] }, finishReason: 'STOP', index: 0 }] }],
+    ['no parts', { candidates: [{ content: { role: 'model', parts: [] }, finishReason: 'STOP', index: 0 }] }],
+    ['a reply blocked for safety', { candidates: [{ finishReason: 'SAFETY', index: 0 }] }],
+    ['a prompt that was blocked', { promptFeedback: { blockReason: 'SAFETY' } }]
+  ];
   let current: unknown;
   spyFetch(t, () => stream(current));
-  for (const [name, reply] of Object.entries(replies)) {
+  for (const [name, reply] of replies) {
     current = reply;
     assert.equal((await fail('gemini')).message, `Gemini API Error: ${GEMINI_EMPTY_TEXT}`, name);
   }
@@ -269,7 +273,7 @@ test('gemini: an empty text, a blocked reply and a reply with no candidate all s
 
 test('the other providers return an empty text as it is, as they always did', async (t) => {
   spyFetch(t, (request) => textReply(request.url, ''));
-  for (const name of ['openrouter', 'openai', 'keyless', 'anthropic']) {
+  for (const name of ['openrouter', 'openai', 'keyless', 'anthropic'] as const) {
     assert.equal(await generateCompletion(SETTINGS[name], MESSAGES, 'system'), '', name);
   }
 });

@@ -54,7 +54,7 @@ test('a follow-up task gets the earlier turn, and after COMPACT_CHAT it gets the
   const compacted = await rig.send({ action: 'COMPACT_CHAT', tabId: 100 });
   assert.equal(compacted.success, true, JSON.stringify(compacted));
   const state = await rig.state(100);
-  const row = state['history'].find((r: any) => r.type === 'chat_compacted');
+  const row = state['history'].find((r): r is Extract<(typeof state)['history'][number], { type: 'chat_compacted' }> => r.type === 'chat_compacted');
   assert.ok(row, 'the chat_compacted row is in the history');
   assert.equal(row.summarizedTurns, 2);
   assert.equal(state['context'].summarizedTurns, 2);
@@ -86,7 +86,7 @@ test('COMPACT_CHAT is refused while a task runs', async (t) => {
   await rig.waitForStatus(100, 'running');
   const refused = await rig.send({ action: 'COMPACT_CHAT', tabId: 100 });
   assert.equal(refused.success, false);
-  assert.match(refused.error, /Stop the task/);
+  assert.match(refused.error ?? '', /Stop the task/);
   assert.equal(summarize.mock.callCount(), 0, 'the model was not asked for a summary');
   release(act.wait(1));
   await rig.send({ action: 'STOP_TASK', tabId: 100 });

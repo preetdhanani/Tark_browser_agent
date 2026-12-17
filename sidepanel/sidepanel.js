@@ -8,6 +8,7 @@ import { renderActionConfirmationCard } from './cards.js';
 import { BRAND_MARK } from './brand.js';
 import { contextCardHtml, contextWindowHint, meterView, ringSvg } from './contextMeter.js';
 import { formatTokens, parseTokenCount } from '../src/shared/tokens.ts';
+import { formatPhaseBannerText, capPanelEntries, matchesSessionLog } from '../src/shared/panelState.ts';
 import { summarizeThinking } from '../src/shared/thinkingSummary.ts';
 import { logEntryHtml, logMatchesFilter, parseLogData, treeStateKey } from './logView.js';
 
@@ -35,7 +36,7 @@ function sendBgMessage(msg, cb) {
 let currentSessionId = null;
 let currentActiveLogFilter = 'all';
 let rawLogsCache = [];
-let apiKeyFetchDebounce = null;
+let seenPanelLogIds = new Set();
 let allFetchedModels = [];
 
 
@@ -422,27 +423,28 @@ function applyTheme(mode) {
   }
 }
 
-document.addEventListener('DOMContentLoaded', async () => {
-
-
-  try {
-    if (typeof chrome !== 'undefined' && chrome.tabs && chrome.tabs.query) {
-      const tabs = await new Promise((resolve) => chrome.tabs.query({ active: true, currentWindow: true }, (t) => resolve(t || [])));
-      myTabId = tabs && tabs[0] ? tabs[0].id : null;
+document.addEventListener('DOMContentLoaded', () => {
+  void (async () => {
+    try {
+      if (typeof chrome !== 'undefined' && chrome.tabs && chrome.tabs.query) {
+        const tabs = await new Promise((resolve) => {
+          chrome.tabs.query({ active: true, currentWindow: true }, (t) => resolve(t || []));
+        });
+        myTabId = tabs && tabs[0] ? tabs[0].id : null;
+      }
+    } catch (error) {
+      reportClientError('sidepanel:resolve-tab', error);
     }
-  } catch (err) {
-    reportClientError('sidepanel:resolve-tab', err);
-  }
 
 
-  await loadSettings();
-  initTabs();
-  initTimelineInteraction();
-  initLogInteractions();
-  initPortConnection();
-  initEventListeners();
-  initCombobox();
-  customProviderDialog = initCustomProviderDialog({
+    await loadSettings();
+    initTabs();
+    initTimelineInteraction();
+    initLogInteractions();
+    initPortConnection();
+    initEventListeners();
+    initCombobox();
+    customProviderDialog = initCustomProviderDialog({
     getSettings: () => currentSettings,
     applySettings: (s) => { currentSettings = s; },
     sendBgMessage,
@@ -453,10 +455,11 @@ document.addEventListener('DOMContentLoaded', async () => {
       document.getElementById('providerSelect').value = id;
       await applyProviderSelection(id);
     }
-  });
-  await loadSessionHistory();
-  followSavedSessionChanges();
-  await fetchDynamicModels(false);
+    });
+    await loadSessionHistory();
+    followSavedSessionChanges();
+    await fetchDynamicModels(false);
+  })().catch((error) => reportClientError('sidepanel:dom-ready', error));
 });
 
 
@@ -465,7 +468,7 @@ function followSavedSessionChanges() {
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local') return;
     if (changes[CHAT_INDEX_KEY]) {
-      loadSessionHistory().catch((err) => reportClientError('sidepanel:session-history-sync', err));
+      loadSessionHistory().catch((error) => reportClientError('sidepanel:session-history-sync', error));
     }
     if (changes.agent_settings) {
       const next = changes.agent_settings.newValue;
@@ -536,7 +539,7 @@ async function loadSettings() {
     effortSelect.value = normalizeEffort(currentSettings.effortDefault || 'medium');
   }
   const effortAdaptiveSelect = document.getElementById('effortAdaptiveSelect');
-  if (effortAdaptiveSelect) effortAdaptiveSelect.value = currentSettings.effortAdaptive === false ? 'off' : 'on';
+  if (effortAdaptiveSelect) effortAdaptiveSelect.value = currentSettings.effortAdaptive === true ? 'on' : 'off';
   setEffort(currentSettings.effortDefault || 'medium');
   applyApprovalMode(currentSettings.autoApprove === false ? 'manual' : 'auto');
 
@@ -717,7 +720,7 @@ function renderModelOptions(modelsList) {
   optionsContainer.innerHTML = html;
 
   optionsContainer.querySelectorAll('.combobox-option-item').forEach(item => {
-    item.addEventListener('click', () => pickComboboxModel(item.getAttribute('data-value')));
+    item.addEventListener('click', () => { void pickComboboxModel(item.getAttribute('data-value')); });
   });
 
   updateSelectedModel(activeModel);
@@ -794,7 +797,7 @@ function openComboboxMenu() {
     const trigger = document.getElementById('modelComboboxTrigger');
     if (trigger) trigger.setAttribute('aria-expanded', 'true');
     if (!allFetchedModels || allFetchedModels.length === 0) {
-      fetchDynamicModels(false);
+      void fetchDynamicModels(false);
     }
     if (searchInput) {
       searchInput.value = '';
@@ -832,10 +835,10 @@ async function autoSaveCurrentForm() {
     && currentSettings.providerConfigs[provider].model) || '';
 
 
-  const llmTimeoutMs = Math.max(5000, parseInt(document.getElementById('llmTimeoutInput').value, 10) || (DEFAULT_PROVIDER_CONFIGS[provider]?.llmTimeoutMs || DEFAULT_SETTINGS.llmTimeoutMs));
+  const llmTimeoutMs = Math.max(5000, Number.parseInt(document.getElementById('llmTimeoutInput').value, 10) || (DEFAULT_PROVIDER_CONFIGS[provider]?.llmTimeoutMs || DEFAULT_SETTINGS.llmTimeoutMs));
 
   const maxTokensEl = document.getElementById('maxTokensInput');
-  const parsedMaxTokens = maxTokensEl ? parseInt(maxTokensEl.value, 10) : NaN;
+  const parsedMaxTokens = maxTokensEl ? Number.parseInt(maxTokensEl.value, 10) : Number.NaN;
 
   const newSettings = {
     provider,
@@ -844,17 +847,19 @@ async function autoSaveCurrentForm() {
 
 
     model: finalModel || previousModel,
-    maxSteps: parseInt(document.getElementById('maxStepsInput').value, 10) || DEFAULT_SETTINGS.maxSteps,
-    actionDelayMs: parseInt(document.getElementById('delayInput').value, 10) || DEFAULT_SETTINGS.actionDelayMs,
-    ollamaNumPredict: parseInt(document.getElementById('ollamaNumPredictInput').value, 10) || DEFAULT_SETTINGS.ollamaNumPredict,
-    ...(maxTokensEl ? { maxTokens: Number.isFinite(parsedMaxTokens) && parsedMaxTokens > 0 ? parsedMaxTokens : undefined } : {}),
+    maxSteps: Number.parseInt(document.getElementById('maxStepsInput').value, 10) || DEFAULT_SETTINGS.maxSteps,
+    actionDelayMs: Number.parseInt(document.getElementById('delayInput').value, 10) || DEFAULT_SETTINGS.actionDelayMs,
+    ollamaNumPredict: Number.parseInt(document.getElementById('ollamaNumPredictInput').value, 10) || DEFAULT_SETTINGS.ollamaNumPredict,
     llmTimeoutMs,
 
     screenshots: true,
     effortDefault: document.getElementById('effortDefaultSelect')?.value || currentSettings.effortDefault || 'medium',
-    effortAdaptive: (document.getElementById('effortAdaptiveSelect')?.value || 'on') !== 'off',
+    effortAdaptive: document.getElementById('effortAdaptiveSelect')?.value === 'on',
     research: researchFromForm()
   };
+  if (maxTokensEl) {
+    newSettings.maxTokens = Number.isFinite(parsedMaxTokens) && parsedMaxTokens > 0 ? parsedMaxTokens : undefined;
+  }
 
 
   if (provider !== 'nvidia' && providerOwnTimeoutOf(currentSettings, provider) > 0) {
@@ -871,14 +876,15 @@ async function autoSaveCurrentForm() {
 
   try {
     currentSettings = await Storage.saveSettings(newSettings);
-  } catch (err) {
-    showToast(err?.message || 'Could not save settings.');
-    return;
+  } catch (error) {
+    showToast(error?.message || 'Could not save settings.');
+    return false;
   }
 
 
   document.getElementById('llmTimeoutInput').value = timeoutShownFor(currentSettings, provider);
   updateModelBadge(newSettings.model);
+  return true;
 }
 
 
@@ -1004,6 +1010,7 @@ function setDeveloperModeUI(enabled) {
   if (logsTab) logsTab.hidden = !enabled;
   if (!enabled) {
     rawLogsCache = [];
+    seenPanelLogIds.clear();
     const logOutput = document.getElementById('logOutput');
     if (logOutput) logOutput.innerHTML = LOGS_OFF_HTML;
   } else {
@@ -1020,39 +1027,55 @@ function initPortConnection() {
 async function resolveMyTabId() {
   try {
     if (typeof chrome !== 'undefined' && chrome.tabs && chrome.tabs.query) {
-      const tabs = await new Promise((resolve) => chrome.tabs.query({ active: true, currentWindow: true }, (t) => resolve(t || [])));
+      const tabs = await new Promise((resolve) => {
+        chrome.tabs.query({ active: true, currentWindow: true }, (t) => resolve(t || []));
+      });
       const id = tabs && tabs[0] ? tabs[0].id : null;
       if (id !== null && id !== undefined) {
         myTabId = id;
         return id;
       }
     }
-  } catch (err) {
-    reportClientError('sidepanel:resolve-tab', err);
+  } catch (error) {
+    reportClientError('sidepanel:resolve-tab', error);
   }
   return null;
 }
 
+let portConnectSeq = 0;
+
 function connectPort() {
   if (typeof chrome === 'undefined' || !chrome.runtime) return;
 
+  const seq = ++portConnectSeq;
 
   const doConnect = () => {
+    if (seq !== portConnectSeq) return;
+    const prev = backgroundPort;
+    backgroundPort = null;
+    if (prev) {
+      try {
+        prev.disconnect();
+      } catch {
+        console.debug('connectPort: previous port already closed');
+      }
+    }
+    let port;
     try {
-
-
       const base = hasConnectedBefore ? 'tark_sidepanel' : 'tark_sidepanel_fresh';
       hasConnectedBefore = true;
       const portName = myTabId !== null ? `${base}:${myTabId}` : base;
-      backgroundPort = chrome.runtime.connect({ name: portName });
-    } catch (err) {
-      reportClientError('sidepanel:port-connect', err);
+      port = chrome.runtime.connect({ name: portName });
+      backgroundPort = port;
+    } catch (error) {
+      reportClientError('sidepanel:port-connect', error);
       setConnectionBanner(true);
       scheduleReconnect();
       return;
     }
 
-  backgroundPort.onMessage.addListener((msg) => {
+  port.onMessage.addListener((msg) => {
+    if (backgroundPort !== port) return;
     try {
       if (msg.type === 'STATE_UPDATE') {
         receiveState(msg.payload);
@@ -1061,14 +1084,14 @@ function connectPort() {
       } else if (msg.type === 'PANEL_HANDOFF') {
         followRunToTab(msg.payload);
       }
-    } catch (err) {
-      reportClientError('sidepanel:port-message', err);
+    } catch (error) {
+      reportClientError('sidepanel:port-message', error);
     }
   });
 
-  backgroundPort.onDisconnect.addListener(() => {
-    // chrome.runtime.lastError must be read here or Chrome logs an unchecked-error warning.
+  port.onDisconnect.addListener(() => {
     const reason = chrome.runtime.lastError ? chrome.runtime.lastError.message : 'service worker terminated';
+    if (backgroundPort !== port) return;
     backgroundPort = null;
     appendLocalLog('WARN', 'Sidepanel', `[PORT_LOST] Connection to the background worker dropped (${reason}). Reconnecting…`);
     setConnectionBanner(true);
@@ -1090,12 +1113,11 @@ function connectPort() {
   }
 }
 
-// Chrome requires a user gesture for sidePanel.open().
 function followRunToTab(payload) {
   if (!payload || typeof payload.tabId !== 'number' || payload.fromTabId !== myTabId) return;
   if (!chrome.sidePanel || !chrome.sidePanel.open) return;
-  chrome.sidePanel.open({ tabId: payload.tabId }).catch((err) => {
-    appendLocalLog('WARN', 'Sidepanel', `[PANEL_HANDOFF_FAILED] The task moved to tab [${payload.tabId}], but the panel could not follow it there (${err.message}). Click the Tark icon on that tab to see the run.`);
+  chrome.sidePanel.open({ tabId: payload.tabId }).catch((error) => {
+    appendLocalLog('WARN', 'Sidepanel', `[PANEL_HANDOFF_FAILED] The task moved to tab [${payload.tabId}], but the panel could not follow it there (${error.message}). Click the Tark icon on that tab to see the run.`);
   });
 }
 
@@ -1128,7 +1150,8 @@ function resyncAgentState() {
     if (res) {
       receiveState(res);
       if (currentSettings.developerMode === true && Array.isArray(res.logs)) {
-        rawLogsCache = res.logs;
+        rawLogsCache = capPanelEntries(res.logs, MAX_PANEL_LOGS);
+        seenPanelLogIds = new Set(rawLogsCache.map((l) => l && l.id).filter(Boolean));
         renderFilteredLogs();
       }
     }
@@ -1143,7 +1166,7 @@ function sendControlMessage(action, done) {
     if (chrome.runtime.lastError) {
       const msg = chrome.runtime.lastError.message;
       appendLocalLog('ERROR', 'Sidepanel', `[CONTROL_FAILED] ${action} did not reach the background worker (${msg}).`);
-      showTaskError(`"${action.replace(/_/g, ' ').toLowerCase()}" did not reach the agent: ${msg}`);
+      showTaskError(`"${action.replaceAll('_', ' ').toLowerCase()}" did not reach the agent: ${msg}`);
       scheduleReconnect();
       if (done) done(false);
       return;
@@ -1202,7 +1225,9 @@ function appendLocalLog(level, module, message) {
       message,
       data: null
     });
-  } catch (_) {  }
+  } catch {
+    console.debug('appendLocalLog: DOM append failed');
+  }
   console.warn(`[${module}]`, message);
 }
 
@@ -1215,8 +1240,8 @@ function reportClientError(source, err) {
       action: 'CLIENT_ERROR',
       payload: { source, message, stack: (err && err.stack) || null }
     }, () => { void chrome.runtime.lastError; });
-  } catch (_) {
-    // Extension context invalidated - the local log above is the only record, by design.
+  } catch {
+    console.warn('[Sidepanel] Failed to forward client error to background');
   }
 }
 
@@ -1224,23 +1249,27 @@ window.addEventListener('error', (event) => reportClientError('window.onerror', 
 window.addEventListener('unhandledrejection', (event) => reportClientError('unhandledrejection', event.reason));
 
 function initEventListeners() {
-  document.getElementById('btnDeveloperMode')?.addEventListener('click', async () => {
-    const enabled = !currentSettings.developerMode;
-    const saved = await Storage.saveSettings({ developerMode: enabled });
-    const alreadySynced = (currentSettings.developerMode === true) === enabled;
-    currentSettings = saved;
-    if (!alreadySynced) {
-      setDeveloperModeUI(enabled);
-      if (enabled) resyncAgentState();
-    }
+  document.getElementById('btnDeveloperMode')?.addEventListener('click', () => {
+    void (async () => {
+      const enabled = !currentSettings.developerMode;
+      const saved = await Storage.saveSettings({ developerMode: enabled });
+      const alreadySynced = (currentSettings.developerMode === true) === enabled;
+      currentSettings = saved;
+      if (!alreadySynced) {
+        setDeveloperModeUI(enabled);
+        if (enabled) resyncAgentState();
+      }
+    })().catch((error) => reportClientError('sidepanel:developer-mode', error));
   });
 
-  document.getElementById('btnThemeToggle').addEventListener('click', async () => {
-    const current = currentSettings.theme || 'system';
-    const next = THEME_MODES[(THEME_MODES.indexOf(current) + 1) % THEME_MODES.length];
-    currentSettings.theme = next;
-    applyTheme(next);
-    await Storage.saveSettings({ theme: next });
+  document.getElementById('btnThemeToggle').addEventListener('click', () => {
+    void (async () => {
+      const current = currentSettings.theme || 'system';
+      const next = THEME_MODES[(THEME_MODES.indexOf(current) + 1) % THEME_MODES.length];
+      currentSettings.theme = next;
+      applyTheme(next);
+      await Storage.saveSettings({ theme: next });
+    })().catch((error) => reportClientError('sidepanel:theme-toggle', error));
   });
 
   const historyToggle = document.getElementById('btnToggleHistory');
@@ -1248,11 +1277,13 @@ function initEventListeners() {
   const historyClose = document.getElementById('btnCloseHistory');
 
   if (historyToggle && historyDrawer) {
-    historyToggle.addEventListener('click', async () => {
-      const willOpen = historyDrawer.style.display === 'none';
-      historyDrawer.style.display = willOpen ? 'flex' : 'none';
-      historyToggle.setAttribute('aria-expanded', String(willOpen));
-      if (willOpen) await loadSessionHistory();
+    historyToggle.addEventListener('click', () => {
+      void (async () => {
+        const willOpen = historyDrawer.style.display === 'none';
+        historyDrawer.style.display = willOpen ? 'flex' : 'none';
+        historyToggle.setAttribute('aria-expanded', String(willOpen));
+        if (willOpen) await loadSessionHistory();
+      })().catch((error) => reportClientError('sidepanel:history-toggle', error));
     });
   }
 
@@ -1263,11 +1294,11 @@ function initEventListeners() {
     });
   }
 
-  document.getElementById('btnStartTask').addEventListener('click', startTask);
+  document.getElementById('btnStartTask').addEventListener('click', () => { void startTask(); });
   document.getElementById('taskInput').addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      startTask();
+      void startTask();
     }
   });
 
@@ -1353,10 +1384,12 @@ function initEventListeners() {
       setMenuOpen(approvalMenu, approvalBtn, willOpen);
     });
     approvalMenu.querySelectorAll('.menu-item').forEach((item) => {
-      item.addEventListener('click', async () => {
-        applyApprovalMode(item.getAttribute('data-approval') || 'auto');
-        closeComposerMenus();
-        await Storage.saveSettings({ autoApprove: approvalMode === 'auto' });
+      item.addEventListener('click', () => {
+        void (async () => {
+          applyApprovalMode(item.getAttribute('data-approval') || 'auto');
+          closeComposerMenus();
+          await Storage.saveSettings({ autoApprove: approvalMode === 'auto' });
+        })().catch((error) => reportClientError('sidepanel:approval-mode', error));
       });
     });
   }
@@ -1406,10 +1439,12 @@ function initEventListeners() {
         return `<button type="button" class="menu-item" role="menuitemradio" aria-checked="${checked}" data-model="${escapeHtml(name)}"><span class="menu-label">${escapeHtml(name)}</span><span class="menu-check" aria-hidden="true">${checked ? MENU_CHECK : ''}</span></button>`;
       }).join('');
       listEl.querySelectorAll('.menu-item').forEach((item) => {
-        item.addEventListener('click', async () => {
-          updateSelectedModel(item.getAttribute('data-model'));
-          closeComposerMenus();
-          await autoSaveCurrentForm();
+        item.addEventListener('click', () => {
+          void (async () => {
+            updateSelectedModel(item.getAttribute('data-model'));
+            closeComposerMenus();
+            await autoSaveCurrentForm();
+          })().catch((error) => reportClientError('sidepanel:model-select', error));
         });
       });
     };
@@ -1424,22 +1459,24 @@ function initEventListeners() {
       await autoSaveCurrentForm();
     };
 
-    modelBtn.addEventListener('click', async (e) => {
+    modelBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      const willOpen = modelMenu.hidden;
-      closeComposerMenus();
-      if (!willOpen) return;
-      setMenuOpen(modelMenu, modelBtn, true);
-      if (modelSearch) modelSearch.value = '';
+      void (async () => {
+        const willOpen = modelMenu.hidden;
+        closeComposerMenus();
+        if (!willOpen) return;
+        setMenuOpen(modelMenu, modelBtn, true);
+        if (modelSearch) modelSearch.value = '';
 
 
-      if (allFetchedModelsProvider !== (document.getElementById('providerSelect')?.value || currentSettings.provider)) {
-        if (listEl) listEl.innerHTML = '<div class="menu-empty">Loading models...</div>';
-        await fetchDynamicModels(false);
-        if (!modelMenu.hidden) renderComposerModels(modelsForMenu());
-      } else {
-        renderComposerModels(modelsForMenu());
-      }
+        if (allFetchedModelsProvider !== (document.getElementById('providerSelect')?.value || currentSettings.provider)) {
+          if (listEl) listEl.innerHTML = '<div class="menu-empty">Loading models...</div>';
+          await fetchDynamicModels(false);
+          if (!modelMenu.hidden) renderComposerModels(modelsForMenu());
+        } else {
+          renderComposerModels(modelsForMenu());
+        }
+      })().catch((error) => reportClientError('sidepanel:model-menu', error));
     });
 
     if (modelSearch) {
@@ -1456,11 +1493,11 @@ function initEventListeners() {
       modelCustom.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') {
           e.stopPropagation();
-          applyCustomModel();
+          void applyCustomModel();
         }
       });
     }
-    document.getElementById('modelMenuCustomApply')?.addEventListener('click', applyCustomModel);
+    document.getElementById('modelMenuCustomApply')?.addEventListener('click', () => { void applyCustomModel(); });
   }
 
   document.addEventListener('click', closeComposerMenus);
@@ -1505,20 +1542,20 @@ function initEventListeners() {
     };
     modelCustomInput.addEventListener('input', () => {
       if (modelCustomDebounce) clearTimeout(modelCustomDebounce);
-      modelCustomDebounce = setTimeout(commitNow, 400);
+      modelCustomDebounce = setTimeout(() => { void commitNow(); }, 400);
     });
-    modelCustomInput.addEventListener('change', commitNow);
-    modelCustomInput.addEventListener('blur', commitNow);
+    modelCustomInput.addEventListener('change', () => { void commitNow(); });
+    modelCustomInput.addEventListener('blur', () => { void commitNow(); });
   }
 
 
   const contextWindowInput = document.getElementById('contextWindowInput');
   if (contextWindowInput) {
-    contextWindowInput.addEventListener('change', () => { saveContextWindowField(); });
+    contextWindowInput.addEventListener('change', () => { void saveContextWindowField(); });
     contextWindowInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
-        saveContextWindowField();
+        void saveContextWindowField();
       }
     });
   }
@@ -1527,14 +1564,14 @@ function initEventListeners() {
   ['maxStepsInput', 'delayInput', 'ollamaNumPredictInput', 'maxTokensInput', 'llmTimeoutInput', 'effortDefaultSelect', 'effortAdaptiveSelect'].forEach(id => {
     const el = document.getElementById(id);
     if (el) {
-      el.addEventListener('change', autoSaveCurrentForm);
+      el.addEventListener('change', () => { void autoSaveCurrentForm(); });
     }
   });
 
   ['researchEnabledSelect', 'researchBackendSelect', 'searxngUrlInput'].forEach((id) => {
     const el = document.getElementById(id);
     if (!el) return;
-    el.addEventListener('change', () => { syncResearchFields(); autoSaveCurrentForm(); });
+    el.addEventListener('change', () => { syncResearchFields(); void autoSaveCurrentForm(); });
     if (id === 'searxngUrlInput') el.addEventListener('input', syncResearchFields);
   });
 
@@ -1573,7 +1610,7 @@ function initEventListeners() {
       const payload = log.data ? `\n  ${String(log.data)}` : '';
       return `[${time}] [${level}] [${mod}] ${msg}${payload}`;
     }).join('\n');
-    copyText(entries).then((ok) => {
+    void copyText(entries).then((ok) => {
       if (!ok) {
         showToast('Could not copy logs to clipboard.');
         return;
@@ -1586,6 +1623,7 @@ function initEventListeners() {
 
   document.getElementById('btnClearLogs').addEventListener('click', () => {
     rawLogsCache = [];
+    seenPanelLogIds.clear();
     document.getElementById('logOutput').innerHTML = '<div class="subtext-hint log-empty">Logs cleared.</div>';
     if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
       chrome.storage.local.remove(['agent_logs_history'], () => {
@@ -1602,7 +1640,7 @@ function initEventListeners() {
   });
 
   document.getElementById('btnFetchModels').addEventListener('click', () => {
-    fetchDynamicModels(true);
+    void fetchDynamicModels(true);
   });
 
 
@@ -1611,72 +1649,78 @@ function initEventListeners() {
   const onApiKeyInput = () => {
     if (isPastingKey) return;
     if (apiKeyInputDebounce) clearTimeout(apiKeyInputDebounce);
-    apiKeyInputDebounce = setTimeout(async () => {
-      await autoSaveCurrentForm();
-      const key = document.getElementById('apiKeyInput').value.trim();
-      if (key.length >= 8) {
-        fetchDynamicModels(true);
-      }
+    apiKeyInputDebounce = setTimeout(() => {
+      void (async () => {
+        if (!(await autoSaveCurrentForm())) return;
+        const key = document.getElementById('apiKeyInput').value.trim();
+        if (key.length >= 8) {
+          void fetchDynamicModels(true);
+        }
+      })().catch((error) => reportClientError('sidepanel:api-key-input', error));
     }, 400);
   };
 
   const onApiKeyChange = async () => {
     if (apiKeyInputDebounce) clearTimeout(apiKeyInputDebounce);
-    await autoSaveCurrentForm();
+    if (!(await autoSaveCurrentForm())) return;
     const key = document.getElementById('apiKeyInput').value.trim();
     if (key.length >= 8) {
-      fetchDynamicModels(true);
+      void fetchDynamicModels(true);
     }
   };
 
   const onApiKeyBlur = () => {
     if (apiKeyInputDebounce) clearTimeout(apiKeyInputDebounce);
-    autoSaveCurrentForm();
+    void autoSaveCurrentForm();
   };
 
   document.getElementById('apiKeyInput').addEventListener('input', onApiKeyInput);
-  document.getElementById('apiKeyInput').addEventListener('change', onApiKeyChange);
+  document.getElementById('apiKeyInput').addEventListener('change', () => { void onApiKeyChange(); });
   document.getElementById('apiKeyInput').addEventListener('blur', onApiKeyBlur);
 
   let baseUrlDebounce = null;
   const debouncedAutoSaveBaseUrl = () => {
     if (baseUrlDebounce) clearTimeout(baseUrlDebounce);
     baseUrlDebounce = setTimeout(() => {
-      autoSaveCurrentForm();
+      void autoSaveCurrentForm();
     }, 400);
   };
   const immediateAutoSaveBaseUrl = () => {
     if (baseUrlDebounce) clearTimeout(baseUrlDebounce);
-    autoSaveCurrentForm();
+    void autoSaveCurrentForm();
   };
   document.getElementById('baseUrlInput').addEventListener('input', debouncedAutoSaveBaseUrl);
   document.getElementById('baseUrlInput').addEventListener('change', immediateAutoSaveBaseUrl);
   document.getElementById('baseUrlInput').addEventListener('blur', immediateAutoSaveBaseUrl);
-  document.getElementById('llmTimeoutInput')?.addEventListener('change', autoSaveCurrentForm);
-  document.getElementById('llmTimeoutInput')?.addEventListener('blur', autoSaveCurrentForm);
+  document.getElementById('llmTimeoutInput')?.addEventListener('change', () => { void autoSaveCurrentForm(); });
+  document.getElementById('llmTimeoutInput')?.addEventListener('blur', () => { void autoSaveCurrentForm(); });
   document.getElementById('apiKeyInput').addEventListener('paste', () => {
     isPastingKey = true;
     if (apiKeyInputDebounce) clearTimeout(apiKeyInputDebounce);
-    apiKeyInputDebounce = setTimeout(async () => {
-      isPastingKey = false;
-      await autoSaveCurrentForm();
-      const key = document.getElementById('apiKeyInput').value.trim();
-      if (key.length >= 8) {
-        fetchDynamicModels(true);
-      }
+    apiKeyInputDebounce = setTimeout(() => {
+      void (async () => {
+        isPastingKey = false;
+        if (!(await autoSaveCurrentForm())) return;
+        const key = document.getElementById('apiKeyInput').value.trim();
+        if (key.length >= 8) {
+          void fetchDynamicModels(true);
+        }
+      })().catch((error) => reportClientError('sidepanel:api-key-paste', error));
     }, 200);
   });
 
 
-  document.getElementById('providerSelect').addEventListener('change', async () => {
-    const provider = document.getElementById('providerSelect').value;
-    if (provider === CUSTOM_TRIGGER_VALUE) {
+  document.getElementById('providerSelect').addEventListener('change', () => {
+    void (async () => {
+      const provider = document.getElementById('providerSelect').value;
+      if (provider === CUSTOM_TRIGGER_VALUE) {
 
-      document.getElementById('providerSelect').value = currentSettings.provider || 'openrouter';
-      if (customProviderDialog) customProviderDialog.open('add');
-      return;
-    }
-    await applyProviderSelection(provider);
+        document.getElementById('providerSelect').value = currentSettings.provider || 'openrouter';
+        if (customProviderDialog) customProviderDialog.open('add');
+        return;
+      }
+      await applyProviderSelection(provider);
+    })().catch((error) => reportClientError('sidepanel:provider-select', error));
   });
 
   document.getElementById('btnEditCustomProvider')?.addEventListener('click', () => {
@@ -1685,35 +1729,39 @@ function initEventListeners() {
     }
   });
 
-  document.getElementById('btnDeleteCustomProvider')?.addEventListener('click', async () => {
-    const id = currentSettings.provider;
-    if (!isCustomProviderId(id, currentSettings)) return;
-    const descriptor = currentSettings.customProviders[id];
-    const sessions = await Storage.getSessions();
-    const usedBy = sessions.filter((s) => s && s.provider === id).length;
-    const suffix = usedBy > 0 ? ` ${usedBy} saved session(s) used it; their history stays.` : '';
-    if (!window.confirm(`Delete ${descriptor.displayName || id}? Its key and model list are removed.${suffix}`)) return;
-    const settingsAfter = await Storage.deleteCustomProvider(id);
-    if (settingsAfter) currentSettings = settingsAfter;
-    await loadSettings();
+  document.getElementById('btnDeleteCustomProvider')?.addEventListener('click', () => {
+    void (async () => {
+      const id = currentSettings.provider;
+      if (!isCustomProviderId(id, currentSettings)) return;
+      const descriptor = currentSettings.customProviders[id];
+      const sessions = await Storage.getSessions();
+      const usedBy = sessions.filter((s) => s && s.provider === id).length;
+      const suffix = usedBy > 0 ? ` ${usedBy} saved session(s) used it; their history stays.` : '';
+      if (!window.confirm(`Delete ${descriptor.displayName || id}? Its key and model list are removed.${suffix}`)) return;
+      const settingsAfter = await Storage.deleteCustomProvider(id);
+      if (settingsAfter) currentSettings = settingsAfter;
+      await loadSettings();
 
 
-    await fetchDynamicModels(false);
-    const fellBack = currentSettings.provider !== id && descriptor.id === id;
-    const healedName = providerMeta(currentSettings.provider, currentSettings).displayName;
-    showToast(`Provider ${descriptor.displayName || id} deleted.${fellBack ? ` The panel fell back to ${healedName}.` : ''}`);
+      await fetchDynamicModels(false);
+      const fellBack = currentSettings.provider !== id && descriptor.id === id;
+      const healedName = providerMeta(currentSettings.provider, currentSettings).displayName;
+      showToast(`Provider ${descriptor.displayName || id} deleted.${fellBack ? ` The panel fell back to ${healedName}.` : ''}`);
+    })().catch((error) => reportClientError('sidepanel:delete-provider', error));
   });
 
-  document.getElementById('btnSaveSettings').addEventListener('click', async () => {
-    await autoSaveCurrentForm();
-    showToast(`Settings saved! Provider [${currentSettings.provider}] configured.`);
+  document.getElementById('btnSaveSettings').addEventListener('click', () => {
+    void (async () => {
+      await autoSaveCurrentForm();
+      showToast(`Settings saved! Provider [${currentSettings.provider}] configured.`);
+    })().catch((error) => reportClientError('sidepanel:save-settings', error));
   });
 
   document.querySelectorAll('.sample-chip').forEach(chip => {
     chip.addEventListener('click', () => {
       const prompt = chip.getAttribute('data-prompt');
       document.getElementById('taskInput').value = prompt;
-      startTask();
+      void startTask();
     });
   });
 }
@@ -1894,7 +1942,7 @@ async function loadSessionHistory() {
   listContainer.querySelectorAll('.history-session-item').forEach(item => {
     const open = (e) => {
       if (e.target.closest('.btn-delete-session')) return;
-      loadSelectedSession(item.getAttribute('data-id'));
+      void loadSelectedSession(item.getAttribute('data-id'));
     };
     item.addEventListener('click', open);
     item.addEventListener('keydown', (e) => {
@@ -1903,11 +1951,13 @@ async function loadSessionHistory() {
   });
 
   listContainer.querySelectorAll('.btn-delete-session').forEach(btn => {
-    btn.addEventListener('click', async (e) => {
+    btn.addEventListener('click', (e) => {
       e.stopPropagation();
-      const deleteId = btn.getAttribute('data-delete-id');
-      await Storage.deleteSession(deleteId);
-      await loadSessionHistory();
+      void (async () => {
+        const deleteId = btn.getAttribute('data-delete-id');
+        await Storage.deleteSession(deleteId);
+        await loadSessionHistory();
+      })().catch((error) => reportClientError('sidepanel:delete-session', error));
     });
   });
 }
@@ -1983,7 +2033,7 @@ function renderEmptyState() {
       chip.addEventListener('click', () => {
         const prompt = chip.getAttribute('data-prompt');
         document.getElementById('taskInput').value = prompt;
-        startTask();
+        void startTask();
       });
     });
   }
@@ -2009,7 +2059,7 @@ function renderState(state) {
   if (typeof state.chatId === 'string' && state.chatId) currentSessionId = state.chatId;
   lastState = state;
 
-  const { status, stepCount, history, planSteps, currentPhase, pendingApproval, pendingConfirm } = state;
+  const { status, stepCount, currentPhase, pendingApproval } = state;
   const isDisconnected = backgroundPort === null;
 
   const statusPill = document.getElementById('statusPill');
@@ -2035,9 +2085,9 @@ function renderState(state) {
       processingBanner.classList.toggle('paused', status === 'paused');
     }
 
-    if (processingPhaseText) processingPhaseText.textContent = pendingApproval
-      ? 'Waiting for your approval'
-      : (pauseReasonText(state) || currentPhase || `Processing step ${stepCount}...`);
+    if (processingPhaseText) {
+      processingPhaseText.textContent = formatPhaseBannerText({ pendingApproval: Boolean(pendingApproval), pauseReasonText: pauseReasonText(state), currentPhase, stepCount });
+    }
 
 
     const maxSteps = currentSettings.maxSteps || DEFAULT_SETTINGS.maxSteps;
@@ -2151,8 +2201,19 @@ function renderTimelineFromState(state) {
   const { status, currentPhase, history, pendingApproval, pendingConfirm, planSteps } = state;
   const timeline = document.getElementById('timeline');
   if (!timeline) return;
+  const liveStarting = (status === 'running' || status === 'paused') && Boolean(state.task);
   if ((!history || history.length === 0) && !pendingApproval && !pendingConfirm && !taskError) {
-    renderEmptyState();
+    if (!liveStarting) {
+      renderEmptyState();
+      return;
+    }
+    const phaseHtml = currentPhase ? `<div class="act-phase">${escapeHtml(currentPhase)}</div>` : '';
+    const html = `<div class="turn"><div class="user-goal-card"><span class="goal-label">Goal</span>${escapeHtml(state.task)}</div>${phaseHtml}</div>`;
+    const changed = html !== lastTimelineHtml;
+    lastTimelineHtml = html;
+    timeline.innerHTML = html;
+    if (followTimeline) scrollTimelineToLatest(timeline, false);
+    else if (changed) showJumpToLatest(true);
     return;
   }
 
@@ -2351,7 +2412,7 @@ function loadShotPicture(imageId, timeoutMs = 3000) {
 
       applyAnswer(resp);
     });
-  } catch (_) {
+  } catch {
     release();
     return;
   }
@@ -2379,7 +2440,7 @@ function finishCardKey(history) {
   const list = Array.isArray(history) ? history : [];
   for (let i = list.length - 1; i >= 0; i--) {
     if (list[i] && (list[i].type === 'finish' || list[i].type === 'partial_result')) {
-      return `${currentSessionId}|${i}|${String(list[i].answer == null ? '' : list[i].answer).length}`;
+      return `${currentSessionId}|${i}|${String(list[i].answer === null || list[i].answer === undefined ? '' : list[i].answer).length}`;
     }
   }
   return null;
@@ -2480,7 +2541,7 @@ function buildTurns(history) {
       cur.answerUnconfirmed = !!item.unconfirmed;
 
 
-      cur.outcome = Object.prototype.hasOwnProperty.call(OUTCOME_CARD, item.outcome) ? item.outcome : null;
+      cur.outcome = Object.hasOwn(OUTCOME_CARD, item.outcome) ? item.outcome : null;
 
       cur.evidence = item.evidence || '';
 
@@ -2506,7 +2567,7 @@ function buildTurns(history) {
 
 
 function firstSentence(text) {
-  const t = String(text == null ? '' : text).trim();
+  const t = String(text === null || text === undefined ? '' : text).trim();
   const line = t.split('\n')[0] || '';
   const m = /^[\s\S]*?[.!?](?=\s|$)/.exec(line);
   const sentence = (m ? m[0] : line).replace(/[:\s]+$/, '').trim();
@@ -2517,7 +2578,7 @@ function firstSentence(text) {
 function describeAction(action, outcome) {
   const label = (outcome && outcome.label) || '';
   const quote = (t) => `<em>${escapeHtml(String(t).length > 44 ? String(t).slice(0, 43) + '…' : String(t))}</em>`;
-  const host = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (_) { return u; } };
+  const host = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return u; } };
 
   switch (action.action) {
     case 'navigate':      return { icon: ICONS.globe, text: `Opened ${quote(host(action.url || ''))}` };
@@ -2564,7 +2625,7 @@ function describeAction(action, outcome) {
 
     case 'web_search':    return { icon: ICONS.search, text: `Searched the web: ${quote(action.query || '')}` };
     case 'fetch_url': {
-      const file = (() => { try { return decodeURIComponent(new URL(action.url).pathname.split('/').filter(Boolean).pop() || ''); } catch (_) { return ''; } })();
+      const file = (() => { try { return decodeURIComponent(new URL(action.url).pathname.split('/').filter(Boolean).pop() || ''); } catch { return ''; } })();
       const name = label || file || host(action.url || '');
       const part = Number.isInteger(action.part) && action.part > 1 ? ` (part ${escapeHtml(String(action.part))})` : '';
       return { icon: ICONS.doc, text: `Read ${quote(name)} (${escapeHtml(host(action.url || ''))})${part}` };
@@ -2591,7 +2652,7 @@ function describeAction(action, outcome) {
     case 'record_finding': {
 
       if (action.field) {
-        const value = action.value == null ? '' : (typeof action.value === 'string' ? action.value : JSON.stringify(action.value));
+        const value = action.value === null || action.value === undefined ? '' : (typeof action.value === 'string' ? action.value : JSON.stringify(action.value));
         return { icon: ICONS.doc, text: value ? `Saved ${quote(action.field)}: ${quote(value)}` : `Saved ${quote(action.field)}` };
       }
       const fields = action.values && typeof action.values === 'object' ? Object.keys(action.values) : [];
@@ -2609,8 +2670,8 @@ function isTurnExpanded(turn, isLive, incomplete) {
 }
 
 
-const PLAN_STATUSES = ['pending', 'in_progress', 'completed', 'skipped'];
-const AUDIT_VERDICTS = ['verified', 'partial', 'unverified'];
+const PLAN_STATUSES = new Set(['pending', 'in_progress', 'completed', 'skipped']);
+const AUDIT_VERDICTS = new Set(['verified', 'partial', 'unverified']);
 const NOTE_SEVERITY_RANK = { lie: 0, gap: 1, soft: 2 };
 
 const NOTE_SEVERITY_LABEL = { lie: 'Problem', gap: 'Gap', soft: 'Note' };
@@ -2632,7 +2693,7 @@ function partialSubtitle(notOpened) {
 }
 
 function hostOfUrl(url) {
-  try { return new URL(url).hostname.replace(/^www\./, ''); } catch (_) { return ''; }
+  try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; }
 }
 
 
@@ -2655,10 +2716,10 @@ function normalizeAudit(raw) {
   const notOpened = [...new Set(list(raw.notOpened).filter((h) => typeof h === 'string' && h).map(String))];
 
   const notes = list(raw.notes)
-    .filter((n) => n && typeof n === 'object' && n.text != null && String(n.text) !== '')
+    .filter((n) => n && typeof n === 'object' && n.text !== null && n.text !== undefined && String(n.text) !== '')
     .map((n, i) => ({
       code: typeof n.code === 'string' ? n.code : '',
-      severity: Object.prototype.hasOwnProperty.call(NOTE_SEVERITY_RANK, n.severity) ? n.severity : 'soft',
+      severity: Object.hasOwn(NOTE_SEVERITY_RANK, n.severity) ? n.severity : 'soft',
       text: String(n.text),
       order: i
     }))
@@ -2668,7 +2729,7 @@ function normalizeAudit(raw) {
   const sendBacks = Number.isFinite(raw.sendBacks) ? Math.max(0, Math.floor(raw.sendBacks)) : 0;
 
   return {
-    verdict: AUDIT_VERDICTS.includes(raw.verdict) ? raw.verdict : 'unverified',
+    verdict: AUDIT_VERDICTS.has(raw.verdict) ? raw.verdict : 'unverified',
     opened,
     notOpened,
     notes,
@@ -2755,7 +2816,7 @@ const shownFiles = new Map();
 
 function fileSize(chars) {
   const bytes = new Blob([chars]).size;
-  return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(bytes < 10240 ? 1 : 0)} KB`;
+  return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(bytes < 10_240 ? 1 : 0)} KB`;
 }
 
 function renderFileChips(turn) {
@@ -2783,7 +2844,7 @@ function downloadShownFile(key) {
   document.body.appendChild(a);
   a.click();
   a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 30000);
+  setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
 
 
@@ -2800,11 +2861,13 @@ function toggleCodeFold(button) {
 
 
 function previewText(file) {
-  const content = String(file.content == null ? '' : file.content);
+  const content = String(file.content === null || file.content === undefined ? '' : file.content);
   if (/\.json$/i.test(file.name || '')) {
     try {
       return { text: JSON.stringify(JSON.parse(content), null, 2), lang: 'json' };
-    } catch {  }
+    } catch {
+      console.debug('previewText: invalid json');
+    }
   }
   const ext = (/\.([a-z0-9]+)$/i.exec(file.name || '') || [])[1] || '';
   return { text: content, lang: ext.toLowerCase() === 'json' ? 'json' : '' };
@@ -2828,7 +2891,7 @@ function filePreview() {
     const copy = e.target.closest('.file-copy');
     if (copy) {
       const file = shownFiles.get(key);
-      copyText(file ? String(file.content) : '').then((ok) => flashCopied(copy, ok && !!file));
+      void copyText(file ? String(file.content) : '').then((ok) => flashCopied(copy, ok && !!file));
       return;
     }
     if (e.target.closest('.file-download')) downloadShownFile(key);
@@ -2952,7 +3015,7 @@ function renderFinishTable(table) {
   const body = `<tbody>${rows.map((row) => {
     const cells = Array.isArray(row) ? row : [];
 
-    return `<tr>${columns.map((_, i) => `<td>${escapeHtml(cells[i] == null ? '' : String(cells[i]))}</td>`).join('')}</tr>`;
+    return `<tr>${columns.map((_, i) => `<td>${escapeHtml(cells[i] === null || cells[i] === undefined ? '' : String(cells[i]))}</td>`).join('')}</tr>`;
   }).join('')}</tbody>`;
   return `<div class="md-table-wrap" role="region" aria-label="Table" tabindex="0"><table class="md-table">${head}${body}</table></div>`;
 }
@@ -2982,7 +3045,7 @@ const PARTIAL_TITLE = {
   closed: 'Interrupted'
 };
 
-const RESUMABLE_REASONS = ['stopped', 'interrupted', 'closed'];
+const RESUMABLE_REASONS = new Set(['stopped', 'interrupted', 'closed']);
 
 const RESUME_PROMPT = 'Resume the unfinished task.';
 const PARTIAL_SUBTITLE = {
@@ -2999,7 +3062,7 @@ const PARTIAL_SUBTITLE_FALLBACK = 'The run ended before it finished.';
 const PARTIAL_REASON_MAX = 200;
 
 function splitPartialReason(answer) {
-  const text = String(answer == null ? '' : answer).trim();
+  const text = String(answer === null || answer === undefined ? '' : answer).trim();
   const at = text.indexOf('\n\n');
   const first = (at >= 0 ? text.slice(0, at) : text).trim();
   const looksLikeReason = first && !first.includes('\n') && !first.startsWith('|') && first.length <= PARTIAL_REASON_MAX;
@@ -3025,7 +3088,7 @@ function renderPartialCard(turn) {
   if (audit && audit.verdict === 'unverified') classes.push('unverified');
   const details = audit ? renderAuditDetails(audit, turn.turn, audit.verdict === 'verified' ? 'verified' : 'attention') : '';
 
-  const resume = turn.resumable && RESUMABLE_REASONS.includes(reasonCode)
+  const resume = turn.resumable && RESUMABLE_REASONS.has(reasonCode)
     ? `<div class="finish-actions"><button type="button" class="btn btn-secondary btn-xs finish-resume" data-resume="1">Resume</button></div>`
     : '';
   return `<div class="${classes.join(' ')}"><div class="finish-title">${ICONS.warning} ${title}</div><div class="finish-subs"><div class="finish-sub">${subtitle}</div></div>${details}${body}${tableHtml}${statsHtml}${resume}</div>`;
@@ -3039,7 +3102,7 @@ const ENGINE_BANNERS = [
 const ENGINE_SECTION = '\n\n---\nVerification notes (written by Tark, not by the model)';
 
 function withoutEngineNotes(answer) {
-  let text = String(answer == null ? '' : answer);
+  let text = String(answer === null || answer === undefined ? '' : answer);
   const at = text.indexOf(ENGINE_SECTION);
   if (at >= 0) text = text.slice(0, at);
   const lead = text.replace(/^\s+/, '');
@@ -3069,7 +3132,7 @@ function planCounts(planSteps) {
 
 function renderPlanRows(planSteps) {
   return `<div class="act-plan">${(planSteps || []).map((st) => {
-    const status = PLAN_STATUSES.includes(st.status) ? st.status : 'pending';
+    const status = PLAN_STATUSES.has(st.status) ? st.status : 'pending';
     if (status === 'skipped') {
       return `<div class="act-plan-row skipped"><span>${ICONS.skip}</span><span>${escapeHtml(st.text)}<span class="plan-skip-note"> - not checked</span></span></div>`;
     }
@@ -3131,7 +3194,7 @@ function renderTurns(history, status, currentPhase, pendingApproval = null, pend
 
 
   if (isErrorEnded && turns.length > 0) {
-    const lastTurn = turns[turns.length - 1];
+    const lastTurn = turns.at(-1);
     if (!lastTurn.answer && !lastTurn.partial) {
       const fault = lastTurn.entries.filter((e) => e.kind === 'fault').pop();
       if (status === 'stopped' && !fault) {
@@ -3148,7 +3211,7 @@ function renderTurns(history, status, currentPhase, pendingApproval = null, pend
     }
   }
 
-  const finalTurn = turns[turns.length - 1] || null;
+  const finalTurn = turns.at(-1) || null;
   return items.map((turn) => {
     if (turn.compacted) return renderCompactedItem(turn);
     const isLast = turn === finalTurn;
@@ -3346,7 +3409,7 @@ function initTimelineInteraction() {
     if (resumeBtn) {
       const input = document.getElementById('taskInput');
       if (input) input.value = RESUME_PROMPT;
-      startTask();
+      void startTask();
       return;
     }
 
@@ -3405,7 +3468,7 @@ function initTimelineInteraction() {
     const codeCopy = e.target.closest('.code-copy');
     if (codeCopy) {
       const code = codeCopy.closest('.code-box')?.querySelector('code');
-      copyText(code ? code.textContent : '').then((ok) => flashCopied(codeCopy, ok));
+      void copyText(code ? code.textContent : '').then((ok) => flashCopied(codeCopy, ok));
       return;
     }
 
@@ -3475,8 +3538,10 @@ function renderFilteredLogs() {
 function addLogEntry(entry) {
   if (currentSettings.developerMode !== true) return;
   if (!entry) return;
+  if (!matchesSessionLog(entry, seenPanelLogIds)) return;
+  if (entry.id !== undefined) seenPanelLogIds.add(entry.id);
   rawLogsCache.push(entry);
-  if (rawLogsCache.length > MAX_PANEL_LOGS) rawLogsCache.shift();
+  rawLogsCache = capPanelEntries(rawLogsCache, MAX_PANEL_LOGS);
   const logOutput = document.getElementById('logOutput');
   if (!logOutput || !logMatchesFilter(entry, currentActiveLogFilter)) return;
   const stick = logsAtBottom(logOutput);
@@ -3547,7 +3612,7 @@ function hasMarkdownTable(text) {
 
 const INLINE_CODE = /(?<!`)`([^`\n]+)`(?!`)/g;
 
-const markdownBold = (escaped) => escaped.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
+const markdownBold = (escaped) => escaped.replaceAll(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
 
 
 function withCodeSpans(escaped, rest) {
@@ -3570,7 +3635,7 @@ function legacyMarkdown(text) {
 }
 
 const WHITESPACE_RUN = /\s*/y;
-const isLineTerminator = (code) => code === 10 || code === 13 || code === 0x2028 || code === 0x2029;
+const isLineTerminator = (code) => code === 10 || code === 13 || code === 0x20_28 || code === 0x20_29;
 
 
 function legacyBullets(str) {
@@ -3739,7 +3804,7 @@ function matchTable(lines, at) {
 
 
 function parseMarkdownBlocks(source) {
-  const lines = source.replace(/\r\n?/g, '\n').split('\n');
+  const lines = source.replaceAll(/\r\n?/g, '\n').split('\n');
   const blocks = [];
   let paragraph = null;
   let list = null;
@@ -3796,7 +3861,7 @@ function parseMarkdownBlocks(source) {
     }
     if (list) {
 
-      list.items[list.items.length - 1].lines.push(line.trim());
+      list.items.at(-1).lines.push(line.trim());
       continue;
     }
     if (!paragraph) {
@@ -3882,10 +3947,10 @@ const CODE_CACHE_MAX = 40;
 
 
 function textKey(text) {
-  let hash = 0x811c9dc5;
+  let hash = 0x81_1c_9d_c5;
   for (let i = 0; i < text.length; i++) {
     hash ^= text.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
+    hash = Math.imul(hash, 0x01_00_01_93);
   }
   return `${(hash >>> 0).toString(36)}-${text.length.toString(36)}`;
 }
@@ -3957,7 +4022,9 @@ async function copyText(text) {
       await navigator.clipboard.writeText(text);
       return true;
     }
-  } catch {  }
+  } catch {
+    console.debug('copyText: clipboard write failed');
+  }
   try {
     const area = document.createElement('textarea');
     area.value = text;
@@ -4024,10 +4091,11 @@ function renderMarkdownBlocks(blocks) {
 function escapeHtml(str) {
   if (!str) return '';
   return String(str)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll('\'', '&#39;');
 }
 
 
@@ -4038,6 +4106,7 @@ export {
   formatMarkdownText, hasMarkdownBlocks, hasMarkdownTable, legacyBullets, splitTableRow, renderCodeBox, textKey, unfoldedCode, shownFiles,
   attachShotSlots, attachShotPicture, shotCache, getCachedShot, setCachedShot, MAX_SHOT_CACHE, shotGone, loadShotPicture, lastShotOf, capturedSectionHtml, RESUME_PROMPT,
   setFollowTimeline, isFollowingTimeline, showTaskError, resetChatView, startTaskInner,
-  loadSettings, autoSaveCurrentForm, openComboboxMenu, closeComboboxMenu, updateSelectedModel,
-  pickComboboxModel, initEventListeners, initCombobox, initTabs, setDeveloperModeUI, resyncAgentState, followSavedSessionChanges
+  loadSettings, autoSaveCurrentForm, connectPort, openComboboxMenu, closeComboboxMenu, updateSelectedModel,
+  pickComboboxModel, initEventListeners, initCombobox, initTabs, setDeveloperModeUI, resyncAgentState, followSavedSessionChanges,
+  rawLogsCache, addLogEntry, MAX_PANEL_LOGS
 };

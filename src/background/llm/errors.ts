@@ -1,3 +1,4 @@
+import { isJsonObject } from '../../shared/json.ts';
 import type { ChatProvider } from './types.ts';
 
 const MISSING_KEY: Partial<Record<ChatProvider | 'agent_router', string>> = {
@@ -22,8 +23,8 @@ export interface FailureContext {
 }
 
 export function statusOf(error: unknown): number | undefined {
-  const e = error as { status?: unknown; status_code?: unknown } | null | undefined;
-  const status = Number(e?.status ?? e?.status_code);
+  if (!isJsonObject(error)) return undefined;
+  const status = Number(error.status ?? error.status_code);
   return Number.isInteger(status) && status >= 100 ? status : undefined;
 }
 
@@ -42,19 +43,19 @@ const TRANSIENT_TEXT = /overloaded|internal server error|network|connection|fail
 
 function textOf(error: unknown): string {
   if (error instanceof Error) return error.message;
-  const message = (error as { message?: unknown } | null | undefined)?.message;
-  return typeof message === 'string' ? message : String(error ?? '');
+  if (isJsonObject(error) && typeof error.message === 'string') return error.message;
+  return String(error ?? '');
 }
 
 export function retryAfterOf(error: unknown): number | undefined {
-  const headers = (error as { headers?: unknown } | null | undefined)?.headers;
+  if (!isJsonObject(error)) return undefined;
+  const headers = error.headers;
   if (!headers) return undefined;
   const get = (name: string): string | undefined => {
     if (typeof Headers !== 'undefined' && headers instanceof Headers) return headers.get(name) ?? undefined;
-    if (typeof headers !== 'object') return undefined;
-    const record = headers as Record<string, unknown>;
-    const key = Object.keys(record).find((k) => k.toLowerCase() === name);
-    const value = key ? record[key] : undefined;
+    if (!isJsonObject(headers)) return undefined;
+    const key = Object.keys(headers).find((k) => k.toLowerCase() === name);
+    const value = key ? headers[key] : undefined;
     return typeof value === 'string' ? value : undefined;
   };
   const ms = Number(get('retry-after-ms'));
@@ -133,17 +134,25 @@ function messageOf(error: unknown): string {
 const GEMINI_FETCH_PREFIX = /^\[GoogleGenerativeAI Error\]: Error fetching from \S+?: /;
 const GEMINI_STATUS_PREFIX = /^\[\d+ ?([^\]]*)\] ?/;
 
-const REASON_PHRASES: Record<number, string> = {
-  400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found', 408: 'Request Timeout', 429: 'Too Many Requests',
-  500: 'Internal Server Error', 502: 'Bad Gateway', 503: 'Service Unavailable', 504: 'Gateway Timeout'
-};
+const REASON_PHRASES = new Map<number, string>([
+  [400, 'Bad Request'],
+  [401, 'Unauthorized'],
+  [403, 'Forbidden'],
+  [404, 'Not Found'],
+  [408, 'Request Timeout'],
+  [429, 'Too Many Requests'],
+  [500, 'Internal Server Error'],
+  [502, 'Bad Gateway'],
+  [503, 'Service Unavailable'],
+  [504, 'Gateway Timeout']
+]);
 
 function geminiBodyOf(error: unknown): string {
   const rest = messageOf(error).replace(GEMINI_FETCH_PREFIX, '');
   const tail = rest.replace(GEMINI_STATUS_PREFIX, '');
   if (tail.trim()) return tail;
   const status = statusOf(error);
-  return rest.match(GEMINI_STATUS_PREFIX)?.[1]?.trim() || (status === undefined ? '' : REASON_PHRASES[status] ?? '');
+  return rest.match(GEMINI_STATUS_PREFIX)?.[1]?.trim() || (status === undefined ? '' : REASON_PHRASES.get(status) ?? '');
 }
 
 function bodyOf(provider: ChatProvider | 'agent_router', error: unknown, ctx: { rawBody?: string }): string {
@@ -156,7 +165,7 @@ function bodyOf(provider: ChatProvider | 'agent_router', error: unknown, ctx: { 
 
 function detailOf(provider: ChatProvider | 'agent_router', error: unknown): string {
   if (provider === 'gemini') return messageOf(error).replace(GEMINI_FETCH_PREFIX, '');
-  const cause = (error as { cause?: unknown } | null | undefined)?.cause;
+  const cause = error instanceof Error ? error.cause : isJsonObject(error) ? error.cause : undefined;
   return cause instanceof Error && cause.message ? cause.message : messageOf(error);
 }
 

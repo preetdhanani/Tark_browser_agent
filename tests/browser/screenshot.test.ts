@@ -20,19 +20,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import {
-  ScreenshotError,
-  WRONG_SHAPE_MESSAGE,
-  ZOOMED_MESSAGE,
-  captureScreenshot,
-  shapeMatches,
-  type ScreenshotDeps,
-  type ScreenshotPagePort,
-  type ViewportProbe
-} from '../../src/background/browser/screenshot.ts';
+import { ScreenshotError, WRONG_SHAPE_MESSAGE, ZOOMED_MESSAGE, captureScreenshot, shapeMatches } from '../../src/background/browser/screenshot.ts';
+import type { ScreenshotDeps, ScreenshotPagePort, ViewportProbe } from '../../src/background/browser/screenshot.ts';
 
 /** The bytes of a JPEG whose header says w by h. */
-function jpegBytes(w: number, h: number): number[] {
+function jpegBytes(w: number, h: number): Array<number> {
   return [
     0xff, 0xd8,
     0xff, 0xc0, 0x00, 0x11, 0x08,
@@ -69,7 +61,7 @@ function pagePort(overrides: Partial<ScreenshotPagePort> = {}, state: { hideCall
 
 /** A deps with a scripted CDP: each capture returns the next image, in order. */
 function deps(options: {
-  images?: string[];
+  images?: Array<string>;
   page?: ScreenshotPagePort;
   inScope?: boolean;
   url?: string | null;
@@ -203,7 +195,7 @@ test('a page without a signature is still captured', async () => {
 });
 
 test('the UI is hidden before the capture and put back after it', async () => {
-  const order: string[] = [];
+  const order: Array<string> = [];
   const d = deps({
     images: [jpeg(1280, 720)],
     page: {
@@ -229,7 +221,7 @@ test('the UI is hidden before the capture and put back after it', async () => {
 });
 
 test('the UI is put back even when the capture throws', async () => {
-  const order: string[] = [];
+  const order: Array<string> = [];
   const d = deps({
     throwOn: 0,
     page: {
@@ -275,4 +267,14 @@ test('a failed second capture keeps the first picture, which is valid, only larg
   const shot = await captureScreenshot(101, d);
   assert.equal(shot.imageWidth, 3024, 'the first, measured picture is used');
   assert.equal(shot.imageHeight, 1720);
+});
+
+test('captureScreenshot aborts when deps.signal aborts without waiting for hung steps', async () => {
+  const controller = new AbortController();
+  controller.abort(new Error('stopped'));
+  const d = {
+    ...deps({ images: [jpeg(1280, 720)] }),
+    signal: controller.signal
+  };
+  await assert.rejects(() => captureScreenshot(101, d), /aborted/i);
 });

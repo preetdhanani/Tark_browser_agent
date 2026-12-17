@@ -46,7 +46,7 @@ function createBackgroundTab(props: chrome.tabs.CreateProperties): Promise<chrom
   });
 }
 
-function queryGroupTabs(groupId: number): Promise<chrome.tabs.Tab[]> {
+function queryGroupTabs(groupId: number): Promise<Array<chrome.tabs.Tab>> {
   return new Promise((resolve) => {
     if (typeof chrome === 'undefined' || !chrome.tabs?.query) {
       resolve([]);
@@ -86,7 +86,7 @@ export async function openGroupTab(opts: {
   url: string;
   anchorTabId: number | null;
   ownerTabId: number;
-  existingTabs?: TabSummary[];
+  existingTabs?: Array<TabSummary>;
   ensureGroup: (tabId: number, windowId?: number) => Promise<number | null>;
 }): Promise<OpenTabResult> {
   const rawUrl = String(opts.url || '').trim();
@@ -110,7 +110,7 @@ export async function openGroupTab(opts: {
     if (opts.existingTabs.length >= MAX_GROUP_TABS) {
       const temps = opts.existingTabs
         .filter((t) => !t.isMain)
-        .map((t) => `[${t.id}] ${String(t.url || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 120)}`)
+        .map((t) => `[${t.id}] ${String(t.url || '').replaceAll(/[\r\n]+/g, ' ').trim().slice(0, 120)}`)
         .join(', ');
       return {
         ok: false,
@@ -154,7 +154,7 @@ export async function listGroupTabs(opts: {
   activeTabId: number | null;
   ownerTabId: number;
   isTabInScope: (tabId: number) => Promise<boolean>;
-}): Promise<TabSummary[]> {
+}): Promise<Array<TabSummary>> {
   const byId = new Map<number, chrome.tabs.Tab>();
   for (const gid of new Set(opts.groupIds)) {
     const grouped = await queryGroupTabs(gid);
@@ -168,7 +168,7 @@ export async function listGroupTabs(opts: {
     if (tab && typeof tab.id === 'number') byId.set(tab.id, tab);
   }
 
-  const allowed: chrome.tabs.Tab[] = [];
+  const allowed: Array<chrome.tabs.Tab> = [];
   for (const tab of byId.values()) {
     if (typeof tab.id !== 'number') continue;
     if (await opts.isTabInScope(tab.id).catch(() => false)) {
@@ -179,7 +179,7 @@ export async function listGroupTabs(opts: {
   return allowed.map((tab) => toSummary(tab, opts.activeTabId, opts.ownerTabId));
 }
 
-export function pickFallbackTab(tabs: TabSummary[], closedTabId: number, ownerTabId: number): TabSummary | null {
+export function pickFallbackTab(tabs: Array<TabSummary>, closedTabId: number, ownerTabId: number): TabSummary | null {
   const remaining = tabs.filter((tab) => tab.id !== closedTabId);
   return remaining.find((tab) => tab.id === ownerTabId) ?? remaining[0] ?? null;
 }

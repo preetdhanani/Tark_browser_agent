@@ -27,7 +27,7 @@ const DYNAMIC_IMPORT = /\bimport\(\s*['"]([^'"\n]+)['"]/g;
 
 /** The text without block comments and whole-line comments (an example in a doc comment is not an import). */
 function withoutComments(text: string): string {
-  return text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  return text.replaceAll(/\/\*[\s\S]*?\*\//g, '').replaceAll(/^\s*\/\/.*$/gm, '');
 }
 
 interface Problem {
@@ -35,10 +35,15 @@ interface Problem {
   specifier: string;
 }
 
+interface FindProblemsResult {
+  checked: number;
+  problems: Array<Problem>;
+}
+
 /** Relative specifiers of `text` (a file at `file`) that do not name a file that exists, exactly as written. */
-function findProblems(file: string, text: string, isFile: (path: string) => boolean): { checked: number; problems: Problem[] } {
+function findProblems(file: string, text: string, isFile: (path: string) => boolean): FindProblemsResult {
   const code = withoutComments(text);
-  const problems: Problem[] = [];
+  const problems: Array<Problem> = [];
   let checked = 0;
   for (const pattern of [STATIC_IMPORT, DYNAMIC_IMPORT]) {
     for (const match of code.matchAll(pattern)) {
@@ -53,8 +58,8 @@ function findProblems(file: string, text: string, isFile: (path: string) => bool
   return { checked, problems };
 }
 
-function sourceFiles(folder: string): string[] {
-  const found: string[] = [];
+function sourceFiles(folder: string): Array<string> {
+  const found: Array<string> = [];
   for (const entry of readdirSync(folder, { withFileTypes: true })) {
     if (entry.name === 'node_modules' || entry.name === 'dist') continue;
     const path = join(folder, entry.name);
@@ -77,10 +82,10 @@ const HOLDS_SAMPLE_IMPORTS = [join(ROOT, 'tests', 'architectureBoundaries.test.t
 
 test('every relative import names an existing file exactly as written (Node cannot guess an extension)', () => {
   // This file holds wrong imports as sample text, so it is not scanned itself.
-  const skip = new Set([fileURLToPath(import.meta.url), ...HOLDS_SAMPLE_IMPORTS]);
+  const skip = new Set([import.meta.filename, ...HOLDS_SAMPLE_IMPORTS]);
   const files = FOLDERS.flatMap((folder) => sourceFiles(join(ROOT, folder))).filter((file) => !skip.has(file));
   let checked = 0;
-  const problems: string[] = [];
+  const problems: Array<string> = [];
   for (const file of files) {
     const result = findProblems(file, readFileSync(file, 'utf8'), isRealFile);
     checked += result.checked;
@@ -125,7 +130,7 @@ test('the scan sees each way the mistake is made, and only that', () => {
 
 
 test('OSS-1: the unused 9router dependency stays out of package.json (its postinstall wrote into home dirs)', () => {
-  const pkgPath = join(dirname(fileURLToPath(import.meta.url)), '..', 'package.json');
+  const pkgPath = join(import.meta.dirname, '..', 'package.json');
   const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
   const deps = { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) };
   assert.equal(deps['9router'], undefined, '9router was never imported by shipped code and its postinstall warms runtimes into ~/.9router');

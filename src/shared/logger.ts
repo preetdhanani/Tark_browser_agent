@@ -1,9 +1,14 @@
 
 import { redactSensitiveData } from '../background/browser/redact.ts';
+import { isJsonObject } from './json.ts';
+import type { JsonObject, JsonValue } from './json.ts';
+import { createLogRing } from './logRing.ts';
 
 export type LogLevel = 'DEBUG' | 'INFO' | 'WARN' | 'ERROR';
 
 export type LogKind = 'agent' | 'llm' | 'tool' | 'system';
+
+export type LogMessage = JsonValue | Error | Date;
 
 export interface LogEntry {
   id?: string;
@@ -19,30 +24,31 @@ export const MAX_LOG_ENTRIES = 500;
 
 export const MAX_LOG_STRING = 1500;
 
-export function boundedLogData(value: unknown, depth = 0): unknown {
+export function boundedLogData(value: unknown, depth = 0): JsonValue | undefined {
   if (typeof value === 'string') {
     return value.length > MAX_LOG_STRING ? `${value.slice(0, MAX_LOG_STRING)}… [${value.length - MAX_LOG_STRING} more characters]` : value;
   }
-  if (depth > 8 || value === null || typeof value !== 'object') return value;
-  if (Array.isArray(value)) return value.slice(0, 200).map((item) => boundedLogData(item, depth + 1));
-  const out: Record<string, unknown> = {};
-  for (const [key, item] of Object.entries(value as Record<string, unknown>)) out[key] = boundedLogData(item, depth + 1);
+  if (value === null || value === undefined || typeof value === 'number' || typeof value === 'boolean') return value;
+  if (depth > 8 || typeof value !== 'object') return String(value);
+  if (Array.isArray(value)) return value.slice(0, 200).map((item) => boundedLogData(item, depth + 1) ?? null);
+  const out: JsonObject = {};
+  for (const [key, item] of Object.entries(value)) out[key] = boundedLogData(item, depth + 1);
   return out;
 }
 
 function redactedText(message: unknown): string {
   try {
-    return String(redactSensitiveData(String(message ?? '')) as string);
-  } catch (_) {
+    return String(redactSensitiveData<string>(String(message ?? '')));
+  } catch {
     return String(message ?? '');
   }
 }
 
-function redactedData(data: unknown): unknown {
+function redactedData(data: unknown): JsonValue | undefined {
   try {
-    return redactSensitiveData(boundedLogData(data) as unknown);
-  } catch (_) {
-    return data;
+    return redactSensitiveData(boundedLogData(data));
+  } catch {
+    return boundedLogData(data);
   }
 }
 
@@ -54,7 +60,16 @@ function nextLogId(): string {
 
 export type LogBroadcastCallback = (entry: LogEntry) => void;
 
-const logsHistory: LogEntry[] = [];
+export interface SessionLogger {
+  event<D>(kind: Exclude<LogKind, 'system'>, module: string, message: LogMessage, data?: D | null, level?: LogLevel): void;
+  debug<D>(module: string, message: LogMessage, data?: D | null): void;
+  info<D>(module: string, message: LogMessage, data?: D | null): void;
+  warn<D>(module: string, message: LogMessage, data?: D | null): void;
+  error<E>(module: string, message: LogMessage, error?: E | null): void;
+}
+
+const logsHistory: Array<LogEntry> = [];
+const logRing = createLogRing();
 let logBroadcastCallback: LogBroadcastCallback | null = null;
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let developerMode = false;
@@ -77,31 +92,109 @@ function persistLogsToStorage(): void {
         if (chrome.runtime && chrome.runtime.lastError) void chrome.runtime.lastError;
         if (!developerMode) removeStoredLogs();
       });
-    } catch (_) {}
+    } catch {
+      persistTimer = null;
+    }
   }, 100);
+}
+
+interface AddLogOptions {
+  silent?: boolean;
+  kind?: LogKind;
+  sessionId?: string;
+}
+
+function addEntry<D>(level: LogLevel, module: string, message: LogMessage, data: D | null = null, options: AddLogOptions = {}): void {
+  try {
+    if (!developerMode) return;
+    const timestamp = new Date().toISOString();
+    let dataStr: string | null = null;
+    if (data) {
+      if (typeof data === 'object') {
+        try {
+          dataStr = JSON.stringify(redactedData(data), null, 2);
+        } catch {
+          dataStr = String(data);
+        }
+      } else {
+        dataStr = String(redactedData(String(data)));
+      }
+    }
+
+    const entry: LogEntry = {
+      id: nextLogId(),
+      timestamp,
+      level,
+      kind: options.kind ?? 'system',
+      module,
+      message: redactedText(message),
+      data: dataStr
+    };
+
+    logsHistory.push(entry);
+    if (logsHistory.length > MAX_LOG_ENTRIES) logsHistory.shift();
+    logRing.push(entry, options.sessionId);
+
+    persistLogsToStorage();
+
+    if (logBroadcastCallback && !options.silent) {
+      logBroadcastCallback(entry);
+    }
+  } catch {
+    return;
+  }
+}
+
+interface ErrorParts {
+  details: string;
+  stack: string | null;
+}
+
+function errorParts<E>(error: E): ErrorParts {
+  const errMsg = error instanceof Error
+    ? error.message
+    : isJsonObject(error) && error.message !== undefined
+      ? String(error.message)
+      : '';
+  const errStack = error instanceof Error
+    ? (error.stack || null)
+    : isJsonObject(error) && typeof error.stack === 'string'
+      ? error.stack
+      : null;
+  return {
+    details: errMsg || (error !== null && error !== undefined ? String(error) : ''),
+    stack: errStack
+  };
+}
+
+function writeError<E>(module: string, message: LogMessage, error: E, sessionId?: string): void {
+  const parts = errorParts(error);
+  addEntry('ERROR', module, `${String(message)} ${String(parts.details)}`, parts.stack, sessionId === undefined ? {} : { sessionId });
+  console.error(`[${module}] ${redactedText(message)}`, parts.details ? redactedText(parts.details) : '');
 }
 
 let resolveLogsRestored!: () => void;
 const logsRestored = new Promise<void>((resolve) => { resolveLogsRestored = resolve; });
-
 if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local && typeof chrome.storage.local.get === 'function') {
   try {
-    chrome.storage.local.get<{ agent_settings?: { developerMode?: boolean }; agent_logs_history?: LogEntry[] }>(['agent_settings', 'agent_logs_history'], (res) => {
+    chrome.storage.local.get<{ agent_settings?: { developerMode?: boolean }; agent_logs_history?: Array<LogEntry> }>(['agent_settings', 'agent_logs_history'], (res) => {
       if (chrome.runtime && chrome.runtime.lastError) void chrome.runtime.lastError;
       developerMode = res?.agent_settings?.developerMode === true;
       if (developerMode && Array.isArray(res?.agent_logs_history) && res.agent_logs_history.length > 0) {
         const keyOf = (e: LogEntry) => e.id || `${e.timestamp}_${e.message}`;
         const existingKeys = new Set(logsHistory.map(keyOf));
-        const toAdd: LogEntry[] = res.agent_logs_history.filter((e) => !existingKeys.has(keyOf(e)));
+        const toAdd: Array<LogEntry> = res.agent_logs_history.filter((e) => !existingKeys.has(keyOf(e)));
         logsHistory.unshift(...toAdd);
         if (logsHistory.length > MAX_LOG_ENTRIES) logsHistory.splice(0, logsHistory.length - MAX_LOG_ENTRIES);
+        logRing.seedGlobal(logsHistory);
       } else if (!developerMode) {
         logsHistory.length = 0;
+        logRing.clearAll();
         removeStoredLogs();
       }
       resolveLogsRestored();
     });
-  } catch (_) {
+  } catch {
     resolveLogsRestored();
   }
 } else {
@@ -116,6 +209,7 @@ export const Logger = {
     if (persistTimer) clearTimeout(persistTimer);
     persistTimer = null;
     logsHistory.length = 0;
+    logRing.clearAll();
     removeStoredLogs();
   },
 
@@ -123,8 +217,16 @@ export const Logger = {
     logBroadcastCallback = cb;
   },
 
-  getLogsHistory(): LogEntry[] {
+  getLogsHistory(): Array<LogEntry> {
     return logsHistory;
+  },
+
+  getLogsForSession(sessionId: string): Array<LogEntry> {
+    return logRing.getSession(sessionId);
+  },
+
+  clearSessionLogs(sessionId: string): void {
+    logRing.clearSession(sessionId);
   },
 
   logsRestored(): Promise<void> {
@@ -133,6 +235,7 @@ export const Logger = {
 
   clearLogs(): void {
     logsHistory.length = 0;
+    logRing.clearAll();
     if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local && typeof chrome.storage.local.remove === 'function') {
       chrome.storage.local.remove(['agent_logs_history'], () => {
         if (chrome.runtime && chrome.runtime.lastError) void chrome.runtime.lastError;
@@ -140,81 +243,67 @@ export const Logger = {
     }
   },
 
-  addLog(level: LogLevel, module: string, message: unknown, data: unknown = null, options: { silent?: boolean; kind?: LogKind } = {}): void {
-    try {
-      if (!developerMode) return;
-      const timestamp = new Date().toISOString();
-      let dataStr: string | null = null;
-      if (data) {
-        if (typeof data === 'object') {
-          try {
-            dataStr = JSON.stringify(redactedData(data), null, 2);
-          } catch (e) {
-            dataStr = String(data);
-          }
-        } else {
-          dataStr = String(redactedData(String(data)));
-        }
-      }
-
-      const entry: LogEntry = {
-        id: nextLogId(),
-        timestamp,
-        level,
-        kind: options.kind ?? 'system',
-        module,
-        message: redactedText(message),
-        data: dataStr
-      };
-
-      logsHistory.push(entry);
-      if (logsHistory.length > MAX_LOG_ENTRIES) logsHistory.shift();
-
-      persistLogsToStorage();
-
-      if (logBroadcastCallback && !options.silent) {
-        logBroadcastCallback(entry);
-      }
-    } catch (e) {
-    }
+  addLog<D>(level: LogLevel, module: string, message: LogMessage, data: D | null = null, options: AddLogOptions = {}): void {
+    addEntry(level, module, message, data, options);
   },
 
-  event(kind: Exclude<LogKind, 'system'>, module: string, message: string, data: unknown = null, level: LogLevel = 'INFO'): void {
-    this.addLog(level, module, message, data, { kind });
+  event<D>(kind: Exclude<LogKind, 'system'>, module: string, message: LogMessage, data: D | null = null, level: LogLevel = 'INFO', sessionId?: string): void {
+    this.addLog(level, module, message, data, sessionId === undefined ? { kind } : { kind, sessionId });
     const line = redactedText(message);
     if (level === 'ERROR') console.error(`[${module}]`, line);
     else if (level === 'WARN') console.warn(`[${module}]`, line);
     else console.info(`[${module}]`, line);
   },
 
-  debug(module: string, message: unknown, data: unknown = null): void {
+  debug<D>(module: string, message: LogMessage, data: D | null = null): void {
     this.addLog('DEBUG', module, message, data);
     console.debug(`[${module}]`, redactedText(message), redactedData(data) ?? '');
   },
 
-  info(module: string, message: unknown, data: unknown = null): void {
+  info<D>(module: string, message: LogMessage, data: D | null = null): void {
     this.addLog('INFO', module, message, data);
     console.info(`[${module}]`, redactedText(message), redactedData(data) ?? '');
   },
 
-  warn(module: string, message: unknown, data: unknown = null): void {
+  warn<D>(module: string, message: LogMessage, data: D | null = null): void {
     this.addLog('WARN', module, message, data);
     console.warn(`[${module}]`, redactedText(message), redactedData(data) ?? '');
   },
 
-  error(module: string, message: unknown, error: unknown = null): void {
-    const err = error as { message?: unknown; stack?: unknown } | null | undefined;
-    const errDetails = err?.message || error || '';
-    this.addLog('ERROR', module, `${message} ${errDetails}`, err?.stack || null);
-    console.error(`[${module}] ${redactedText(message)}`, errDetails ? redactedText(errDetails) : '');
+  error<E>(module: string, message: LogMessage, error: E | null = null): void {
+    writeError(module, message, error);
   },
 
-  debugSilent(module: string, message: unknown, data: unknown = null): void {
+  forSession(sessionId: string): SessionLogger {
+    const id = String(sessionId);
+    return {
+      event<D>(kind: Exclude<LogKind, 'system'>, module: string, message: LogMessage, data: D | null = null, level: LogLevel = 'INFO') {
+        Logger.event(kind, module, message, data, level, id);
+      },
+      debug<D>(module: string, message: LogMessage, data: D | null = null) {
+        addEntry('DEBUG', module, message, data, { sessionId: id });
+        console.debug(`[${module}]`, redactedText(message), redactedData(data) ?? '');
+      },
+      info<D>(module: string, message: LogMessage, data: D | null = null) {
+        addEntry('INFO', module, message, data, { sessionId: id });
+        console.info(`[${module}]`, redactedText(message), redactedData(data) ?? '');
+      },
+      warn<D>(module: string, message: LogMessage, data: D | null = null) {
+        addEntry('WARN', module, message, data, { sessionId: id });
+        console.warn(`[${module}]`, redactedText(message), redactedData(data) ?? '');
+      },
+      error<E>(module: string, message: LogMessage, error: E | null = null) {
+        writeError(module, message, error, id);
+      }
+    };
+  },
+
+  debugSilent<D>(module: string, message: LogMessage, data: D | null = null): void {
     this.addLog('DEBUG', module, message, data, { silent: true });
     console.debug(`[${module}]`, redactedText(message), redactedData(data) ?? '');
   },
 
-  warnSilent(module: string, message: unknown, data: unknown = null): void {
+  warnSilent<D>(module: string, message: LogMessage, data: D | null = null): void {
     this.addLog('WARN', module, message, data, { silent: true });
     console.warn(`[${module}]`, redactedText(message), redactedData(data) ?? '');
   }

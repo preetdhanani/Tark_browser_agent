@@ -47,17 +47,23 @@ export function raceTimeout<T>(
     signal?.addEventListener('abort', onAbort, { once: true });
     try {
       run(finish, fail);
-    } catch (err) {
-      fail(err instanceof Error ? err : new Error(String(err)));
+    } catch (error) {
+      fail(error instanceof Error ? error : new Error(String(error)));
     }
   });
+}
+
+export interface IdleWatchdog {
+  signal: AbortSignal;
+  touch: () => void;
+  stop: () => void;
 }
 
 export function createIdleWatchdog(
   idleMs: number,
   signal: AbortSignal | null | undefined,
   onTimeout: () => Error
-): { signal: AbortSignal; touch: () => void; stop: () => void } {
+): IdleWatchdog {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | null = null;
   let stopped = false;

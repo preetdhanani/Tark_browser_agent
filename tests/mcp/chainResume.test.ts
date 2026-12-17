@@ -17,18 +17,18 @@ import {
 } from '../../src/background/mcp/chatChain.ts';
 import { UNTRUSTED_END, UNTRUSTED_PREFIX } from '../../src/background/mcp/untrusted.ts';
 import type { HistoryEntry } from '../../src/background/types.ts';
+import type { JsonObject } from '../../src/shared/json.ts';
 
 const goal = (turn: number, prompt: string): HistoryEntry => ({ type: 'user_goal', turn, prompt, timestamp: '10:00', isNewRun: true });
-const act = (n: number, action: Record<string, unknown>): HistoryEntry => ({ type: 'agent_response', step: n, thought: '', action: action as any, rawResponse: '{}' });
+const act = (n: number, action: JsonObject): HistoryEntry => ({ type: 'agent_response', step: n, thought: '', action, rawResponse: '{}' });
 const ok = (n: number, message: string): HistoryEntry => ({ type: 'execution_result', step: n, success: true, message });
 
 const RECORDS = [{ name: 'A', issued: 'Oct 2026', url: 'https://a.example' }, { name: 'B', issued: 'Sep 2026', url: 'https://b.example' }];
 
-function stoppedChat(reason: 'stopped' | 'interrupted' | 'closed' | 'partial' = 'stopped', steps = 2): HistoryEntry[] {
-  const rows: HistoryEntry[] = [goal(1, 'Make me a JSON file of the certifications on this page.')];
+function stoppedChat(reason: 'stopped' | 'interrupted' | 'closed' | 'partial' = 'stopped', steps = 2): Array<HistoryEntry> {
+  const rows: Array<HistoryEntry> = [goal(1, 'Make me a JSON file of the certifications on this page.')];
   for (let i = 1; i <= steps; i++) {
-    rows.push(act(i, i === steps ? { action: 'save_data', count: 2 } : { action: 'read_page', part: i }));
-    rows.push(ok(i, i === steps ? 'Saved 2 new records (2 in total).' : `${'x'.repeat(300)} page ${i}`));
+    rows.push(act(i, i === steps ? { action: 'save_data', count: 2 } : { action: 'read_page', part: i }), ok(i, i === steps ? 'Saved 2 new records (2 in total).' : `${'x'.repeat(500)} page ${i}`));
   }
   rows.push({
     type: 'partial_result', answer: 'The run was stopped before it finished.', table: null, reason,
@@ -69,13 +69,13 @@ test('interrupted, closed and partial turns are unfinished too; finished and fai
     assert.ok(chainTurns(stoppedChat(reason))[0].resume, reason);
   }
   assert.equal(chainTurns(stoppedChat('closed'))[0].outcome, 'stopped', 'a closed browser reads as stopped');
-  const done: HistoryEntry[] = [goal(1, 'Count them'), act(1, { action: 'read_page' }), ok(1, 'read'), { type: 'finish', answer: '10', outcome: 'done', records: RECORDS }];
+  const done: Array<HistoryEntry> = [goal(1, 'Count them'), act(1, { action: 'read_page' }), ok(1, 'read'), { type: 'finish', answer: '10', outcome: 'done', records: RECORDS }];
   assert.equal(chainTurns(done)[0].resume, undefined);
   assert.doesNotMatch(chainBlock(done), /Where it stopped/);
-  const failed: HistoryEntry[] = [goal(1, 'Count them'), act(1, { action: 'read_page' }), { type: 'error', content: 'boom' }];
+  const failed: Array<HistoryEntry> = [goal(1, 'Count them'), act(1, { action: 'read_page' }), { type: 'error', content: 'boom' }];
   assert.equal(chainTurns(failed)[0].resume, undefined);
   // A turn whose rows simply end (the history was cut while it ran) is unfinished: it has steps to show.
-  const cut: HistoryEntry[] = [goal(1, 'Count them'), act(1, { action: 'read_page' }), ok(1, 'read')];
+  const cut: Array<HistoryEntry> = [goal(1, 'Count them'), act(1, { action: 'read_page' }), ok(1, 'read')];
   assert.match(chainBlock(cut), /Last steps:\n- read_page -> ok: read/);
 });
 
@@ -88,8 +88,9 @@ test('the header tells the model to carry on an unfinished task when asked to re
 test('only an unfinished last turn has records to restore', () => {
   const restored = restorableRecords(stoppedChat());
   assert.deepEqual(restored, { turn: 1, records: RECORDS });
-  assert.notEqual(restored!.records[0], RECORDS[0], 'a copy, not the rows of the history');
-  const afterFinish: HistoryEntry[] = [...stoppedChat(), goal(2, 'Make it again'), { type: 'finish', answer: 'Here.', outcome: 'done', records: RECORDS }];
+  assert.ok(restored);
+  assert.notEqual(restored.records[0], RECORDS[0], 'a copy, not the rows of the history');
+  const afterFinish: Array<HistoryEntry> = [...stoppedChat(), goal(2, 'Make it again'), { type: 'finish', answer: 'Here.', outcome: 'done', records: RECORDS }];
   assert.equal(restorableRecords(afterFinish), null, 'a finished turn after it: an unrelated follow-up starts empty');
   const noRecords = stoppedChat().map((r) => (r.type === 'partial_result' ? { ...r, records: [] } : r));
   assert.equal(restorableRecords(noRecords), null);

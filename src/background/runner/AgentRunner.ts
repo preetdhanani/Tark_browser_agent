@@ -1,28 +1,36 @@
 
 
-import { Storage, type SavedSession, type Settings } from '../../shared/storage.ts';
+import { Storage } from '../../shared/storage.ts';
+import type { SavedSession } from '../../shared/storage.ts';
+import { isJsonObject } from '../../shared/json.ts';
+import type { JsonObject, JsonValue } from '../../shared/json.ts';
 import { Logger } from '../../shared/logger.ts';
 import { BUILD_STAMP } from '../../shared/build.ts';
 import { SessionRunnerMeta } from './runnerMeta.ts';
-import { CLOSED_TEXT, RunSnapshotStore, fitSnapshot, restoredRun, runSnapshotKey, withRunData, type RunSnapshot } from './runSnapshot.ts';
+import { CLOSED_TEXT, RunSnapshotStore, fitSnapshot, restoredRun, runSnapshotKey, withRunData } from './runSnapshot.ts';
+import type { RunSnapshot } from './runSnapshot.ts';
 import { CHAT_MAX_CHARS, ChatSaver } from './chatSaver.ts';
-import { runtimeRegistry, type RunRuntime } from './runtimeRegistry.ts';
+import { runtimeRegistry } from './runtimeRegistry.ts';
+import type { ActionConfirmationRequest, BrowserPort, LlmPort, RunControl, RunRuntime } from './runtimeRegistry.ts';
 import { generateCompletion } from '../llm/index.ts';
-import { inputDispatcher } from '../browser/input.ts';
 import { cdp } from '../browser/cdp.ts';
 import { lastRuntimeError, getTab, describeRestrictedUrl } from '../browser/tabs.ts';
 import { TOP_FRAME } from '../browser/frames.ts';
-import { ensureTarkGroup, isTabInScope, groupIdForWindow, type GroupContext } from '../browser/groups.ts';
-import { openGroupTab, listGroupTabs, closeGroupTab, type SwitchTabResult } from '../browser/tabSession.ts';
+import { ensureTarkGroup, isTabInScope, groupIdForWindow } from '../browser/groups.ts';
+import type { GroupContext } from '../browser/groups.ts';
+import { openGroupTab, listGroupTabs, closeGroupTab } from '../browser/tabSession.ts';
+import type { SwitchTabResult } from '../browser/tabSession.ts';
 import { takeSnapshot } from '../browser/snapshot.ts';
-import { TarkMCPClient, idleRequestTokens, type CallUsage } from '../mcp/client.ts';
+import type { SnapshotOptions } from '../browser/snapshot.ts';
+import { TarkMCPClient, idleRequestTokens } from '../mcp/client.ts';
+import type { CallUsage } from '../mcp/client.ts';
 import { STOPPED_TEXT, partialResultEntry } from '../mcp/historyEntries.ts';
 import { CHAIN_WINDOW_SHARE, COMPACT_PROMPT, COMPACT_SYSTEM, chainTokens, chainTurns, compactionInput, hasEarlierTurn, lastSummary } from '../mcp/chatChain.ts';
 import { normalizeEffort } from '../llm/effort.ts';
-import { DEFAULT_CONTEXT_WINDOW, getEffectiveContextWindow, type ContextWindow, type ContextWindowSource } from '../llm/models.ts';
+import { DEFAULT_CONTEXT_WINDOW, getEffectiveContextWindow } from '../llm/models.ts';
+import type { ContextWindow, ContextWindowSource } from '../llm/models.ts';
 import { CHARS_PER_TOKEN } from '../../shared/tokens.ts';
-import type { ActionConfirmationRequest } from './runtimeRegistry.ts';
-import type { RunStatus, HistoryEntry, Limits, EffortChoice, EffortProfile, RunStats, Level } from '../types.ts';
+import type { RunStatus, HistoryEntry, EffortChoice, EffortProfile, RunStats, Level } from '../types.ts';
 
 
 export interface ContextState {
@@ -52,7 +60,68 @@ export interface AgentRunnerOptions {
 }
 
 
-function stepCountOf(history: HistoryEntry[]): number {
+export type PlanStep = {
+  text: string;
+  status: string;
+};
+
+export interface PendingApproval {
+  plan: Array<string>;
+}
+
+export interface PendingConfirm {
+  id: string;
+  toolName: string;
+  actionSummary: string;
+  elementLabel: string;
+  variant: string;
+  reason: string;
+  pageUrl: string;
+  detail: { formActionHost?: string };
+  tabId: number;
+  targetOrigin: string;
+  elementId?: number;
+}
+
+export interface ActionStatusResult {
+  success: boolean;
+  error?: string;
+}
+
+export interface StateChangePatch {
+  paused?: boolean;
+  resumed?: boolean;
+  stopped?: boolean;
+}
+
+export interface AgentRunnerState {
+  status: RunStatus;
+  stepCount: number;
+  task: string;
+  history: Array<HistoryEntry>;
+  planSteps: Array<PlanStep>;
+  currentPhase: string;
+  pauseReason: 'user' | null;
+  pendingApproval: PendingApproval | null;
+  pendingConfirm: PendingConfirm | null;
+  stateVersion: number;
+  bootId: string;
+  tarkGroupId: number | null;
+  effort: EffortChoice | null;
+  effortProfile: EffortProfile | null;
+  runStats: RunStats | null;
+  chatId: string;
+  context: ContextState;
+  paused?: boolean;
+  resumed?: boolean;
+  stopped?: boolean;
+}
+
+function isHistoryEntry(value: JsonValue): value is HistoryEntry {
+  return isJsonObject(value) && typeof value.type === 'string';
+}
+
+function stepCountOf(history: Array<HistoryEntry>): number {
   let count = 0;
   for (let i = history.length - 1; i >= 0; i--) {
     const type = history[i]?.type;
@@ -75,11 +144,11 @@ export class AgentRunner {
   public status: RunStatus = 'idle';
   public stepCount = 0;
   public currentTask = '';
-  public history: HistoryEntry[] = [];
-  public planSteps: any[] = [];
+  public history: Array<HistoryEntry> = [];
+  public planSteps: Array<PlanStep> = [];
   public currentPhase = '';
-  public pendingApproval: any | null = null;
-  public pendingConfirm: any | null = null;
+  public pendingApproval: PendingApproval | null = null;
+  public pendingConfirm: PendingConfirm | null = null;
   public pauseReason: 'user' | null = null;
   public effort: EffortChoice | null = null;
   public effortProfile: EffortProfile | null = null;
@@ -109,7 +178,7 @@ export class AgentRunner {
 
   private runModel: { provider: string; model: string } | null = null;
 
-  private runRecords: Array<Record<string, unknown>> = [];
+  private runRecords: Array<JsonObject> = [];
 
   private runPageUrl = '';
 
@@ -123,12 +192,13 @@ export class AgentRunner {
   private interactionDepth = 0;
   private interactionTabId: number | null = null;
   private lastInteractionAt = 0;
-  private pendingChildTab: { tabId: number; ready: Promise<number | null> } | null = null;
+  private pendingChildTab: { tabId: number; ready: Promise<number | null>; cancel?: () => void } | null = null;
 
   private taskClaimed = false;
   private stopDuringClaim = false;
   private pauseDuringClaim = false;
   private disposed = false;
+  private startupAbort: AbortController | null = null;
 
 
   private pauseAfterConfirm = false;
@@ -138,7 +208,7 @@ export class AgentRunner {
 
   private approvedOrigins = new Set<string>();
   private _activeTabId: number | null = null;
-  private onStateChangeCb: ((state: Record<string, any>) => void) | null = null;
+  private onStateChangeCb: ((state: AgentRunnerState) => void) | null = null;
 
   private meta: SessionRunnerMeta;
 
@@ -168,11 +238,15 @@ export class AgentRunner {
     runtimeRegistry.set(this.runtime);
 
     this.restorePromise = this.restoreState();
-    Logger.debug('AgentRunner', `[INIT] Session ${this.sessionId} created (build ${BUILD_STAMP})`);
+    this.log.debug('AgentRunner', `[INIT] Session ${this.sessionId} created (build ${BUILD_STAMP})`);
   }
 
   get activeTabId(): number | null {
     return this._activeTabId;
+  }
+
+  private get log() {
+    return Logger.forSession(String(this.ownerTabId));
   }
 
 
@@ -204,6 +278,8 @@ export class AgentRunner {
     this.disposed = true;
     this.stopDuringClaim = true;
     this.taskClaimed = false;
+    this.startupAbort?.abort({ tark: 'user', reason: 'user_stop' });
+    this.compactAbort?.abort({ tark: 'user', reason: 'user_stop' });
     const ended = this.endRun('stopped', null);
     if (!ended) {
       this.status = 'stopped';
@@ -239,6 +315,7 @@ export class AgentRunner {
     this.interactionDepth += 1;
     this.interactionTabId = tabId;
     this.lastInteractionAt = Date.now();
+    this.pendingChildTab?.cancel?.();
     this.pendingChildTab = null;
   }
 
@@ -254,11 +331,12 @@ export class AgentRunner {
     return this.interactionTabId === openerTabId && Date.now() - this.lastInteractionAt < 1500;
   }
 
-  recordChildTab(tabId: number, ready: Promise<number | null>): void {
-    this.pendingChildTab = { tabId, ready };
+  recordChildTab(tabId: number, ready: Promise<number | null>, cancel?: () => void): void {
+    this.pendingChildTab?.cancel?.();
+    this.pendingChildTab = { tabId, ready, cancel };
   }
 
-  consumeChildTab(): { tabId: number; ready: Promise<number | null> } | null {
+  consumeChildTab(): { tabId: number; ready: Promise<number | null>; cancel?: () => void } | null {
     const next = this.pendingChildTab;
     this.pendingChildTab = null;
     return next;
@@ -273,7 +351,7 @@ export class AgentRunner {
     let stopReq = false;
     let activeStepAbort: AbortController | null = null;
 
-    const control = {
+    const control: RunControl = {
       get pauseRequested() { return pauseReq; },
       set pauseRequested(v: boolean) { pauseReq = v; },
       get stopRequested() { return stopReq; },
@@ -285,25 +363,24 @@ export class AgentRunner {
         }
         return activeStepAbort.signal;
       },
-      abortStep: (reason: string) => {
+      abortStep: (reason) => {
         if (reason === 'user_pause') pauseReq = true;
         if (reason === 'user_stop') stopReq = true;
         activeStepAbort?.abort({ tark: 'user', reason });
       },
-      isUserAbort: (err: any, signal: AbortSignal) => {
+      isUserAbort: (_err, signal) => {
         if (signal?.aborted) {
-          const reason = signal.reason as any;
-          if (reason?.tark === 'user') return true;
+          if (isJsonObject(signal.reason) && signal.reason.tark === 'user') return true;
         }
         return false;
       },
       snapshot: () => ({ pauseRequested: pauseReq, stopRequested: stopReq })
     };
 
-    const llm = {
-      complete: async (req: any) => {
+    const llm: LlmPort = {
+      complete: async (req) => {
         const settings = await Storage.getSettings();
-        const chatMessages = req.messages.map((m: any) => ({ role: m.role, content: m.content }));
+        const chatMessages = req.messages.map((m) => ({ role: m.role, content: m.content }));
         const extra = settings.systemInstructions?.trim();
         const systemPrompt = extra ? `${extra}\n\n${req.system}` : req.system;
         const text = await generateCompletion(settings, chatMessages, systemPrompt, {
@@ -315,7 +392,17 @@ export class AgentRunner {
       }
     };
 
-    const browser = {
+    const listTabs = async () => {
+      return await listGroupTabs({
+        groupIds: this.tarkGroupIds.values(),
+        sessionTabs: this.sessionTabs,
+        activeTabId: this._activeTabId,
+        ownerTabId: this.ownerTabId,
+        isTabInScope: (id) => browser.isTabInScope(id)
+      });
+    };
+
+    const browser: BrowserPort = {
       tabInfo: async (tabId: number) => {
         if (typeof chrome === 'undefined' || !chrome.tabs?.get) return null;
         return new Promise<{ url: string; title: string; windowId: number; groupId: number; status: string; active: boolean } | null>((resolve) => {
@@ -325,7 +412,7 @@ export class AgentRunner {
           });
         });
       },
-      snapshot: async (tabId: number, opts: any) => {
+      snapshot: async (tabId: number, opts: SnapshotOptions) => {
         return await takeSnapshot(tabId, opts, {
           isTabInScope: async (id) => browser.isTabInScope(id),
           clearBadges: async (id) => browser.clearBadges(id),
@@ -345,18 +432,18 @@ export class AgentRunner {
         if (typeof chrome === 'undefined' || !chrome.tabs?.goBack) return;
         try {
           await chrome.tabs.goBack(tabId);
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          if (!/history|cannot go back/i.test(msg)) throw err;
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : String(error);
+          if (!/history|cannot go back/i.test(msg)) throw error;
         }
       },
       goForward: async (tabId: number) => {
         if (typeof chrome === 'undefined' || !chrome.tabs?.goForward) return;
         try {
           await chrome.tabs.goForward(tabId);
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          if (!/history|cannot go forward/i.test(msg)) throw err;
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : String(error);
+          if (!/history|cannot go forward/i.test(msg)) throw error;
         }
       },
       waitForTabComplete: async (tabId: number, timeoutMs: number, opts?: { requireNonBlankUrl?: boolean; signal?: AbortSignal; throwOnTimeout?: boolean }) => {
@@ -375,9 +462,9 @@ export class AgentRunner {
         ensureAttached: async (tabId: number) => {
           try {
             await cdp.attach(tabId);
-            return { mode: 'cdp' as const, reason: null };
-          } catch (err: any) {
-            return { mode: 'synthetic' as const, reason: err.message };
+            return { mode: 'cdp', reason: null };
+          } catch (error) {
+            return { mode: 'synthetic', reason: error instanceof Error ? error.message : String(error) };
           }
         }
       },
@@ -395,7 +482,7 @@ export class AgentRunner {
         return await isTabInScope(this.groupContext(), tabId);
       },
       openTab: async (url: string) => {
-        const existingTabs = await browser.listTabs();
+        const existingTabs = await listTabs();
         const result = await openGroupTab({
           url,
           anchorTabId: this._activeTabId,
@@ -408,15 +495,7 @@ export class AgentRunner {
         this.activeTabId = result.tab.id;
         return result;
       },
-      listTabs: async () => {
-        return await listGroupTabs({
-          groupIds: this.tarkGroupIds.values(),
-          sessionTabs: this.sessionTabs,
-          activeTabId: this._activeTabId,
-          ownerTabId: this.ownerTabId,
-          isTabInScope: (id) => browser.isTabInScope(id)
-        });
-      },
+      listTabs,
       switchTab: async (tabId: number): Promise<SwitchTabResult> => {
         const tab = await getTab(tabId);
         if (!tab || typeof tab.id !== 'number') {
@@ -529,20 +608,20 @@ export class AgentRunner {
   }
 
 
-  noteRunData(data: { records?: Array<Record<string, unknown>>; pageUrl?: string }): void {
+  noteRunData(data: { records?: Array<JsonObject>; pageUrl?: string }): void {
     if (Array.isArray(data.records)) this.runRecords = data.records.slice();
     if (typeof data.pageUrl === 'string' && data.pageUrl) this.runPageUrl = data.pageUrl;
   }
 
 
-  setPlanSteps(steps: Array<{ text: string; status: string }>): void {
+  setPlanSteps(steps: Array<PlanStep>): void {
     this.dirty = true;
     this.planSteps = steps;
     this.notifyStateChange();
   }
 
 
-  setPendingApproval(value: any): void {
+  setPendingApproval(value: PendingApproval | null): void {
     this.dirty = true;
     this.pendingApproval = value;
     this.notifyStateChange();
@@ -579,12 +658,19 @@ export class AgentRunner {
   }
 
   async startTask(userPrompt: string, tabId: number, requestedEffort?: string, autoApprove?: boolean) {
-    if (this.disposed) {
+    let ownsClaim = true;
+    let startup: AbortController | null = null;
+    const releaseOwnClaim = () => {
+      if (!ownsClaim) return;
+      ownsClaim = false;
       this.releaseTaskClaim();
+    };
+    if (this.disposed) {
+      releaseOwnClaim();
       return { success: false, error: 'Session closed.' };
     }
     if (!userPrompt?.trim()) {
-      this.releaseTaskClaim();
+      releaseOwnClaim();
       return { success: false, error: 'Cannot start empty prompt.' };
     }
 
@@ -599,15 +685,16 @@ export class AgentRunner {
       this.currentTask = userPrompt.trim();
 
       if (!this.chatTitle || !this.history.some((row) => row.type === 'user_goal')) this.chatTitle = this.currentTask;
-      Logger.event('agent', 'AgentRunner', `Started the task "${this.currentTask}" on tab [${tabId}]`, { task: this.currentTask, tabId, autoApprovePlan: autoApprove !== false });
+      this.log.event('agent', 'AgentRunner', `Started the task "${this.currentTask}" on tab [${tabId}]`, { task: this.currentTask, tabId, autoApprovePlan: autoApprove !== false });
 
       await this.ensureTarkGroup(tabId);
       if (this.disposed) {
         return { success: false, error: 'Session closed.' };
       }
 
-
-      await this.refreshContext();
+      startup = new AbortController();
+      this.startupAbort = startup;
+      await this.refreshContext(startup.signal);
       if (this.disposed) {
         return { success: false, error: 'Session closed.' };
       }
@@ -656,15 +743,21 @@ export class AgentRunner {
       this.peakCallTokens = 0;
 
       this.approvedOrigins.clear();
-      this.runStats = { level: level as Level, modelCalls: 0, stepsUsed: 0, tokensIn: 0, tokensOut: 0 };
-      this.mcpClient = new TarkMCPClient(this.runtime, this);
+      const statsLevel: Level = level === 'off' ? 'auto' : level;
+      this.runStats = { level: statsLevel, modelCalls: 0, stepsUsed: 0, tokensIn: 0, tokensOut: 0 };
+      const client = new TarkMCPClient(this.runtime, this);
+      this.mcpClient = client;
+      if (this.startupAbort === startup) this.startupAbort = null;
+      this.currentPhase = this.status === 'paused' ? '' : 'Inspecting the page...';
+      this.notifyStateChange();
+      releaseOwnClaim();
 
-
-      await this.mcpClient.startTask(userPrompt, { startPaused: this.status === 'paused', effort: level });
+      await client.startTask(userPrompt, { startPaused: this.status === 'paused', effort: level });
 
       return { success: true };
     } finally {
-      this.releaseTaskClaim();
+      if (startup && this.startupAbort === startup) this.startupAbort = null;
+      releaseOwnClaim();
     }
   }
 
@@ -681,7 +774,7 @@ export class AgentRunner {
     await this.detachAllTabs();
   }
 
-  pause(): { success: boolean; error?: string } {
+  pause(): ActionStatusResult {
     if (this.status !== 'running') {
 
 
@@ -707,7 +800,7 @@ export class AgentRunner {
     return { success: true };
   }
 
-  resume(): { success: boolean; error?: string } {
+  resume(): ActionStatusResult {
     if (this.status !== 'paused') {
       return { success: false, error: `Cannot resume when status is "${this.status}".` };
     }
@@ -724,11 +817,12 @@ export class AgentRunner {
     return { success: true };
   }
 
-  stop(): { success: boolean; error?: string } {
+  stop(): ActionStatusResult {
     if (!this.endRun('stopped', partialResultEntry(STOPPED_TEXT, 'stopped'))) {
       if (this.taskClaimed) {
         this.stopDuringClaim = true;
 
+        this.startupAbort?.abort({ tark: 'user', reason: 'user_stop' });
         this.compactAbort?.abort({ tark: 'user', reason: 'user_stop' });
         this.notifyStateChange({ stopped: true });
         return { success: true };
@@ -745,11 +839,11 @@ export class AgentRunner {
     return { success: true };
   }
 
-  answerQuestion(_answerText: string): { success: boolean; error?: string } {
+  answerQuestion(_answerText: string): ActionStatusResult {
     return { success: false, error: 'Not supported in MCP mode' };
   }
 
-  async approvePlan(decision: any) {
+  async approvePlan(decision?: { decision?: string }): Promise<void> {
 
     if (this.mcpClient) {
       this.mcpClient.handleApprovePlan(decision?.decision === 'approve');
@@ -786,7 +880,7 @@ export class AgentRunner {
       this.confirmResolvers.set(id, resolve);
     });
     this.confirmResolvers.delete(id);
-    if (this.pendingConfirm && (this.pendingConfirm as any).id === id) {
+    if (this.pendingConfirm && this.pendingConfirm.id === id) {
       this.pendingConfirm = null;
     }
     if (!this.isRunLive()) return false;
@@ -818,24 +912,26 @@ export class AgentRunner {
   }
 
 
-  confirmAction(decision: 'approve' | 'reject', remember?: 'site'): { success: boolean; error?: string } {
+  confirmAction(decision: 'approve' | 'reject', remember?: 'site'): ActionStatusResult {
     const ids = Array.from(this.confirmResolvers.keys());
     const id = ids.at(-1);
     if (!id) return { success: false, error: 'There is no action waiting for a confirmation.' };
-    const resolve = this.confirmResolvers.get(id)!;
+    const resolve = this.confirmResolvers.get(id);
+    if (!resolve) return { success: false, error: 'There is no action waiting for a confirmation.' };
     this.confirmResolvers.delete(id);
-    const card = this.pendingConfirm && (this.pendingConfirm as any).id === id ? this.pendingConfirm : null;
+    const card = this.pendingConfirm && this.pendingConfirm.id === id ? this.pendingConfirm : null;
     if (decision === 'approve' && remember === 'site' && card?.targetOrigin) {
       this.approvedOrigins.add(String(card.targetOrigin));
     }
     if (card) {
-      this.recordEntry({
+      const entry: Extract<HistoryEntry, { type: 'confirm_review' }> = {
         type: 'confirm_review',
         variant: String(card.variant || ''),
         actionSummary: String(card.actionSummary || ''),
         decision: decision === 'approve' ? 'approved' : 'denied',
-        ...(decision === 'approve' && remember === 'site' ? { remembered: true } : {})
-      });
+      };
+      if (decision === 'approve' && remember === 'site') entry.remembered = true;
+      this.recordEntry(entry);
     }
     resolve(decision === 'approve');
     return { success: true };
@@ -871,7 +967,6 @@ export class AgentRunner {
     return true;
   }
 
-  // Chrome replaces a prerendered tab with a new ID.
   replaceTab(oldTabId: number, newTabId: number): void {
     if (this.sessionTabs.delete(oldTabId)) this.sessionTabs.add(newTabId);
     if (this.ownerTabId === oldTabId) {
@@ -932,7 +1027,6 @@ export class AgentRunner {
     this.status = 'idle';
     this.pauseReason = null;
     this.stepCount = 0;
-    this.stateVersion = 0;
     if (this.sessionTabs.has(this.ownerTabId)) this.activeTabId = this.ownerTabId;
     this.runtime.typedTexts = [];
     this.runtime.navigatedFrom = null;
@@ -941,7 +1035,7 @@ export class AgentRunner {
     this.notifyStateChange();
   }
 
-  getState(): Record<string, any> {
+  getState(): AgentRunnerState {
     return {
       status: this.status,
       stepCount: this.stepCount,
@@ -991,8 +1085,18 @@ export class AgentRunner {
     this.runtime.typedTexts = [];
     this.runtime.navigatedFrom = null;
 
-    const planSteps = Array.isArray(saved.planSteps) ? (saved.planSteps as Array<{ text: string; status: string }>) : [];
-    let history = saved.history as HistoryEntry[];
+    const planSteps: Array<PlanStep> = [];
+    if (Array.isArray(saved.planSteps)) {
+      for (const item of saved.planSteps) {
+        if (isJsonObject(item)) {
+          planSteps.push({
+            text: typeof item.text === 'string' ? item.text : '',
+            status: typeof item.status === 'string' ? item.status : '',
+          });
+        }
+      }
+    }
+    let history = saved.history.filter(isHistoryEntry);
     if (saved.status === 'running' || saved.status === 'paused') {
       history = [...history, withRunData(partialResultEntry(CLOSED_TEXT, 'closed'), { records: saved.records, planSteps, pageUrl: saved.pageUrl })];
     }
@@ -1010,7 +1114,7 @@ export class AgentRunner {
     this.stepCount = stepCountOf(this.history);
     if (this.sessionTabs.has(this.ownerTabId)) this.activeTabId = this.ownerTabId;
     this.dirty = true;
-    Logger.event('agent', 'AgentRunner', `Opened the saved chat "${this.chatTitle}" on tab [${this.ownerTabId}]`, { chatId: this.chatId, rows: this.history.length, cutOff: saved.status === 'running' || saved.status === 'paused' });
+    this.log.event('agent', 'AgentRunner', `Opened the saved chat "${this.chatTitle}" on tab [${this.ownerTabId}]`, { chatId: this.chatId, rows: this.history.length, cutOff: saved.status === 'running' || saved.status === 'paused' });
     this.notifyStateChange();
     return { success: true };
   }
@@ -1021,13 +1125,14 @@ export class AgentRunner {
   }
 
   contextState(): ContextState {
-    const live = (this.status === 'running' || this.status === 'paused') && this.lastCall !== null;
+    const lastCall = (this.status === 'running' || this.status === 'paused') ? this.lastCall : null;
+    const live = lastCall !== null;
     const empty = this.history.length === 0;
     return {
-      used: live ? this.lastCall!.promptTokens : empty ? 0 : this.contextBase + chainTokens(this.history),
+      used: lastCall ? lastCall.promptTokens : empty ? 0 : this.contextBase + chainTokens(this.history, this.contextWindow.tokens),
       window: this.contextWindow.tokens,
       windowSource: this.contextWindow.source,
-      estimated: live ? this.lastCall!.estimated : !empty,
+      estimated: lastCall ? lastCall.estimated : !empty,
       summarizedTurns: lastSummary(this.history)?.summarizedTurns ?? 0,
       hasEarlierTurn: hasEarlierTurn(this.history),
       compacting: this.compacting,
@@ -1055,23 +1160,23 @@ export class AgentRunner {
   }
 
 
-  async refreshContext(): Promise<void> {
+  async refreshContext(signal?: AbortSignal): Promise<void> {
     const mine = ++this.contextRefreshes;
     try {
       const settings = await Storage.getSettings();
-      const window = await getEffectiveContextWindow(settings);
+      const window = await getEffectiveContextWindow(settings, signal);
       const base = idleRequestTokens({
         instructions: (settings.systemInstructions || '').trim(),
         autoApprovePlan: settings.autoApprove !== false,
         research: settings.research?.enabled !== false
       });
-      if (mine !== this.contextRefreshes) return;
+      if (signal?.aborted || mine !== this.contextRefreshes) return;
       const changed = window.tokens !== this.contextWindow.tokens || window.source !== this.contextWindow.source || base !== this.contextBase;
       this.contextWindow = window;
       this.contextBase = base;
       if (changed) this.notifyStateChange();
-    } catch (err) {
-      Logger.warn('AgentRunner', `[CONTEXT] Could not resolve the context window: ${err instanceof Error ? err.message : String(err)}`);
+    } catch (error) {
+      this.log.warn('AgentRunner', `[CONTEXT] Could not resolve the context window: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
@@ -1092,7 +1197,7 @@ export class AgentRunner {
     const generation = this.chatGeneration;
     const summarizedTurns = (lastSummary(this.history)?.summarizedTurns ?? 0) + turns.length;
 
-    const maxChars = Math.max(8_000, Math.floor(this.contextWindow.tokens * CHARS_PER_TOKEN * 0.5));
+    const maxChars = Math.max(8000, Math.floor(this.contextWindow.tokens * CHARS_PER_TOKEN * 0.5));
     const input = compactionInput(this.history, maxChars);
     this.compacting = true;
     this.notifyStateChange();
@@ -1102,12 +1207,19 @@ export class AgentRunner {
       if (options.signal?.aborted) return { success: false, error: 'The compaction was stopped.' };
       if (!summary) return { success: false, error: 'The model gave an empty summary, so the chat is unchanged.' };
       this.compacting = false;
-      this.recordEntry({ type: 'chat_compacted', summary, summarizedTurns, ...(options.auto ? { auto: true } : {}), timestamp: new Date().toLocaleTimeString() });
-      Logger.event('agent', 'AgentRunner', `Compacted the chat: ${summarizedTurns} turn${summarizedTurns === 1 ? '' : 's'} in a summary of ${summary.length} characters${options.auto ? ' (automatically, the chain was long)' : ''}`, { summarizedTurns, auto: !!options.auto, summary });
+      const compactedEntry: Extract<HistoryEntry, { type: 'chat_compacted' }> = {
+        type: 'chat_compacted',
+        summary,
+        summarizedTurns,
+        timestamp: new Date().toLocaleTimeString(),
+      };
+      if (options.auto) compactedEntry.auto = true;
+      this.recordEntry(compactedEntry);
+      this.log.event('agent', 'AgentRunner', `Compacted the chat: ${summarizedTurns} turn${summarizedTurns === 1 ? '' : 's'} in a summary of ${summary.length} characters${options.auto ? ' (automatically, the chain was long)' : ''}`, { summarizedTurns, auto: !!options.auto, summary });
       return { success: true, summary };
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      Logger.warn('AgentRunner', `[COMPACT] The chat could not be compacted: ${message}`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.log.warn('AgentRunner', `[COMPACT] The chat could not be compacted: ${message}`);
       return { success: false, error: `The chat could not be compacted: ${message}` };
     } finally {
       if (this.compacting) {
@@ -1120,14 +1232,14 @@ export class AgentRunner {
 
   private async autoCompactIfLong(): Promise<void> {
     if (!hasEarlierTurn(this.history)) return;
-    const tokens = chainTokens(this.history);
+    const tokens = chainTokens(this.history, this.contextWindow.tokens);
     if (tokens <= this.contextWindow.tokens * CHAIN_WINDOW_SHARE) return;
-    Logger.info('AgentRunner', `[COMPACT] The chain of this chat is ${tokens} tokens, over ${Math.round(CHAIN_WINDOW_SHARE * 100)}% of the ${this.contextWindow.tokens}-token window: compacting it before the task.`);
+    this.log.info('AgentRunner', `[COMPACT] The chain of this chat is ${tokens} tokens, over ${Math.round(CHAIN_WINDOW_SHARE * 100)}% of the ${this.contextWindow.tokens}-token window: compacting it before the task.`);
     this.compactAbort = new AbortController();
     try {
       const result = await this.compactChat({ auto: true, signal: this.compactAbort.signal });
       if (!result.success && !this.compactAbort.signal.aborted) {
-        Logger.warn('AgentRunner', `[COMPACT] The task starts with the whole chain: ${result.error}`);
+        this.log.warn('AgentRunner', `[COMPACT] The task starts with the whole chain: ${result.error}`);
       }
     } finally {
       this.compactAbort = null;
@@ -1137,7 +1249,7 @@ export class AgentRunner {
   async persistState() {
     await this.meta.writeImmediate({
       stateVersion: this.stateVersion,
-      tarkGroupIds: Array.from(this.tarkGroupIds.entries()) as [number, number][],
+      tarkGroupIds: Array.from(this.tarkGroupIds.entries()),
       aliases: Array.from(this.sessionTabs).filter((id) => id !== this.ownerTabId),
       groupAssigned: this.groupAssigned,
       pauseDetach: null,
@@ -1158,7 +1270,7 @@ export class AgentRunner {
 
   async waitForTabComplete(
     tabId: number,
-    timeoutMs = 15000,
+    timeoutMs = 15_000,
     signal?: AbortSignal,
     opts?: { requireNonBlankUrl?: boolean; signal?: AbortSignal; throwOnTimeout?: boolean }
   ): Promise<void> {
@@ -1195,13 +1307,13 @@ export class AgentRunner {
           if (ready(tab?.status, tab?.url)) finish();
         });
       });
-    } catch (err) {
-      if (opts?.throwOnTimeout) throw err;
+    } catch (error) {
+      if (opts?.throwOnTimeout) throw error;
     }
   }
 
 
-  setStateChangeCallback(cb: (state: Record<string, any>) => void) {
+  setStateChangeCallback(cb: (state: AgentRunnerState) => void) {
     this.onStateChangeCb = cb;
   }
 
@@ -1214,7 +1326,7 @@ export class AgentRunner {
 
   static dropStoredState(threadId: number | string): void {
     if (typeof chrome === 'undefined' || !chrome.storage?.session?.remove) return;
-    void chrome.storage.session.remove([runSnapshotKey(threadId), `sf:meta:${threadId}`]).catch(() => {});
+    void chrome.storage.session.remove([runSnapshotKey(threadId), `sf:meta:${threadId}`]).catch(() => { return; });
   }
 
 
@@ -1222,9 +1334,8 @@ export class AgentRunner {
     return groupIdForWindow(this.groupContext(), windowId);
   }
 
-  private notifyStateChange(extra?: Record<string, any>) {
+  private notifyStateChange(extra?: StateChangePatch) {
     this.stateVersion++;
-    // MV3 can stop the worker after an idle, paused, or waiting state.
     const resting = this.status !== 'running' || this.pendingApproval !== null;
     this.snapshots.save(this.runSnapshot(), resting);
 
@@ -1261,7 +1372,7 @@ export class AgentRunner {
     if (!this.history.some((row) => row.type === 'user_goal')) return null;
     const live = this.status === 'running' || this.status === 'paused';
     const fitted = fitSnapshot({ ...this.runSnapshot(), records: [] }, CHAT_MAX_CHARS);
-    return {
+    const session: SavedSession = {
       id: this.chatId,
       task: this.chatTitle || this.currentTask,
       timestamp: new Date().toLocaleString(),
@@ -1270,10 +1381,11 @@ export class AgentRunner {
       history: fitted.history,
       planSteps: this.planSteps,
       status: this.status,
-      ...(live && this.runRecords.length ? { records: this.runRecords.slice() } : {}),
-      ...(live && this.runPageUrl ? { pageUrl: this.runPageUrl } : {}),
-      savedAt: Date.now()
+      savedAt: Date.now(),
     };
+    if (live && this.runRecords.length) session.records = this.runRecords.slice();
+    if (live && this.runPageUrl) session.pageUrl = this.runPageUrl;
+    return session;
   }
 
 
@@ -1289,9 +1401,10 @@ export class AgentRunner {
       }
       if (this.options.isGroupClaimed?.(groupId)) continue;
       if (tabGroupsGet) {
+        const getGroup = tabGroupsGet;
         const lookup = await new Promise<{ status: 'ok'; group: chrome.tabGroups.TabGroup | null } | { status: 'unavailable' }>((resolve) => {
           try {
-            tabGroupsGet!(groupId, (g) => {
+            getGroup(groupId, (g) => {
               const err = lastRuntimeError();
               resolve({ status: 'ok', group: err ? null : (g ?? null) });
             });
@@ -1307,9 +1420,10 @@ export class AgentRunner {
         }
       }
       if (tabsQuery) {
-        const members = await new Promise<chrome.tabs.Tab[] | null>((resolve) => {
+        const queryTabs = tabsQuery;
+        const members = await new Promise<Array<chrome.tabs.Tab> | null>((resolve) => {
           try {
-            tabsQuery!({ groupId }, (list) => {
+            queryTabs({ groupId }, (list) => {
               lastRuntimeError();
               resolve(Array.isArray(list) ? list : null);
             });
@@ -1351,14 +1465,14 @@ export class AgentRunner {
         this.runRecords = Array.isArray(run.records) ? run.records : [];
         this.runPageUrl = typeof run.pageUrl === 'string' ? run.pageUrl : '';
         if (run !== kept) {
-          Logger.info('AgentRunner', `[RUN_RESTORED] The worker restarted during the run on tab [${this.ownerTabId}]; its steps are kept and the run is marked interrupted.`);
+          this.log.info('AgentRunner', `[RUN_RESTORED] The worker restarted during the run on tab [${this.ownerTabId}]; its steps are kept and the run is marked interrupted.`);
           this.snapshots.save(this.runSnapshot(), true);
 
           this.chatSaver.save(() => this.savedChat(), true);
         }
       }
-    } catch {
-
+    } catch (error) {
+      this.log.debug('AgentRunner', 'Snapshot restore skipped', error);
     }
     try {
       const saved = await this.meta.read();
@@ -1379,8 +1493,8 @@ export class AgentRunner {
           this.groupAssigned = true;
         }
       }
-    } catch {
-
+    } catch (error) {
+      this.log.debug('AgentRunner', 'Meta restore skipped', error);
     }
   }
 }

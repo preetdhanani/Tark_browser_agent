@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {
   DDG_HTML_ENDPOINT,
   parseDuckDuckGoHtml,
@@ -16,7 +15,7 @@ import { UNTRUSTED_END, UNTRUSTED_PREFIX } from '../../src/background/mcp/untrus
 import { DEFAULT_RESEARCH } from '../../src/shared/storage.ts';
 import { stubFetch } from './stubFetch.ts';
 
-const SAMPLES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures', 'research');
+const SAMPLES = path.resolve(import.meta.dirname, '..', 'fixtures', 'research');
 const sample = (name: string) => fs.readFileSync(path.join(SAMPLES, name), 'utf8');
 const DDG = { ...DEFAULT_RESEARCH };
 const SEARX = { enabled: true, backend: 'searxng' as const, searxngUrl: 'https://searx.example/' };

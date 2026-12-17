@@ -7,7 +7,7 @@
 
 export type PropertyDescriptorMap = Map<string, PropertyDescriptor>;
 
-export function installGlobals(stubs: Record<string, unknown>): () => void {
+export function installGlobals<T extends object>(stubs: T): () => void {
   const saved: PropertyDescriptorMap = new Map();
   const unexisted: Set<string> = new Set();
 
@@ -33,7 +33,7 @@ export function installGlobals(stubs: Record<string, unknown>): () => void {
     restored = true;
 
     for (const name of unexisted) {
-      delete (globalThis as Record<string, unknown>)[name];
+      Reflect.deleteProperty(globalThis, name);
     }
     for (const [name, desc] of saved) {
       Object.defineProperty(globalThis, name, desc);
@@ -41,23 +41,32 @@ export function installGlobals(stubs: Record<string, unknown>): () => void {
   };
 }
 
-export function withGlobals<T>(
-  stubs: Record<string, unknown>,
+function isPromiseLike<T>(value: T | Promise<T>): value is Promise<T> {
+  return (
+    (typeof value === 'object' || typeof value === 'function') &&
+    value !== null &&
+    'then' in value &&
+    typeof value.then === 'function'
+  );
+}
+
+export function withGlobals<T, S extends object>(
+  stubs: S,
   fn: () => Promise<T>
 ): Promise<T>;
-export function withGlobals<T>(
-  stubs: Record<string, unknown>,
+export function withGlobals<T, S extends object>(
+  stubs: S,
   fn: () => T
 ): T;
-export function withGlobals<T>(
-  stubs: Record<string, unknown>,
+export function withGlobals<T, S extends object>(
+  stubs: S,
   fn: () => T | Promise<T>
 ): T | Promise<T> {
   const restore = installGlobals(stubs);
   try {
     const result = fn();
-    if (result && typeof (result as Promise<unknown>).then === 'function') {
-      return (result as Promise<T>).finally(restore);
+    if (isPromiseLike(result)) {
+      return result.finally(restore);
     }
     restore();
     return result;

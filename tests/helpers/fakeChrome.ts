@@ -57,15 +57,31 @@
  *   synchronously.
  */
 
-import { ChromeError, FakeEvent, FakeStorage, Host, asyncApi, jsonClone, snapshot, syncApi } from './fakeStorageSession.ts';
-import type { Call, FakeStorageOptions } from './fakeStorageSession.ts';
+import { ChromeError, FakeEvent, FakeStorage, Host, asyncApi, jsonCloneObject, snapshot, snapshotValue, syncApi } from './fakeStorageSession.ts';
+import type { Call, EventListenerResult, FakeStorageOptions, StorageAreaLike, StorageChanges } from './fakeStorageSession.ts';
+import type { DomMessageResponse } from './fakeDom.ts';
+import { isJsonObject } from '../../src/shared/json.ts';
+import type { JsonObject, JsonValue } from '../../src/shared/json.ts';
 
 // ---------------------------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------------------------
 
+export type ScriptedAtom = JsonValue | Error | DomMessageResponse | undefined;
+export type ScriptedValue = ScriptedAtom | Promise<ScriptedAtom>;
+export type ScriptedFn = (...args: Array<unknown>) => ScriptedValue;
+export type ScriptedEntry = ScriptedValue | ScriptedFn;
 /** A scripted result: a value, an Error, an array of those (one per call) or a function. */
-export type Scripted = unknown;
+export type Scripted = ScriptedEntry | Array<ScriptedEntry>;
+
+export interface ScriptedMap {
+  [key: string]: Scripted;
+}
+
+export interface TabMutedInfo {
+  muted: boolean;
+  reason: string;
+}
 
 export interface Tab {
   id: number;
@@ -84,9 +100,19 @@ export interface Tab {
   title: string;
   pendingUrl?: string;
   openerTabId?: number;
-  [key: string]: unknown;
+  mutedInfo?: TabMutedInfo;
 }
 export type TabInit = Partial<Tab>;
+
+export interface TabChangeInfo {
+  status?: string;
+  url?: string;
+  title?: string;
+  groupId?: number;
+  pinned?: boolean;
+  autoDiscardable?: boolean;
+  mutedInfo?: TabMutedInfo;
+}
 
 export interface WindowState {
   id: number;
@@ -99,9 +125,12 @@ export interface WindowState {
   top: number;
   width: number;
   height: number;
-  [key: string]: unknown;
 }
 export type WindowInit = Partial<WindowState>;
+
+export interface WindowView extends WindowState {
+  tabs?: Array<Tab>;
+}
 
 export interface GroupState {
   id: number;
@@ -112,30 +141,55 @@ export interface GroupState {
 }
 export type GroupInit = Partial<GroupState>;
 
+export interface DnrRule {
+  id: number;
+  [key: string]: JsonValue | undefined;
+}
+
+export interface SidePanelTabOptions {
+  enabled: boolean;
+  path?: string;
+}
+
+export interface SidePanelBehavior {
+  openPanelOnActionClick: boolean;
+}
+
+export interface SidePanelOpenCall {
+  tabId?: number;
+  windowId?: number;
+}
+
+export interface AlarmState {
+  name: string;
+  scheduledTime: number;
+  periodInMinutes?: number;
+}
+
 /** Options every namespace accepts. */
 export interface Extras {
   /** Extra or replacement methods: { captureVisibleTab: 'data:image/png;base64,AAAA' } (a value, an Error, an array or a function). */
-  methods?: Record<string, Scripted>;
+  methods?: ScriptedMap;
   /** Extra events, e.g. ['onMoved']. Fire them with fc.fire('tabs.onMoved', ...). */
-  events?: string[];
+  events?: Array<string>;
 }
 export interface TabsOptions extends Extras {
   /** Tabs that exist at the start: any Chrome Tab fields, the rest gets Chrome-like defaults. */
-  list?: TabInit[];
+  list?: Array<TabInit>;
   /** 'instant' (default): a navigation finishes by itself (status loading, then complete). 'manual': it stays loading until fc.tabs.completeLoad(id). */
   navigation?: 'instant' | 'manual';
 }
 export interface TabGroupsOptions extends Extras {
-  list?: GroupInit[];
+  list?: Array<GroupInit>;
 }
 export interface WindowsOptions extends Extras {
-  list?: WindowInit[];
+  list?: Array<WindowInit>;
 }
 export interface RuntimeOptions extends Extras {
   /** Extension id. Default: 32 letters, like a real one. */
   id?: string;
-  manifest?: Record<string, unknown>;
-  platform?: Record<string, unknown>;
+  manifest?: JsonObject;
+  platform?: JsonObject;
   /** Answers to chrome.runtime.sendMessage calls made BY the code under test. Default: no receiving end. */
   sendMessage?: Scripted;
 }
@@ -151,19 +205,19 @@ export interface DebuggerOptions extends Extras {
   /** Outcomes of chrome.debugger.attach: an Error refuses (e.g. new Error('Cannot attach to this target.')), anything else lets it attach. */
   attach?: Scripted;
   /** CDP results per method. A function gets (params, target). */
-  commands?: Record<string, Scripted>;
+  commands?: ScriptedMap;
   /** Fallback for CDP methods without an entry in commands. A function gets (method, params, target). */
   sendCommand?: Scripted;
 }
-export interface AlarmsOptions extends Extras {}
+export type AlarmsOptions = Extras;
 export interface DnrOptions extends Extras {
-  dynamicRules?: Array<Record<string, unknown>>;
-  sessionRules?: Array<Record<string, unknown>>;
+  dynamicRules?: Array<DnrRule>;
+  sessionRules?: Array<DnrRule>;
 }
-export interface ActionOptions extends Extras {}
+export type ActionOptions = Extras;
 
 /** Per-tab content-script handlers: a function for every message, or a map from message.action to a scripted result. */
-export type DomHandler = ((message: unknown, sender: unknown) => unknown) | Record<string, Scripted>;
+export type DomHandler = ((message: unknown, sender: unknown) => ScriptedValue) | ScriptedMap;
 
 export interface FakeChromeOptions {
   tabs?: TabsOptions | boolean;
@@ -181,7 +235,7 @@ export interface FakeChromeOptions {
   dom?: Record<number, DomHandler> | boolean;
 }
 
-type Fn = (...args: any[]) => unknown;
+type Fn = (...args: Array<unknown>) => ScriptedValue;
 type How = 'sync' | 'later';
 
 // ---------------------------------------------------------------------------------------------
@@ -201,13 +255,8 @@ function invalid(api: string, detail = 'No matching signature.'): TypeError {
   return new TypeError(`Error in invocation of ${api}: ${detail}`);
 }
 
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-/** Throws (like Chrome's schema check) when an options object has a key that is not allowed. */
-function checkKeys(api: string, value: unknown, allowed: readonly string[]): Record<string, unknown> {
-  if (!isObject(value)) throw invalid(api, 'expected an object');
+function checkKeys(api: string, value: unknown, allowed: ReadonlyArray<string>): JsonObject {
+  if (!isJsonObject(value)) throw invalid(api, 'expected an object');
   for (const key of Object.keys(value)) {
     if (!allowed.includes(key)) throw invalid(api, `Unexpected property: '${key}'.`);
   }
@@ -219,14 +268,14 @@ function intArg(api: string, value: unknown): number {
   return value;
 }
 
-function idList(api: string, value: unknown): number[] {
+function idList(api: string, value: unknown): Array<number> {
   const list = Array.isArray(value) ? value : [value];
   if (list.length === 0) throw invalid(api, 'at least one id is required.');
   return list.map((id) => intArg(api, id));
 }
 
 function globToRegExp(glob: string): RegExp {
-  return new RegExp(`^${glob.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')}$`, 's');
+  return new RegExp(`^${glob.replaceAll(/[.+?^${}()|[\]\\]/g, String.raw`\$&`).replaceAll('*', '.*')}$`, 's');
 }
 
 /** chrome.tabs.query url match patterns: <all_urls> and scheme://host/path with * wildcards. */
@@ -259,11 +308,12 @@ function matchesPattern(pattern: string, url: string): boolean {
 
 /** Turn a Scripted into a function (see the header comment for the rules). */
 function scripted(host: Host, label: string, script: Scripted): Fn {
-  if (typeof script === 'function') return script as Fn;
+  if (typeof script === 'function') return script;
   if (Array.isArray(script)) {
-    const queue = [...script];
+    const queue: Array<ScriptedEntry> = [];
+    for (const item of script) queue.push(item);
     let calls = 0;
-    return (...args: unknown[]) => {
+    return (...args: Array<unknown>) => {
       calls++;
       if (queue.length === 0) {
         const size = script.length;
@@ -272,7 +322,7 @@ function scripted(host: Host, label: string, script: Scripted): Fn {
         );
       }
       const entry = queue.shift();
-      return typeof entry === 'function' ? (entry as Fn)(...args) : entry;
+      return typeof entry === 'function' ? entry(...args) : entry;
     };
   }
   return () => script;
@@ -281,41 +331,86 @@ function scripted(host: Host, label: string, script: Scripted): Fn {
 /** Like scripted(), for options where an Error refuses and anything else means "go ahead". Handlers must be synchronous. */
 function gate(host: Host, label: string, script: Scripted): Fn {
   const next = scripted(host, label, script);
-  return (...args: unknown[]) => {
+  return (...args: Array<unknown>) => {
     const out = next(...args);
     if (out instanceof Promise) throw host.violation(`fakeChrome: ${label} outcomes must be synchronous (got a promise)`);
     return out instanceof Error ? out : undefined;
   };
 }
 
-/** A reply to a message (tabs.sendMessage or runtime.sendMessage): undefined means nobody answered. */
-function reply(value: unknown): unknown {
-  if (value instanceof Error) return value;
-  if (value === undefined) return new ChromeError(PORT_CLOSED);
-  return jsonClone(value);
+function isJsonValueLike(value: unknown): value is JsonValue {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return true;
+  if (typeof value === 'number') return Number.isFinite(value);
+  if (Array.isArray(value)) return value.every(isJsonValueLike);
+  if (isJsonObject(value)) return Object.values(value).every((v) => v === undefined || isJsonValueLike(v));
+  return false;
 }
 
-function afterwards(value: unknown, fn: (v: unknown) => unknown): unknown {
-  return value instanceof Promise ? value.then(fn) : fn(value);
+function cloneToJson(value: unknown): JsonValue | undefined {
+  if (value === undefined) return undefined;
+  const text = JSON.stringify(value);
+  if (text === undefined) return undefined;
+  const parsed: unknown = JSON.parse(text);
+  return isJsonValueLike(parsed) ? parsed : undefined;
+}
+
+/** A reply to a message (tabs.sendMessage or runtime.sendMessage): undefined means nobody answered. */
+function reply(value: ScriptedValue): ScriptedValue {
+  if (value instanceof Error) return value;
+  if (value === undefined) return new ChromeError(PORT_CLOSED);
+  return cloneToJson(value);
+}
+
+function afterwards(value: ScriptedValue, fn: (v: ScriptedValue) => ScriptedValue): ScriptedValue {
+  return value instanceof Promise ? value.then((resolved: unknown) => fn(toScriptedValue(resolved))) : fn(value);
+}
+
+function isDomMessageLike(value: unknown): value is DomMessageResponse {
+  return typeof value === 'object' && value !== null && 'success' in value && typeof value.success === 'boolean';
+}
+
+function toScriptedAtom(value: unknown): ScriptedAtom {
+  if (value === undefined || value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+    return value;
+  }
+  if (value instanceof Error) return value;
+  if (typeof value === 'object') {
+    if (isDomMessageLike(value)) return value;
+    if (isJsonValueLike(value)) return value;
+    return cloneToJson(value);
+  }
+  return undefined;
+}
+
+function toScriptedValue(value: unknown): ScriptedValue {
+  if (value instanceof Promise) {
+    return value.then((resolved: unknown) => toScriptedAtom(resolved));
+  }
+  return toScriptedAtom(value);
 }
 
 // ---------------------------------------------------------------------------------------------
 // Ports
 // ---------------------------------------------------------------------------------------------
 
+export interface PortPair {
+  client: FakePort;
+  server: FakePort;
+}
+
 export class FakePort {
   name: string;
   /** Set on the end that onConnect listeners get. */
-  sender: Record<string, unknown> | undefined;
-  onMessage: FakeEvent<[unknown, FakePort]>;
+  sender: JsonObject | undefined;
+  onMessage: FakeEvent<[JsonValue | undefined, FakePort]>;
   onDisconnect: FakeEvent<[FakePort]>;
   /** Test side: every message that has arrived at this end. */
-  received: unknown[] = [];
+  received: Array<JsonValue | undefined> = [];
   #host: Host;
   #peer: FakePort | undefined;
   #closed = false;
 
-  constructor(host: Host, name: string, sender?: Record<string, unknown>) {
+  constructor(host: Host, name: string, sender?: JsonObject) {
     this.name = name;
     this.sender = sender;
     this.#host = host;
@@ -324,7 +419,7 @@ export class FakePort {
   }
 
   /** Two connected ends: `client` (what runtime.connect returns) and `server` (what onConnect listeners get). */
-  static pair(host: Host, name: string, sender?: Record<string, unknown>): { client: FakePort; server: FakePort } {
+  static pair(host: Host, name: string, sender?: JsonObject): PortPair {
     const client = new FakePort(host, name);
     const server = new FakePort(host, name, sender);
     client.#peer = server;
@@ -334,8 +429,9 @@ export class FakePort {
 
   postMessage(message: unknown): void {
     if (this.#closed) throw new Error('Attempting to use a disconnected port object');
-    const copy = jsonClone(message);
-    const peer = this.#peer as FakePort;
+    const copy = cloneToJson(message);
+    const peer = this.#peer;
+    if (!peer) throw new Error('fakeChrome: port has no peer');
     this.#host.defer(() => {
       peer.received.push(copy);
       peer.onMessage.dispatch(copy, peer);
@@ -344,7 +440,8 @@ export class FakePort {
 
   disconnect(): void {
     if (this.#closed) return;
-    const peer = this.#peer as FakePort;
+    const peer = this.#peer;
+    if (!peer) throw new Error('fakeChrome: port has no peer');
     this.#closed = true;
     peer.#closed = true;
     this.#host.defer(() => peer.onDisconnect.dispatch(peer));
@@ -353,7 +450,8 @@ export class FakePort {
   /** The owner of this end died: both ends close and the OTHER end hears onDisconnect right away. */
   sever(): void {
     if (this.#closed) return;
-    const peer = this.#peer as FakePort;
+    const peer = this.#peer;
+    if (!peer) throw new Error('fakeChrome: port has no peer');
     this.#closed = true;
     peer.#closed = true;
     peer.onDisconnect.dispatch(peer);
@@ -365,12 +463,12 @@ export class FakePort {
 // ---------------------------------------------------------------------------------------------
 
 interface Effects {
-  fire(how: How, path: string, ...args: unknown[]): void;
+  fire(how: How, path: string, ...args: Array<unknown>): void;
   step(how: How, fn: () => void): void;
 }
 
 class World {
-  readonly tabs: Tab[] = [];
+  readonly tabs: Array<Tab> = [];
   readonly windows = new Map<number, WindowState>();
   readonly groups = new Map<number, GroupState>();
   focusedWindowId: number | undefined;
@@ -378,7 +476,7 @@ class World {
   #nextTabId = 1000;
   #nextWindowId = 1;
   #nextGroupId = 1;
-  #history = new Map<number, { urls: string[]; index: number }>();
+  #history = new Map<number, { urls: Array<string>; index: number }>();
   #fx: Effects;
 
   constructor(fx: Effects) {
@@ -397,12 +495,12 @@ class World {
     return tab;
   }
 
-  windowTabs(windowId: number): Tab[] {
+  windowTabs(windowId: number): Array<Tab> {
     return this.tabs.filter((t) => t.windowId === windowId);
   }
 
   /** Tabs in Chrome's order: window by window, by index. */
-  orderedTabs(): Tab[] {
+  orderedTabs(): Array<Tab> {
     return [...this.windows.keys()].flatMap((id) => this.windowTabs(id));
   }
 
@@ -456,18 +554,22 @@ class World {
     return found;
   }
 
-  createWindow(data: Record<string, unknown>, how: How): WindowState {
+  createWindow(data: JsonObject, how: How): WindowState {
     const id = this.#nextWindowId++;
     const found = this.ensureWindow(id);
-    for (const key of ['left', 'top', 'width', 'height', 'incognito', 'type', 'state']) {
-      if (data[key] !== undefined) found[key] = data[key];
-    }
+    if (typeof data.left === 'number') found.left = data.left;
+    if (typeof data.top === 'number') found.top = data.top;
+    if (typeof data.width === 'number') found.width = data.width;
+    if (typeof data.height === 'number') found.height = data.height;
+    if (typeof data.incognito === 'boolean') found.incognito = data.incognito;
+    if (typeof data.type === 'string') found.type = data.type;
+    if (typeof data.state === 'string') found.state = data.state;
     this.#fx.fire(how, 'windows.onCreated', snapshot(found));
     if (typeof data.tabId === 'number') {
       this.moveToWindow(this.mustTab(data.tabId), id, how);
     } else {
       const urls = data.url === undefined ? [NEW_TAB_URL] : Array.isArray(data.url) ? data.url : [data.url];
-      urls.forEach((url, i) => this.createTab({ windowId: id, url, active: i === 0 }, how));
+      urls.forEach((url, i) => this.createTab({ windowId: id, url: String(url), active: i === 0 }, how));
     }
     if (data.focused !== false) this.focusWindow(id, how);
     return found;
@@ -484,7 +586,7 @@ class World {
     const found = this.resolveWindow(id);
     for (const tab of this.windowTabs(found.id)) this.removeTab(tab.id, how, true);
     this.windows.delete(found.id);
-    for (const group of [...this.groups.values()]) if (group.windowId === found.id) this.#dropGroup(group.id, how);
+    for (const group of Array.from(this.groups.values())) if (group.windowId === found.id) this.#dropGroup(group.id, how);
     this.#fx.fire(how, 'windows.onRemoved', found.id);
     if (this.focusedWindowId === found.id) {
       const next = [...this.windows.keys()][0];
@@ -562,19 +664,20 @@ class World {
   }
 
   /** chrome.tabs.create: the tab starts loading; the URL commits a moment later. */
-  createTab(props: Record<string, unknown>, how: How): Tab {
+  createTab(props: JsonObject, how: How): Tab {
     const window = typeof props.windowId === 'number' ? this.resolveWindow(props.windowId) : this.ensureWindow(this.#anyWindowId());
     const url = typeof props.url === 'string' ? props.url : NEW_TAB_URL;
     const wantActive = props.active !== false;
     const opener = typeof props.openerTabId === 'number' ? this.mustTab(props.openerTabId) : undefined;
-    const tab = this.seedTab({
+    const init: TabInit = {
       windowId: window.id,
       url: '',
       pendingUrl: url,
       status: 'loading',
       pinned: props.pinned === true,
-      ...(opener ? { openerTabId: opener.id } : {}),
-    });
+    };
+    if (opener) init.openerTabId = opener.id;
+    const tab = this.seedTab(init);
     if (typeof props.index === 'number') this.#moveInWindow(tab, props.index);
     const active = wantActive || this.windowTabs(window.id).length === 1;
     if (active) this.#makeActive(tab);
@@ -660,7 +763,7 @@ class World {
     this.#fx.step(how, () => {
       if (!this.tab(tab.id)) return;
       tab.status = 'complete';
-      const changeInfo: Record<string, unknown> = { status: 'complete' };
+      const changeInfo: TabChangeInfo = { status: 'complete' };
       if (details.title !== undefined) {
         tab.title = details.title;
         changeInfo.title = details.title;
@@ -669,16 +772,18 @@ class World {
     });
   }
 
-  updateTab(tab: Tab, props: Record<string, unknown>, how: How): void {
-    const changed: Record<string, unknown> = {};
+  updateTab(tab: Tab, props: JsonObject, how: How): void {
+    const changed: TabChangeInfo = {};
     if (typeof props.url === 'string') this.navigate(tab, props.url, how);
     if (props.active === true) this.activate(tab, how);
     if (typeof props.highlighted === 'boolean' && !tab.active) tab.highlighted = props.highlighted;
-    for (const key of ['pinned', 'autoDiscardable']) {
-      if (typeof props[key] === 'boolean' && tab[key] !== props[key]) {
-        tab[key] = props[key];
-        changed[key] = props[key];
-      }
+    if (typeof props.pinned === 'boolean' && tab.pinned !== props.pinned) {
+      tab.pinned = props.pinned;
+      changed.pinned = props.pinned;
+    }
+    if (typeof props.autoDiscardable === 'boolean' && tab.autoDiscardable !== props.autoDiscardable) {
+      tab.autoDiscardable = props.autoDiscardable;
+      changed.autoDiscardable = props.autoDiscardable;
     }
     if (typeof props.muted === 'boolean') {
       tab.mutedInfo = { muted: props.muted, reason: 'extension' };
@@ -756,7 +861,7 @@ class World {
     return group;
   }
 
-  groupTabs(ids: number[], groupId: number | undefined, createWindowId: number | undefined, how: How): number {
+  groupTabs(ids: Array<number>, groupId: number | undefined, createWindowId: number | undefined, how: How): number {
     const tabs = ids.map((id) => this.mustTab(id));
     let group: GroupState;
     if (groupId !== undefined) {
@@ -780,7 +885,7 @@ class World {
     return group.id;
   }
 
-  ungroupTabs(ids: number[], how: How): void {
+  ungroupTabs(ids: Array<number>, how: How): void {
     const tabs = ids.map((id) => this.mustTab(id));
     const previous = new Set<number>();
     for (const tab of tabs) {
@@ -792,12 +897,14 @@ class World {
     for (const gid of previous) this.#dropGroupIfEmpty(gid, how);
   }
 
-  updateGroup(id: number, props: Record<string, unknown>, how: How): GroupState {
+  updateGroup(id: number, props: JsonObject, how: How): GroupState {
     const group = this.mustGroup(id);
-    if (props.color !== undefined && !GROUP_COLORS.includes(props.color as string)) {
+    if (props.color !== undefined && (typeof props.color !== 'string' || !GROUP_COLORS.includes(props.color))) {
       throw invalid('tabGroups.update', `color must be one of ${GROUP_COLORS.join(', ')}`);
     }
-    Object.assign(group, props);
+    if (typeof props.collapsed === 'boolean') group.collapsed = props.collapsed;
+    if (typeof props.color === 'string') group.color = props.color;
+    if (typeof props.title === 'string') group.title = props.title;
     this.#fx.fire(how, 'tabGroups.onUpdated', snapshot(group));
     return group;
   }
@@ -822,11 +929,11 @@ class World {
 
   // ----- queries
 
-  query(q: Record<string, unknown>): Tab[] {
+  query(q: JsonObject): Array<Tab> {
     return this.orderedTabs().filter((tab) => this.#matches(tab, q));
   }
 
-  #matches(tab: Tab, q: Record<string, unknown>): boolean {
+  #matches(tab: Tab, q: JsonObject): boolean {
     for (const [key, want] of Object.entries(q)) {
       if (want === undefined) continue;
       switch (key) {
@@ -842,13 +949,10 @@ class World {
           if (tab[key] !== want) return false;
           break;
         case 'muted':
-          if ((isObject(tab.mutedInfo) ? tab.mutedInfo.muted === true : false) !== want) return false;
+          if ((isJsonObject(tab.mutedInfo) ? tab.mutedInfo.muted === true : false) !== want) return false;
           break;
         case 'windowId':
           if (tab.windowId !== (want === -2 ? this.focusedWindowId : want)) return false;
-          break;
-        case 'groupId':
-          if (tab.groupId !== want) return false;
           break;
         case 'currentWindow':
         case 'lastFocusedWindow':
@@ -875,6 +979,11 @@ class World {
 // Content-script side
 // ---------------------------------------------------------------------------------------------
 
+interface DomAnswer {
+  present: boolean;
+  value?: ScriptedValue;
+}
+
 class DomRegistry {
   #host: Host;
   #handlers = new Map<number, DomHandler>();
@@ -898,7 +1007,7 @@ class DomRegistry {
 
   remove(tabId: number): void {
     this.#handlers.delete(tabId);
-    for (const key of [...this.#invokers.keys()]) if (key.startsWith(`${tabId}:`)) this.#invokers.delete(key);
+    for (const key of Array.from(this.#invokers.keys())) if (key.startsWith(`${tabId}:`)) this.#invokers.delete(key);
   }
 
   has(tabId: number): boolean {
@@ -906,11 +1015,11 @@ class DomRegistry {
   }
 
   /** The raw answer of the content script on tabId, or undefined when no content script is there. */
-  answer(tabId: number, message: unknown, sender: unknown): { present: boolean; value?: unknown } {
+  answer(tabId: number, message: unknown, sender: JsonObject): DomAnswer {
     const handler = this.#handlers.get(tabId);
     if (handler === undefined) return { present: false };
     if (typeof handler === 'function') return { present: true, value: handler(message, sender) };
-    const action = isObject(message) ? (typeof message.action === 'string' ? message.action : typeof message.type === 'string' ? message.type : undefined) : undefined;
+    const action = isJsonObject(message) ? (typeof message.action === 'string' ? message.action : typeof message.type === 'string' ? message.type : undefined) : undefined;
     if (action === undefined || !Object.hasOwn(handler, action)) {
       const what = action === undefined ? 'a message without action/type' : `action '${action}'`;
       throw this.#host.violation(`fakeChrome: the dom handler for tab ${tabId} has no answer for ${what} - add it to fakeChrome({ dom: { ${tabId}: { ${action ?? 'ACTION'}: ... } } })`);
@@ -929,64 +1038,95 @@ class DomRegistry {
 // Namespace builders
 // ---------------------------------------------------------------------------------------------
 
+interface EventSlot {
+  dispatch(...args: Array<unknown>): Array<EventListenerResult>;
+  clear(): void;
+}
+
 interface Ctx {
   host: Host;
   world: World;
-  events: Map<string, FakeEvent<any>>;
-  event(path: string): FakeEvent<any>;
+  events: Map<string, EventSlot>;
+  event<A extends Array<unknown> = Array<unknown>>(path: string): FakeEvent<A>;
   runtimeId: string;
   dom: DomRegistry | undefined;
   /** Whether the test declared tabs: without it, APIs that take a tab id do not check that the tab exists. */
   hasTabs: boolean;
   /** The worker's end of every port; kill() severs them so the other side hears onDisconnect. */
-  workerPorts: FakePort[];
+  workerPorts: Array<FakePort>;
 }
 
-interface Built {
-  api: Record<string, unknown>;
-  handle?: Record<string, unknown>;
+interface Built<A extends object = object, H = undefined> {
+  api: A;
+  handle?: H;
 }
 
 /** Methods that return synchronously in Chrome (a scripted replacement must not become a promise). */
 const SYNC_METHODS = new Set(['runtime.getURL', 'runtime.getManifest', 'runtime.connect']);
 
 /** The options object of a namespace (`true` means all defaults). Unknown keys throw, so a typo cannot pass silently. */
-function options<T extends object>(ns: string, value: T | boolean | undefined, known: string[]): T {
-  const opts = (typeof value === 'object' && value !== null ? value : {}) as Record<string, unknown>;
-  const allowed = [...known, 'methods', 'events'];
-  for (const key of Object.keys(opts)) {
-    if (!allowed.includes(key)) throw new Error(`fakeChrome: unknown option "${key}" in fakeChrome({ ${ns}: {...} }); known options: ${allowed.join(', ')}`);
+function options<T extends object>(ns: string, value: T | boolean | undefined, known: Array<string>): Partial<T> {
+  if (typeof value !== 'object' || value === null) return {};
+  const allowed = new Set([...known, 'methods', 'events']);
+  for (const key of Object.keys(value)) {
+    if (!allowed.has(key)) throw new Error(`fakeChrome: unknown option "${key}" in fakeChrome({ ${ns}: {...} }); known options: ${[...allowed].join(', ')}`);
   }
-  return opts as T;
+  return value;
 }
 
 /** Add the test's extra methods and events, and let it replace built-in methods. */
-function extend(ctx: Ctx, ns: string, api: Record<string, unknown>, opts: Extras): void {
+function extend<T extends object>(ctx: Ctx, ns: string, api: T, opts: Extras): void {
   for (const [name, script] of Object.entries(opts.methods ?? {})) {
     const path = `${ns}.${name}`;
     const next = scripted(ctx.host, `chrome.${path}`, script);
     // Each call gets its own copy, so code under test cannot change what a later call returns.
-    const fn = (...args: unknown[]) => afterwards(next(...args), (out) => (out instanceof Error ? out : snapshot(out)));
-    api[name] = SYNC_METHODS.has(path) ? syncApi(ctx.host, path, fn) : asyncApi(ctx.host, path, fn);
+    const fn = (...args: Array<unknown>) =>
+      afterwards(next(...args), (out) => (out instanceof Error ? out : toScriptedValue(snapshotValue(out))));
+    const method = SYNC_METHODS.has(path) ? syncApi(ctx.host, path, fn) : asyncApi(ctx.host, path, fn);
+    Object.defineProperty(api, name, { value: method, enumerable: true, writable: true, configurable: true });
   }
-  for (const name of opts.events ?? []) api[name] = ctx.event(`${ns}.${name}`);
+  for (const name of opts.events ?? []) {
+    Object.defineProperty(api, name, { value: ctx.event(`${ns}.${name}`), enumerable: true, writable: true, configurable: true });
+  }
 }
 
-function buildTabs(ctx: Ctx, opts: TabsOptions): Built {
+export interface FakeTabsApi {
+  TAB_ID_NONE: number;
+  TAB_INDEX_NONE: number;
+  onCreated: FakeEvent<[Tab]>;
+  onUpdated: FakeEvent<[number, TabChangeInfo, Tab]>;
+  onRemoved: FakeEvent<[number, { windowId: number; isWindowClosing: boolean }]>;
+  onActivated: FakeEvent<[{ tabId: number; windowId: number }]>;
+  onReplaced: FakeEvent<[number, number]>;
+  onAttached: FakeEvent<[number, { newWindowId: number; newPosition: number }]>;
+  get: (...args: Array<unknown>) => Promise<Tab> | undefined;
+  query: (...args: Array<unknown>) => Promise<Array<Tab>> | undefined;
+  create: (...args: Array<unknown>) => Promise<Tab> | undefined;
+  update: (...args: Array<unknown>) => Promise<Tab> | undefined;
+  remove: (...args: Array<unknown>) => Promise<void> | undefined;
+  reload: (...args: Array<unknown>) => Promise<void> | undefined;
+  goBack: (...args: Array<unknown>) => Promise<void> | undefined;
+  goForward: (...args: Array<unknown>) => Promise<void> | undefined;
+  group: (...args: Array<unknown>) => Promise<number> | undefined;
+  ungroup: (...args: Array<unknown>) => Promise<void> | undefined;
+  sendMessage?: (...args: Array<unknown>) => Promise<ScriptedValue> | undefined;
+}
+
+function buildTabs(ctx: Ctx, opts: TabsOptions): Built<FakeTabsApi, TabsHandle> {
   const { host, world } = ctx;
-  const call = (name: string, impl: Fn) => asyncApi(host, `tabs.${name}`, impl);
-  const api: Record<string, unknown> = {
+  const call = <R>(name: string, impl: (...args: Array<unknown>) => R) => asyncApi<R>(host, `tabs.${name}`, impl);
+  const api: FakeTabsApi = {
     TAB_ID_NONE: -1,
     TAB_INDEX_NONE: -1,
-    onCreated: ctx.event('tabs.onCreated'),
-    onUpdated: ctx.event('tabs.onUpdated'),
-    onRemoved: ctx.event('tabs.onRemoved'),
-    onActivated: ctx.event('tabs.onActivated'),
-    onReplaced: ctx.event('tabs.onReplaced'),
-    onAttached: ctx.event('tabs.onAttached'),
+    onCreated: ctx.event<[Tab]>('tabs.onCreated'),
+    onUpdated: ctx.event<[number, TabChangeInfo, Tab]>('tabs.onUpdated'),
+    onRemoved: ctx.event<[number, { windowId: number; isWindowClosing: boolean }]>('tabs.onRemoved'),
+    onActivated: ctx.event<[{ tabId: number; windowId: number }]>('tabs.onActivated'),
+    onReplaced: ctx.event<[number, number]>('tabs.onReplaced'),
+    onAttached: ctx.event<[number, { newWindowId: number; newPosition: number }]>('tabs.onAttached'),
     get: call('get', (tabId: unknown) => snapshot(world.mustTab(intArg('tabs.get', tabId)))),
     query: call('query', (q: unknown = {}) => {
-      if (!isObject(q)) throw invalid('tabs.query');
+      if (!isJsonObject(q)) throw invalid('tabs.query');
       return world.query(q).map((t) => snapshot(t));
     }),
     create: call('create', (props: unknown = {}) => {
@@ -994,7 +1134,7 @@ function buildTabs(ctx: Ctx, opts: TabsOptions): Built {
       return snapshot(world.createTab(p, 'later'));
     }),
     update: call('update', (first: unknown, second?: unknown) => {
-      const bare = isObject(first);
+      const bare = isJsonObject(first);
       const tab = bare ? world.activeTab() : world.mustTab(intArg('tabs.update', first));
       if (!tab) throw new ChromeError('No active tab to update.');
       const props = checkKeys('tabs.update', bare ? first : second, ['url', 'active', 'highlighted', 'pinned', 'muted', 'openerTabId', 'autoDiscardable', 'selected']);
@@ -1039,14 +1179,14 @@ function buildTabs(ctx: Ctx, opts: TabsOptions): Built {
       const id = intArg('tabs.sendMessage', tabId);
       if (sendOptions !== undefined) checkKeys('tabs.sendMessage', sendOptions, ['frameId', 'documentId']);
       world.mustTab(id);
-      const answer = dom.answer(id, jsonClone(message), { id: ctx.runtimeId });
+      const answer = dom.answer(id, cloneToJson(message), { id: ctx.runtimeId });
       if (!answer.present) throw new ChromeError(NO_RECEIVER);
       return afterwards(answer.value, reply);
     });
   }
   extend(ctx, 'tabs', api, opts);
 
-  const handle = {
+  const handle: TabsHandle = {
     /** Copies of every tab, in Chrome's order. */
     list: () => world.orderedTabs().map((t) => snapshot(t)),
     get: (id: number) => {
@@ -1064,10 +1204,10 @@ function buildTabs(ctx: Ctx, opts: TabsOptions): Built {
     /** Finish a load that navigation: 'manual' left loading. */
     completeLoad: (id: number, details: { title?: string } = {}) => world.completeLoad(world.mustTab(id), details, 'sync'),
     /** Change fields (title, audible, status...) and fire tabs.onUpdated with exactly those as changeInfo. */
-    patch: (id: number, changes: Record<string, unknown>) => {
+    patch: (id: number, changes: JsonObject) => {
       const tab = world.mustTab(id);
       Object.assign(tab, changes);
-      ctx.events.get('tabs.onUpdated')?.dispatch(id, jsonClone(changes), snapshot(tab));
+      ctx.events.get('tabs.onUpdated')?.dispatch(id, jsonCloneObject(changes), snapshot(tab));
     },
     /** The user switches to a tab. */
     activate: (id: number) => world.activate(world.mustTab(id), 'sync'),
@@ -1075,33 +1215,43 @@ function buildTabs(ctx: Ctx, opts: TabsOptions): Built {
   return { api, handle };
 }
 
-function buildTabGroups(ctx: Ctx, opts: TabGroupsOptions): Built {
+export interface FakeTabGroupsApi {
+  TAB_GROUP_ID_NONE: number;
+  onCreated: FakeEvent<[GroupState]>;
+  onUpdated: FakeEvent<[GroupState]>;
+  onRemoved: FakeEvent<[GroupState]>;
+  get: (...args: Array<unknown>) => Promise<GroupState> | undefined;
+  update: (...args: Array<unknown>) => Promise<GroupState> | undefined;
+  query: (...args: Array<unknown>) => Promise<Array<GroupState>> | undefined;
+}
+
+function buildTabGroups(ctx: Ctx, opts: TabGroupsOptions): Built<FakeTabGroupsApi, TabGroupsHandle> {
   const { host, world } = ctx;
-  const call = (name: string, impl: Fn) => asyncApi(host, `tabGroups.${name}`, impl);
-  const api: Record<string, unknown> = {
+  const call = <R>(name: string, impl: (...args: Array<unknown>) => R) => asyncApi<R>(host, `tabGroups.${name}`, impl);
+  const api: FakeTabGroupsApi = {
     TAB_GROUP_ID_NONE: -1,
-    onCreated: ctx.event('tabGroups.onCreated'),
-    onUpdated: ctx.event('tabGroups.onUpdated'),
-    onRemoved: ctx.event('tabGroups.onRemoved'),
+    onCreated: ctx.event<[GroupState]>('tabGroups.onCreated'),
+    onUpdated: ctx.event<[GroupState]>('tabGroups.onUpdated'),
+    onRemoved: ctx.event<[GroupState]>('tabGroups.onRemoved'),
     get: call('get', (groupId: unknown) => snapshot(world.mustGroup(intArg('tabGroups.get', groupId)))),
     update: call('update', (groupId: unknown, props: unknown) =>
       snapshot(world.updateGroup(intArg('tabGroups.update', groupId), checkKeys('tabGroups.update', props, ['collapsed', 'color', 'title']), 'later'))
     ),
     query: call('query', (q: unknown = {}) => {
       const filter = checkKeys('tabGroups.query', q, ['collapsed', 'color', 'title', 'windowId']);
-      return [...world.groups.values()]
-        .filter((g) => {
-          if (filter.collapsed !== undefined && g.collapsed !== filter.collapsed) return false;
-          if (filter.color !== undefined && g.color !== filter.color) return false;
-          if (filter.title !== undefined && !globToRegExp(String(filter.title)).test(g.title)) return false;
-          if (filter.windowId !== undefined && g.windowId !== (filter.windowId === -2 ? world.focusedWindowId : filter.windowId)) return false;
-          return true;
-        })
-        .map((g) => snapshot(g));
+      const matched: Array<GroupState> = [];
+      for (const g of world.groups.values()) {
+        if (filter.collapsed !== undefined && g.collapsed !== filter.collapsed) continue;
+        if (filter.color !== undefined && g.color !== filter.color) continue;
+        if (filter.title !== undefined && !globToRegExp(String(filter.title)).test(g.title)) continue;
+        if (filter.windowId !== undefined && g.windowId !== (filter.windowId === -2 ? world.focusedWindowId : filter.windowId)) continue;
+        matched.push(snapshot(g));
+      }
+      return matched;
     }),
   };
   extend(ctx, 'tabGroups', api, opts);
-  const handle = {
+  const handle: TabGroupsHandle = {
     list: () => [...world.groups.values()].map((g) => snapshot(g)),
     get: (id: number) => {
       const group = world.groups.get(id);
@@ -1119,17 +1269,36 @@ function buildTabGroups(ctx: Ctx, opts: TabGroupsOptions): Built {
   return { api, handle };
 }
 
-function buildWindows(ctx: Ctx, opts: WindowsOptions): Built {
+export interface FakeWindowsApi {
+  WINDOW_ID_NONE: number;
+  WINDOW_ID_CURRENT: number;
+  onCreated: FakeEvent<[WindowState]>;
+  onRemoved: FakeEvent<[number]>;
+  onFocusChanged: FakeEvent<[number]>;
+  get: (...args: Array<unknown>) => Promise<WindowView> | undefined;
+  getCurrent: (...args: Array<unknown>) => Promise<WindowView> | undefined;
+  getLastFocused: (...args: Array<unknown>) => Promise<WindowView> | undefined;
+  getAll: (...args: Array<unknown>) => Promise<Array<WindowView>> | undefined;
+  create: (...args: Array<unknown>) => Promise<WindowView> | undefined;
+  update: (...args: Array<unknown>) => Promise<WindowView> | undefined;
+  remove: (...args: Array<unknown>) => Promise<void> | undefined;
+}
+
+function buildWindows(ctx: Ctx, opts: WindowsOptions): Built<FakeWindowsApi, WindowsHandle> {
   const { host, world } = ctx;
-  const call = (name: string, impl: Fn) => asyncApi(host, `windows.${name}`, impl);
-  const view = (w: WindowState, populate: unknown) => ({ ...snapshot(w), ...(populate === true ? { tabs: world.windowTabs(w.id).map((t) => snapshot(t)) } : {}) });
+  const call = <R>(name: string, impl: (...args: Array<unknown>) => R) => asyncApi<R>(host, `windows.${name}`, impl);
+  const view = (w: WindowState, populate: unknown): WindowView => {
+    const base: WindowView = snapshot(w);
+    if (populate === true) base.tabs = world.windowTabs(w.id).map((t) => snapshot(t));
+    return base;
+  };
   const populateOf = (getInfo: unknown) => (getInfo === undefined ? undefined : checkKeys('windows.get', getInfo, ['populate', 'windowTypes']).populate);
-  const api: Record<string, unknown> = {
+  const api: FakeWindowsApi = {
     WINDOW_ID_NONE: -1,
     WINDOW_ID_CURRENT: -2,
-    onCreated: ctx.event('windows.onCreated'),
-    onRemoved: ctx.event('windows.onRemoved'),
-    onFocusChanged: ctx.event('windows.onFocusChanged'),
+    onCreated: ctx.event<[WindowState]>('windows.onCreated'),
+    onRemoved: ctx.event<[number]>('windows.onRemoved'),
+    onFocusChanged: ctx.event<[number]>('windows.onFocusChanged'),
     get: call('get', (windowId: unknown, getInfo?: unknown) => view(world.resolveWindow(intArg('windows.get', windowId)), populateOf(getInfo))),
     getCurrent: call('getCurrent', (getInfo?: unknown) => view(world.resolveWindow(-2), populateOf(getInfo))),
     getLastFocused: call('getLastFocused', (getInfo?: unknown) => view(world.resolveWindow(-2), populateOf(getInfo))),
@@ -1141,14 +1310,18 @@ function buildWindows(ctx: Ctx, opts: WindowsOptions): Built {
     update: call('update', (windowId: unknown, info: unknown) => {
       const found = world.resolveWindow(intArg('windows.update', windowId));
       const u = checkKeys('windows.update', info, ['focused', 'left', 'top', 'width', 'height', 'state', 'drawAttention']);
-      for (const key of ['left', 'top', 'width', 'height', 'state']) if (u[key] !== undefined) found[key] = u[key];
+      if (typeof u.left === 'number') found.left = u.left;
+      if (typeof u.top === 'number') found.top = u.top;
+      if (typeof u.width === 'number') found.width = u.width;
+      if (typeof u.height === 'number') found.height = u.height;
+      if (typeof u.state === 'string') found.state = u.state;
       if (u.focused === true) world.focusWindow(found.id, 'later');
       return view(found, false);
     }),
     remove: call('remove', (windowId: unknown) => world.removeWindow(intArg('windows.remove', windowId), 'later')),
   };
   extend(ctx, 'windows', api, opts);
-  const handle = {
+  const handle: WindowsHandle = {
     list: () => [...world.windows.values()].map((w) => snapshot(w)),
     get: (id: number) => {
       const found = world.windows.get(id);
@@ -1171,29 +1344,49 @@ function buildWindows(ctx: Ctx, opts: WindowsOptions): Built {
   return { api, handle };
 }
 
-function buildRuntime(ctx: Ctx, opts: RuntimeOptions, declared: boolean): Built {
+export interface FakeRuntimeApi {
+  id: string;
+  readonly lastError: { message: string } | undefined;
+  onMessage?: FakeEvent<[JsonValue | undefined, JsonObject, (response?: JsonValue) => void]>;
+  onConnect?: FakeEvent<[FakePort]>;
+  onInstalled?: FakeEvent<[JsonObject]>;
+  onStartup?: FakeEvent<[]>;
+  getURL?: (...args: Array<unknown>) => string;
+  getManifest?: (...args: Array<unknown>) => JsonObject;
+  getPlatformInfo?: (...args: Array<unknown>) => Promise<JsonObject> | undefined;
+  sendMessage?: (...args: Array<unknown>) => Promise<ScriptedValue> | undefined;
+  connect?: (...args: Array<unknown>) => FakePort;
+}
+
+function buildRuntime(ctx: Ctx, opts: RuntimeOptions, declared: boolean): Built<FakeRuntimeApi, RuntimeHandle> {
   const { host } = ctx;
-  const api: Record<string, unknown> = { id: ctx.runtimeId };
-  Object.defineProperty(api, 'lastError', { enumerable: false, configurable: true, get: () => host.errors.lastError });
+  const api: FakeRuntimeApi = {
+    id: ctx.runtimeId,
+    get lastError() {
+      return host.errors.lastError;
+    },
+  };
   if (!declared) return { api };
-  const outgoingPorts: FakePort[] = [];
-  const sync = (name: string, impl: Fn) => syncApi(host, `runtime.${name}`, impl);
-  const call = (name: string, impl: Fn) => asyncApi(host, `runtime.${name}`, impl);
+  const outgoingPorts: Array<FakePort> = [];
+  const sync = <R>(name: string, impl: (...args: Array<unknown>) => R) => syncApi<R>(host, `runtime.${name}`, impl);
+  const call = <R>(name: string, impl: (...args: Array<unknown>) => R) => asyncApi<R>(host, `runtime.${name}`, impl);
   const outgoing = opts.sendMessage === undefined ? undefined : scripted(host, 'chrome.runtime.sendMessage', opts.sendMessage);
+  const onMessage = ctx.event<[JsonValue | undefined, JsonObject, (response?: JsonValue) => void]>('runtime.onMessage');
+  const onConnect = ctx.event<[FakePort]>('runtime.onConnect');
   Object.assign(api, {
-    onMessage: ctx.event('runtime.onMessage'),
-    onConnect: ctx.event('runtime.onConnect'),
-    onInstalled: ctx.event('runtime.onInstalled'),
-    onStartup: ctx.event('runtime.onStartup'),
+    onMessage,
+    onConnect,
+    onInstalled: ctx.event<[JsonObject]>('runtime.onInstalled'),
+    onStartup: ctx.event<[]>('runtime.onStartup'),
     getURL: sync('getURL', (path: unknown) => `chrome-extension://${ctx.runtimeId}/${String(path).replace(/^\//, '')}`),
     getManifest: sync('getManifest', () => snapshot(opts.manifest ?? { manifest_version: 3, name: 'fake extension', version: '0.0.0' })),
     getPlatformInfo: call('getPlatformInfo', () => snapshot(opts.platform ?? { os: 'mac', arch: 'arm64', nacl_arch: 'arm64' })),
-    sendMessage: call('sendMessage', (...args: unknown[]) => {
+    sendMessage: call('sendMessage', (...args: Array<unknown>) => {
       if (typeof args[0] === 'string' && args.length >= 2) args.shift();
       if (!outgoing) throw new ChromeError(NO_RECEIVER);
-      return afterwards(outgoing(jsonClone(args[0]), args[1]), reply);
+      return afterwards(outgoing(cloneToJson(args[0]), args[1]), reply);
     }),
-    connect: sync('connect', (...args: unknown[]) => {
+    connect: sync('connect', (...args: Array<unknown>) => {
       if (typeof args[0] === 'string') args.shift();
       const info = args[0] === undefined ? {} : checkKeys('runtime.connect', args[0], ['name', 'includeTlsChannelId']);
       const { client, server } = FakePort.pair(host, typeof info.name === 'string' ? info.name : '');
@@ -1204,14 +1397,13 @@ function buildRuntime(ctx: Ctx, opts: RuntimeOptions, declared: boolean): Built 
   });
   extend(ctx, 'runtime', api, opts);
 
-  const handle = {
+  const handle: RuntimeHandle = {
     /**
      * Another extension page (the side panel) calls chrome.runtime.sendMessage(message): the onMessage listeners run
      * with (message, sender, sendResponse). Resolves with the response. Rejects like Chrome when nobody answers.
      */
-    send: (message: unknown, sender: Record<string, unknown> = { id: ctx.runtimeId }, timeoutMs = 5000): Promise<unknown> =>
+    send: (message: unknown, sender: JsonObject = { id: ctx.runtimeId }, timeoutMs = 5000): Promise<JsonValue | undefined> =>
       new Promise((resolve, reject) => {
-        const onMessage = ctx.events.get('runtime.onMessage') as FakeEvent<any>;
         let answered = false;
         const timer = setTimeout(
           () => reject(new Error(`fakeChrome: an onMessage listener returned true but never called sendResponse within ${timeoutMs} ms`)),
@@ -1221,16 +1413,16 @@ function buildRuntime(ctx: Ctx, opts: RuntimeOptions, declared: boolean): Built 
           if (answered) return;
           answered = true;
           clearTimeout(timer);
-          resolve(jsonClone(value));
+          resolve(cloneToJson(value));
         };
         if (!onMessage.hasListeners()) {
           clearTimeout(timer);
           reject(new Error(NO_RECEIVER));
           return;
         }
-        let results: unknown[];
+        let results: Array<EventListenerResult>;
         try {
-          results = onMessage.dispatch(jsonClone(message), sender, sendResponse);
+          results = onMessage.dispatch(cloneToJson(message), sender, sendResponse);
         } catch (error) {
           clearTimeout(timer);
           reject(error);
@@ -1242,10 +1434,10 @@ function buildRuntime(ctx: Ctx, opts: RuntimeOptions, declared: boolean): Built 
         }
       }),
     /** A page (the side panel) connects: onConnect listeners get the server end, you get the client end. */
-    connect: (info: { name?: string } = {}, sender: Record<string, unknown> = { id: ctx.runtimeId }): FakePort => {
+    connect: (info: { name?: string } = {}, sender: JsonObject = { id: ctx.runtimeId }): FakePort => {
       const { client, server } = FakePort.pair(host, info.name ?? '', sender);
       ctx.workerPorts.push(server);
-      (ctx.events.get('runtime.onConnect') as FakeEvent<any>).dispatch(server);
+      onConnect.dispatch(server);
       return client;
     },
     /** The far ends of ports the code under test opened with chrome.runtime.connect. */
@@ -1254,26 +1446,47 @@ function buildRuntime(ctx: Ctx, opts: RuntimeOptions, declared: boolean): Built 
   return { api, handle };
 }
 
-function buildSidePanel(ctx: Ctx, opts: SidePanelOptions): Built {
+export interface FakeSidePanelApi {
+  setOptions: (...args: Array<unknown>) => Promise<void> | undefined;
+  getOptions: (...args: Array<unknown>) => Promise<SidePanelTabOptions> | undefined;
+  setPanelBehavior: (...args: Array<unknown>) => Promise<void> | undefined;
+  getPanelBehavior: (...args: Array<unknown>) => Promise<SidePanelBehavior> | undefined;
+  open: (...args: Array<unknown>) => Promise<ScriptedValue> | undefined;
+}
+
+function buildSidePanel(ctx: Ctx, opts: SidePanelOptions): Built<FakeSidePanelApi, SidePanelHandle> {
   const { host } = ctx;
-  const call = (name: string, impl: Fn) => asyncApi(host, `sidePanel.${name}`, impl);
-  const optionsByTab = new Map<number | 'default', Record<string, unknown>>();
-  const opened: Array<Record<string, unknown>> = [];
-  let behavior: Record<string, unknown> = { openPanelOnActionClick: false };
+  const call = <R>(name: string, impl: (...args: Array<unknown>) => R) => asyncApi<R>(host, `sidePanel.${name}`, impl);
+  const optionsByTab = new Map<number | 'default', Partial<SidePanelTabOptions>>();
+  const opened: Array<SidePanelOpenCall> = [];
+  const behavior: SidePanelBehavior = { openPanelOnActionClick: false };
   const openGate = opts.open === undefined ? undefined : gate(host, 'chrome.sidePanel.open', opts.open);
-  const api: Record<string, unknown> = {
+  const mergedOptions = (tabId?: number): SidePanelTabOptions => {
+    const merged: SidePanelTabOptions = { enabled: true };
+    const defaults = optionsByTab.get('default');
+    if (defaults) Object.assign(merged, defaults);
+    if (tabId !== undefined) {
+      const perTab = optionsByTab.get(tabId);
+      if (perTab) Object.assign(merged, perTab);
+    }
+    return snapshot(merged);
+  };
+  const api: FakeSidePanelApi = {
     setOptions: call('setOptions', (o: unknown) => {
       const p = checkKeys('sidePanel.setOptions', o, ['tabId', 'path', 'enabled']);
       const key = typeof p.tabId === 'number' ? p.tabId : 'default';
-      const { tabId: _tabId, ...rest } = p;
-      optionsByTab.set(key, { ...(optionsByTab.get(key) ?? {}), ...rest });
+      const entry: Partial<SidePanelTabOptions> = { ...(optionsByTab.get(key) ?? {}) };
+      if (typeof p.enabled === 'boolean') entry.enabled = p.enabled;
+      if (typeof p.path === 'string') entry.path = p.path;
+      optionsByTab.set(key, entry);
     }),
     getOptions: call('getOptions', (o: unknown = {}) => {
       const p = checkKeys('sidePanel.getOptions', o, ['tabId']);
-      return snapshot({ enabled: true, ...(optionsByTab.get('default') ?? {}), ...(typeof p.tabId === 'number' ? (optionsByTab.get(p.tabId) ?? {}) : {}) });
+      return mergedOptions(typeof p.tabId === 'number' ? p.tabId : undefined);
     }),
     setPanelBehavior: call('setPanelBehavior', (b: unknown) => {
-      behavior = { ...behavior, ...checkKeys('sidePanel.setPanelBehavior', b, ['openPanelOnActionClick']) };
+      const p = checkKeys('sidePanel.setPanelBehavior', b, ['openPanelOnActionClick']);
+      if (typeof p.openPanelOnActionClick === 'boolean') behavior.openPanelOnActionClick = p.openPanelOnActionClick;
     }),
     getPanelBehavior: call('getPanelBehavior', () => snapshot(behavior)),
     open: call('open', (o: unknown) => {
@@ -1281,14 +1494,17 @@ function buildSidePanel(ctx: Ctx, opts: SidePanelOptions): Built {
       if (p.tabId === undefined && p.windowId === undefined) throw new ChromeError('At least one of tabId or windowId must be provided.');
       const refused = openGate?.(p);
       if (refused) return refused;
-      opened.push(snapshot(p));
+      const callEntry: SidePanelOpenCall = {};
+      if (typeof p.tabId === 'number') callEntry.tabId = p.tabId;
+      if (typeof p.windowId === 'number') callEntry.windowId = p.windowId;
+      opened.push(snapshot(callEntry));
       return undefined;
     }),
   };
   extend(ctx, 'sidePanel', api, opts);
-  const handle = {
+  const handle: SidePanelHandle = {
     /** What setOptions stored for a tab (or the default entry), merged like getOptions does. */
-    optionsFor: (tabId?: number) => snapshot({ enabled: true, ...(optionsByTab.get('default') ?? {}), ...(tabId === undefined ? {} : (optionsByTab.get(tabId) ?? {})) }),
+    optionsFor: (tabId?: number) => mergedOptions(tabId),
     get behavior() {
       return snapshot(behavior);
     },
@@ -1298,9 +1514,13 @@ function buildSidePanel(ctx: Ctx, opts: SidePanelOptions): Built {
   return { api, handle };
 }
 
-function buildScripting(ctx: Ctx, opts: ScriptingOptions): Built {
+export interface FakeScriptingApi {
+  executeScript: (...args: Array<unknown>) => Promise<ScriptedValue> | undefined;
+}
+
+function buildScripting(ctx: Ctx, opts: ScriptingOptions): Built<FakeScriptingApi> {
   const { host, world } = ctx;
-  const results =
+  const results: Fn =
     opts.executeScript === undefined
       ? () => {
           throw host.violation(
@@ -1309,7 +1529,7 @@ function buildScripting(ctx: Ctx, opts: ScriptingOptions): Built {
           );
         }
       : scripted(host, 'chrome.scripting.executeScript', opts.executeScript);
-  const api: Record<string, unknown> = {
+  const api: FakeScriptingApi = {
     executeScript: asyncApi(host, 'scripting.executeScript', (injection: unknown) => {
       const inj = checkKeys('scripting.executeScript', injection, ['target', 'func', 'args', 'files', 'world', 'injectImmediately']);
       const target = checkKeys('scripting.executeScript', inj.target, ['tabId', 'frameIds', 'documentIds', 'allFrames']);
@@ -1317,7 +1537,7 @@ function buildScripting(ctx: Ctx, opts: ScriptingOptions): Built {
       if (ctx.hasTabs) world.mustTab(tabId);
       return afterwards(results(inj), (out) => {
         if (out instanceof Error) return out;
-        return Array.isArray(out) ? jsonClone(out) : [{ frameId: 0, documentId: 'FAKEDOCUMENT00000000000000000000', result: jsonClone(out) }];
+        return Array.isArray(out) ? cloneToJson(out) : [{ frameId: 0, documentId: 'FAKEDOCUMENT00000000000000000000', result: cloneToJson(out) }];
       });
     }),
   };
@@ -1325,9 +1545,18 @@ function buildScripting(ctx: Ctx, opts: ScriptingOptions): Built {
   return { api };
 }
 
-function buildDebugger(ctx: Ctx, opts: DebuggerOptions): Built {
+export interface FakeDebuggerApi {
+  onEvent: FakeEvent<[{ tabId: number }, string, JsonValue | undefined]>;
+  onDetach: FakeEvent<[{ tabId: number }, string]>;
+  attach: (...args: Array<unknown>) => Promise<ScriptedValue> | undefined;
+  detach: (...args: Array<unknown>) => Promise<void> | undefined;
+  getTargets: (...args: Array<unknown>) => Promise<ScriptedValue> | undefined;
+  sendCommand: (...args: Array<unknown>) => Promise<ScriptedValue> | undefined;
+}
+
+function buildDebugger(ctx: Ctx, opts: DebuggerOptions): Built<FakeDebuggerApi, DebuggerHandle> {
   const { host } = ctx;
-  const call = (name: string, impl: Fn) => asyncApi(host, `debugger.${name}`, impl);
+  const call = <R>(name: string, impl: (...args: Array<unknown>) => R) => asyncApi<R>(host, `debugger.${name}`, impl);
   const attached = new Map<number, string>();
   const attachGate = opts.attach === undefined ? undefined : gate(host, 'chrome.debugger.attach', opts.attach);
   const commands = new Map<string, Fn>();
@@ -1339,9 +1568,11 @@ function buildDebugger(ctx: Ctx, opts: DebuggerOptions): Built {
     return t.tabId;
   };
   const notAttached = (tabId: number) => new ChromeError(`Debugger is not attached to the tab with id: ${tabId}.`);
-  const api: Record<string, unknown> = {
-    onEvent: ctx.event('debugger.onEvent'),
-    onDetach: ctx.event('debugger.onDetach'),
+  const onEvent = ctx.event<[{ tabId: number }, string, JsonValue | undefined]>('debugger.onEvent');
+  const onDetach = ctx.event<[{ tabId: number }, string]>('debugger.onDetach');
+  const api: FakeDebuggerApi = {
+    onEvent,
+    onDetach,
     attach: call('attach', (target: unknown, requiredVersion: unknown) => {
       const tabId = tabOf('attach', target);
       if (typeof requiredVersion !== 'string') throw invalid('debugger.attach');
@@ -1356,11 +1587,11 @@ function buildDebugger(ctx: Ctx, opts: DebuggerOptions): Built {
       if (!attached.delete(tabId)) throw notAttached(tabId);
     }),
     getTargets: call('getTargets', () => {
-      const targets = [];
+      const targets: Array<{ tabId: number; attached: boolean; type: string }> = [];
       for (const [tabId] of attached.entries()) {
         targets.push({ tabId, attached: true, type: 'page' });
       }
-      return afterwards(targets, (res) => jsonClone(res));
+      return afterwards(targets, (res) => cloneToJson(res));
     }),
     sendCommand: call('sendCommand', (target: unknown, method: unknown, params?: unknown) => {
       const tabId = tabOf('sendCommand', target);
@@ -1372,12 +1603,12 @@ function buildDebugger(ctx: Ctx, opts: DebuggerOptions): Built {
           `fakeChrome: chrome.debugger.sendCommand('${method}') has no scripted result - add it to fakeChrome({ debugger: { commands: { '${method}': ... } } })`
         );
       }
-      const out = command ? command(params, target) : (fallback as Fn)(method, params, target);
-      return afterwards(out, (result) => (result instanceof Error ? result : result === undefined ? {} : jsonClone(result)));
+      const out = command ? command(params, target) : fallback?.(method, params, target);
+      return afterwards(out, (result) => (result instanceof Error ? result : result === undefined ? {} : cloneToJson(result)));
     }),
   };
   extend(ctx, 'debugger', api, opts);
-  const handle = {
+  const handle: DebuggerHandle = {
     /** Tab ids that currently have the debugger attached. */
     get attached() {
       return [...attached.keys()];
@@ -1385,24 +1616,34 @@ function buildDebugger(ctx: Ctx, opts: DebuggerOptions): Built {
     /** The browser ends the session (DevTools opened, the tab closed, the user pressed Cancel): debugger.onDetach fires. */
     detach: (tabId: number, reason = 'target_closed') => {
       if (!attached.delete(tabId)) throw new Error(`fakeChrome: the debugger is not attached to tab ${tabId}`);
-      (ctx.events.get('debugger.onDetach') as FakeEvent<any>).dispatch({ tabId }, reason);
+      onDetach.dispatch({ tabId }, reason);
     },
     /** A CDP event from the page: debugger.onEvent fires. */
     event: (tabId: number, method: string, params: unknown = {}) => {
       if (!attached.has(tabId)) throw new Error(`fakeChrome: the debugger is not attached to tab ${tabId}`);
-      (ctx.events.get('debugger.onEvent') as FakeEvent<any>).dispatch({ tabId }, method, jsonClone(params));
+      onEvent.dispatch({ tabId }, method, cloneToJson(params));
     },
   };
   return { api, handle };
 }
 
-function buildAlarms(ctx: Ctx, opts: AlarmsOptions): Built {
+export interface FakeAlarmsApi {
+  onAlarm: FakeEvent<[AlarmState]>;
+  create: (...args: Array<unknown>) => Promise<void> | undefined;
+  get: (...args: Array<unknown>) => Promise<AlarmState | undefined> | undefined;
+  getAll: (...args: Array<unknown>) => Promise<Array<AlarmState>> | undefined;
+  clear: (...args: Array<unknown>) => Promise<boolean> | undefined;
+  clearAll: (...args: Array<unknown>) => Promise<boolean> | undefined;
+}
+
+function buildAlarms(ctx: Ctx, opts: AlarmsOptions): Built<FakeAlarmsApi, AlarmsHandle> {
   const { host } = ctx;
-  const call = (name: string, impl: Fn) => asyncApi(host, `alarms.${name}`, impl);
-  const alarms = new Map<string, { name: string; scheduledTime: number; periodInMinutes?: number }>();
-  const api: Record<string, unknown> = {
-    onAlarm: ctx.event('alarms.onAlarm'),
-    create: call('create', (...args: unknown[]) => {
+  const call = <R>(name: string, impl: (...args: Array<unknown>) => R) => asyncApi<R>(host, `alarms.${name}`, impl);
+  const alarms = new Map<string, AlarmState>();
+  const onAlarm = ctx.event<[AlarmState]>('alarms.onAlarm');
+  const api: FakeAlarmsApi = {
+    onAlarm,
+    create: call('create', (...args: Array<unknown>) => {
       const name = typeof args[0] === 'string' ? args[0] : '';
       const info = checkKeys('alarms.create', typeof args[0] === 'string' ? args[1] : args[0], ['when', 'delayInMinutes', 'periodInMinutes']);
       if (info.when !== undefined && info.delayInMinutes !== undefined) throw new ChromeError('Cannot set both when and delayInMinutes.');
@@ -1410,7 +1651,9 @@ function buildAlarms(ctx: Ctx, opts: AlarmsOptions): Built {
         throw new ChromeError('Must set at least one of when, delayInMinutes, or periodInMinutes.');
       }
       const first = typeof info.when === 'number' ? info.when : Date.now() + 60_000 * Number(info.delayInMinutes ?? info.periodInMinutes);
-      alarms.set(name, { name, scheduledTime: first, ...(info.periodInMinutes === undefined ? {} : { periodInMinutes: Number(info.periodInMinutes) }) });
+      const alarm: AlarmState = { name, scheduledTime: first };
+      if (info.periodInMinutes !== undefined) alarm.periodInMinutes = Number(info.periodInMinutes);
+      alarms.set(name, alarm);
     }),
     get: call('get', (name: unknown = '') => {
       const found = alarms.get(String(name));
@@ -1425,7 +1668,7 @@ function buildAlarms(ctx: Ctx, opts: AlarmsOptions): Built {
     }),
   };
   extend(ctx, 'alarms', api, opts);
-  const handle = {
+  const handle: AlarmsHandle = {
     list: () => [...alarms.values()].map((a) => snapshot(a)),
     /** The alarm goes off: alarms.onAlarm fires. A one-shot alarm is removed first; a repeating one moves to its next time. */
     fire: (name = '') => {
@@ -1434,63 +1677,99 @@ function buildAlarms(ctx: Ctx, opts: AlarmsOptions): Built {
       const fired = snapshot(found);
       if (found.periodInMinutes === undefined) alarms.delete(name);
       else found.scheduledTime += 60_000 * found.periodInMinutes;
-      (ctx.events.get('alarms.onAlarm') as FakeEvent<any>).dispatch(fired);
+      onAlarm.dispatch(fired);
     },
   };
   return { api, handle };
 }
 
-function buildDnr(ctx: Ctx, opts: DnrOptions): Built {
+export interface FakeDnrApi {
+  updateDynamicRules: (...args: Array<unknown>) => Promise<void> | undefined;
+  getDynamicRules: (...args: Array<unknown>) => Promise<Array<DnrRule>> | undefined;
+  updateSessionRules: (...args: Array<unknown>) => Promise<void> | undefined;
+  getSessionRules: (...args: Array<unknown>) => Promise<Array<DnrRule>> | undefined;
+}
+
+function isDnrRule(value: unknown): value is DnrRule {
+  return isJsonObject(value) && typeof value.id === 'number';
+}
+
+function cloneDnrRule(rule: DnrRule): DnrRule {
+  const cloned = jsonCloneObject(rule);
+  const id = typeof cloned.id === 'number' ? cloned.id : rule.id;
+  return { ...cloned, id };
+}
+
+function buildDnr(ctx: Ctx, opts: DnrOptions): Built<FakeDnrApi, DnrHandle> {
   const { host } = ctx;
-  const sets = { dynamic: new Map<number, Record<string, unknown>>(), session: new Map<number, Record<string, unknown>>() };
+  const sets = { dynamic: new Map<number, DnrRule>(), session: new Map<number, DnrRule>() };
   for (const [kind, rules] of [['dynamic', opts.dynamicRules], ['session', opts.sessionRules]] as const) {
-    for (const rule of rules ?? []) sets[kind].set(Number(rule.id), jsonClone(rule));
+    for (const rule of rules ?? []) sets[kind].set(Number(rule.id), cloneDnrRule(rule));
   }
   const rulesOf = (kind: 'dynamic' | 'session') => [...sets[kind].values()].sort((a, b) => Number(a.id) - Number(b.id));
   const update = (kind: 'dynamic' | 'session') => (details: unknown) => {
     const name = `declarativeNetRequest.update${kind === 'dynamic' ? 'Dynamic' : 'Session'}Rules`;
     const o = checkKeys(name, details, ['addRules', 'removeRuleIds']);
     const next = new Map(sets[kind]);
-    for (const id of (o.removeRuleIds as unknown[] | undefined) ?? []) next.delete(intArg(name, id));
-    for (const rule of (o.addRules as Array<Record<string, unknown>> | undefined) ?? []) {
-      const id = rule.id;
+    const removeIds = Array.isArray(o.removeRuleIds) ? o.removeRuleIds : [];
+    for (const id of removeIds) next.delete(intArg(name, id));
+    const addRules = Array.isArray(o.addRules) ? o.addRules : [];
+    for (const rawRule of addRules) {
+      if (!isJsonObject(rawRule)) throw invalid(name, 'rule must be an object');
+      const id = rawRule.id;
       if (typeof id !== 'number' || !Number.isInteger(id) || id < 1) throw new ChromeError(`Rule with id ${String(id)} must have an integer id of at least 1.`);
       if (next.has(id)) throw new ChromeError(`Rule with id ${id} does not have a unique ID.`);
-      next.set(id, jsonClone(rule));
+      if (isDnrRule(rawRule)) next.set(id, cloneDnrRule(rawRule));
     }
     sets[kind] = next;
   };
   const get = (kind: 'dynamic' | 'session') => (filter: unknown = {}) => {
-    const ids = checkKeys('declarativeNetRequest.getRules', filter, ['ruleIds']).ruleIds as number[] | undefined;
-    return rulesOf(kind).filter((r) => !ids || ids.includes(Number(r.id))).map((r) => jsonClone(r));
+    const rawIds = checkKeys('declarativeNetRequest.getRules', filter, ['ruleIds']).ruleIds;
+    const ids = Array.isArray(rawIds) ? rawIds.filter((id): id is number => typeof id === 'number') : undefined;
+    return rulesOf(kind).filter((r) => !ids || ids.includes(Number(r.id))).map((r) => cloneDnrRule(r));
   };
-  const call = (name: string, impl: Fn) => asyncApi(host, `declarativeNetRequest.${name}`, impl);
-  const api: Record<string, unknown> = {
+  const call = <R>(name: string, impl: (...args: Array<unknown>) => R) => asyncApi<R>(host, `declarativeNetRequest.${name}`, impl);
+  const api: FakeDnrApi = {
     updateDynamicRules: call('updateDynamicRules', update('dynamic')),
     getDynamicRules: call('getDynamicRules', get('dynamic')),
     updateSessionRules: call('updateSessionRules', update('session')),
     getSessionRules: call('getSessionRules', get('session')),
   };
   extend(ctx, 'declarativeNetRequest', api, opts);
-  const handle = {
-    dynamicRules: () => rulesOf('dynamic').map((r) => jsonClone(r)),
-    sessionRules: () => rulesOf('session').map((r) => jsonClone(r)),
+  const handle: DnrHandle = {
+    dynamicRules: () => rulesOf('dynamic').map((r) => cloneDnrRule(r)),
+    sessionRules: () => rulesOf('session').map((r) => cloneDnrRule(r)),
   };
   return { api, handle };
 }
 
-function buildAction(ctx: Ctx, opts: ActionOptions): Built {
+export interface FakeActionApi {
+  onClicked: FakeEvent<[TabInit]>;
+  setBadgeText: (...args: Array<unknown>) => Promise<void> | undefined;
+  getBadgeText: (...args: Array<unknown>) => Promise<string> | undefined;
+  setBadgeBackgroundColor: (...args: Array<unknown>) => Promise<void> | undefined;
+  setTitle: (...args: Array<unknown>) => Promise<void> | undefined;
+}
+
+interface ActionSlot {
+  d: JsonObject;
+  key: number | 'default';
+}
+
+function buildAction(ctx: Ctx, opts: ActionOptions): Built<FakeActionApi, ActionHandle> {
   const { host, world } = ctx;
-  const call = (name: string, impl: Fn) => asyncApi(host, `action.${name}`, impl);
+  const call = <R>(name: string, impl: (...args: Array<unknown>) => R) => asyncApi<R>(host, `action.${name}`, impl);
   const texts = new Map<number | 'default', string>();
-  const colors = new Map<number | 'default', unknown>();
+  const colors = new Map<number | 'default', JsonValue | undefined>();
   const titles = new Map<number | 'default', string>();
-  const slot = (api: string, details: unknown, keys: string[]) => {
+  const slot = (api: string, details: unknown, keys: Array<string>): ActionSlot => {
     const d = checkKeys(`action.${api}`, details, ['tabId', ...keys]);
-    return { d, key: (typeof d.tabId === 'number' ? d.tabId : 'default') as number | 'default' };
+    const key: number | 'default' = typeof d.tabId === 'number' ? d.tabId : 'default';
+    return { d, key };
   };
-  const api: Record<string, unknown> = {
-    onClicked: ctx.event('action.onClicked'),
+  const onClicked = ctx.event<[TabInit]>('action.onClicked');
+  const api: FakeActionApi = {
+    onClicked,
     setBadgeText: call('setBadgeText', (details: unknown) => {
       const { d, key } = slot('setBadgeText', details, ['text']);
       texts.set(key, String(d.text ?? ''));
@@ -1501,7 +1780,7 @@ function buildAction(ctx: Ctx, opts: ActionOptions): Built {
     }),
     setBadgeBackgroundColor: call('setBadgeBackgroundColor', (details: unknown) => {
       const { d, key } = slot('setBadgeBackgroundColor', details, ['color']);
-      colors.set(key, jsonClone(d.color));
+      colors.set(key, cloneToJson(d.color));
     }),
     setTitle: call('setTitle', (details: unknown) => {
       const { d, key } = slot('setTitle', details, ['title']);
@@ -1509,7 +1788,7 @@ function buildAction(ctx: Ctx, opts: ActionOptions): Built {
     }),
   };
   extend(ctx, 'action', api, opts);
-  const handle = {
+  const handle: ActionHandle = {
     /** What setBadgeText stored for a tab (or the default entry). */
     badgeText: (tabId?: number) => (tabId === undefined ? texts.get('default') : (texts.get(tabId) ?? texts.get('default'))) ?? '',
     badgeColor: (tabId?: number) => (tabId === undefined ? colors.get('default') : (colors.get(tabId) ?? colors.get('default'))),
@@ -1518,7 +1797,7 @@ function buildAction(ctx: Ctx, opts: ActionOptions): Built {
     click: (tab?: TabInit) => {
       const clicked = tab ?? world.activeTab();
       if (!clicked) throw new Error('fakeChrome: fc.action.click() needs a tab, and there is no active tab (declare tabs, or pass one)');
-      (ctx.events.get('action.onClicked') as FakeEvent<any>).dispatch(snapshot(clicked));
+      onClicked.dispatch(snapshot(clicked));
     },
   };
   return { api, handle };
@@ -1539,8 +1818,20 @@ function strict<T extends object>(host: Host, target: T, path: string, hint: (ke
   const shown = Object.keys(target).join(', ');
   Object.defineProperty(target, INSPECT, { enumerable: false, value: () => `FakeChrome ${path} { ${shown} }` });
   return new Proxy(target, {
-    get(t, key, receiver) {
-      if (typeof key === 'symbol' || key in t) return Reflect.get(t, key, receiver);
+    get(t, key, receiver: unknown) {
+      if (typeof key === 'symbol' || key in t) {
+        let current: object | null = t;
+        while (current !== null) {
+          const desc = Object.getOwnPropertyDescriptor(current, key);
+          if (desc !== undefined) {
+            const raw: unknown = desc.get ? desc.get.call(receiver) : desc.value;
+            return raw;
+          }
+          const proto: unknown = Object.getPrototypeOf(current);
+          current = typeof proto === 'object' ? proto : null;
+        }
+        return undefined;
+      }
       if (PROBES.has(key) || absent?.has(key)) return undefined;
       throw host.violation(`fakeChrome: ${path}.${key} was not declared for this test - ${hint(key)}`);
     },
@@ -1551,23 +1842,43 @@ function strict<T extends object>(host: Host, target: T, path: string, hint: (ke
 // fakeChrome()
 // ---------------------------------------------------------------------------------------------
 
+export interface FakeStorageApi {
+  local: StorageAreaLike;
+  session: StorageAreaLike;
+  onChanged: FakeEvent<[StorageChanges, 'session' | 'local']>;
+}
+
+export interface FakeChromeApi {
+  tabs: FakeTabsApi;
+  tabGroups: FakeTabGroupsApi;
+  windows: FakeWindowsApi;
+  storage: FakeStorageApi;
+  runtime: FakeRuntimeApi;
+  sidePanel: FakeSidePanelApi;
+  scripting: FakeScriptingApi;
+  debugger: FakeDebuggerApi;
+  alarms: FakeAlarmsApi;
+  declarativeNetRequest: FakeDnrApi;
+  action: FakeActionApi;
+}
+
 export interface FakeChrome {
   /** The fake chrome object. Install it: globalThis.chrome = fc.chrome (or fc.install()). */
-  readonly chrome: Record<string, any>;
+  readonly chrome: FakeChromeApi;
   /** Every chrome.* call the code made, in order: { api: 'tabs.group', args: [...] } (callbacks are not in args). Includes addListener/removeListener. */
-  readonly calls: Call[];
+  readonly calls: Array<Call>;
   /** The calls to one API, e.g. callsTo('tabs.group'). */
-  callsTo(api: string): Call[];
+  callsTo(api: string): Array<Call>;
   /** Forget the calls so far (the same array object, emptied). */
   resetCalls(): void;
   /** Test mistakes the fake threw (undeclared API, exhausted script...), even if the code under test swallowed the throw. */
-  readonly violations: Error[];
+  readonly violations: Array<Error>;
   /** Throws if the fake ever threw a test mistake. */
   assertClean(): void;
   /** lastError messages that a callback never looked at (Chrome logs "Unchecked runtime.lastError" for them). */
-  readonly uncheckedLastErrors: string[];
+  readonly uncheckedLastErrors: Array<string>;
   /** Call the listeners of an event now: fire('tabs.onCreated', tab). Returns what they returned. */
-  fire(event: string, ...args: unknown[]): unknown[];
+  fire(event: string, ...args: Array<unknown>): Array<EventListenerResult>;
   /** Resolves once every callback and event the fake queued has run. */
   settle(): Promise<void>;
   /** Set globalThis.chrome. Returns a function that puts back what was there. */
@@ -1593,24 +1904,24 @@ export interface FakeChrome {
 }
 
 export interface TabsHandle {
-  list(): Tab[];
+  list(): Array<Tab>;
   get(id: number): Tab | undefined;
   add(init?: TabInit): Tab;
   close(id: number): void;
   replace(oldId: number, init?: TabInit): Tab;
   navigate(id: number, url: string): void;
   completeLoad(id: number, details?: { title?: string }): void;
-  patch(id: number, changes: Record<string, unknown>): void;
+  patch(id: number, changes: JsonObject): void;
   activate(id: number): void;
 }
 export interface TabGroupsHandle {
-  list(): GroupState[];
+  list(): Array<GroupState>;
   get(id: number): GroupState | undefined;
   add(init?: GroupInit): GroupState;
   remove(id: number): void;
 }
 export interface WindowsHandle {
-  list(): WindowState[];
+  list(): Array<WindowState>;
   get(id: number): WindowState | undefined;
   readonly focusedId: number | undefined;
   add(init?: WindowInit): WindowState;
@@ -1618,31 +1929,31 @@ export interface WindowsHandle {
   close(id: number): void;
 }
 export interface RuntimeHandle {
-  send(message: unknown, sender?: Record<string, unknown>, timeoutMs?: number): Promise<unknown>;
-  connect(info?: { name?: string }, sender?: Record<string, unknown>): FakePort;
-  readonly outgoingPorts: FakePort[];
+  send(message: unknown, sender?: JsonObject, timeoutMs?: number): Promise<JsonValue | undefined>;
+  connect(info?: { name?: string }, sender?: JsonObject): FakePort;
+  readonly outgoingPorts: Array<FakePort>;
 }
 export interface SidePanelHandle {
-  optionsFor(tabId?: number): Record<string, unknown>;
-  readonly behavior: Record<string, unknown>;
-  readonly opened: Array<Record<string, unknown>>;
+  optionsFor(tabId?: number): SidePanelTabOptions;
+  readonly behavior: SidePanelBehavior;
+  readonly opened: Array<SidePanelOpenCall>;
 }
 export interface DebuggerHandle {
-  readonly attached: number[];
+  readonly attached: Array<number>;
   detach(tabId: number, reason?: string): void;
   event(tabId: number, method: string, params?: unknown): void;
 }
 export interface AlarmsHandle {
-  list(): Array<{ name: string; scheduledTime: number; periodInMinutes?: number }>;
+  list(): Array<AlarmState>;
   fire(name?: string): void;
 }
 export interface DnrHandle {
-  dynamicRules(): Array<Record<string, unknown>>;
-  sessionRules(): Array<Record<string, unknown>>;
+  dynamicRules(): Array<DnrRule>;
+  sessionRules(): Array<DnrRule>;
 }
 export interface ActionHandle {
   badgeText(tabId?: number): string;
-  badgeColor(tabId?: number): unknown;
+  badgeColor(tabId?: number): JsonValue | undefined;
   title(tabId?: number): string | undefined;
   click(tab?: TabInit): void;
 }
@@ -1661,22 +1972,24 @@ export function fakeChrome(input: FakeChromeOptions = {}): FakeChrome {
   for (const key of Object.keys(input)) {
     if (!known.includes(key)) throw new Error(`fakeChrome: unknown namespace "${key}" in fakeChrome({...}); known: ${known.join(', ')}`);
   }
-  const value = (name: string): unknown => (input as Record<string, unknown>)[name];
-  const wants = (name: string): boolean => Boolean(value(name));
+  const optionEntries = new Map<string, unknown>(Object.entries(input));
+  const wants = (name: string): boolean => Boolean(optionEntries.get(name));
+  const isDisabled = (name: string): boolean => optionEntries.get(name) === false;
   if (wants('dom') && !wants('tabs')) throw new Error('fakeChrome: dom needs tabs declared too (chrome.tabs.sendMessage delivers to it) - add tabs: true');
-  if (value('runtime') === false) throw new Error('fakeChrome: chrome.runtime always exists (it carries lastError), so runtime: false is not supported');
+  if (isDisabled('runtime')) throw new Error('fakeChrome: chrome.runtime always exists (it carries lastError), so runtime: false is not supported');
 
   const host = new Host();
-  const events = new Map<string, FakeEvent<any>>();
+  const events = new Map<string, EventSlot>();
   const fx: Effects = {
     fire(how, path, ...args) {
       const event = events.get(path);
       if (!event) return;
       if (how === 'sync') event.dispatch(...args);
-      else
+      else {
         host.defer(() => {
           event.dispatch(...args);
         });
+      }
     },
     step(how, fn) {
       if (how === 'sync') fn();
@@ -1688,8 +2001,8 @@ export function fakeChrome(input: FakeChromeOptions = {}): FakeChrome {
     host,
     world,
     events,
-    event(path) {
-      const event = new FakeEvent<any>(path, host);
+    event<A extends Array<unknown> = Array<unknown>>(path: string): FakeEvent<A> {
+      const event = new FakeEvent<A>(path, host);
       events.set(path, event);
       return event;
     },
@@ -1711,23 +2024,14 @@ export function fakeChrome(input: FakeChromeOptions = {}): FakeChrome {
   world.settleActive();
   if (tabsOptions.navigation !== undefined) world.navigation = tabsOptions.navigation;
 
-  const root: Record<string, unknown> = {};
-  const absent = new Set<string>();
-  const handles: Record<string, unknown> = {};
-  const mount = (name: string, built: Built, hint: (key: string) => string) => {
-    if (built.handle) handles[name] = built.handle;
-    root[name] = strict(host, built.api, `chrome.${name}`, hint);
-  };
-  const declare = (name: string, make: () => Built) => {
-    if (value(name) === false) absent.add(name);
-    else if (wants(name)) mount(name, make(), (key) => hintFor(name, key));
-  };
-
+  let domHandle: DomHandle | undefined;
   if (wants('dom')) {
     const dom = new DomRegistry(host);
     ctx.dom = dom;
-    if (isObject(input.dom)) for (const [id, handler] of Object.entries(input.dom)) dom.set(Number(id), handler as DomHandler);
-    handles.dom = {
+    if (typeof input.dom === 'object' && input.dom !== null) {
+      for (const [id, handler] of Object.entries(input.dom)) dom.set(Number(id), handler);
+    }
+    domHandle = {
       set: (tabId: number, handler: DomHandler) => dom.set(tabId, handler),
       on: (tabId: number, action: string, script: Scripted) => dom.on(tabId, action, script),
       remove: (tabId: number) => dom.remove(tabId),
@@ -1735,23 +2039,59 @@ export function fakeChrome(input: FakeChromeOptions = {}): FakeChrome {
     };
   }
 
-  // chrome.runtime always exists (lastError and id); the rest of it only when declared.
-  mount('runtime', buildRuntime(ctx, runtimeOptions, wants('runtime')), (key) =>
-    wants('runtime') ? hintFor('runtime', key) : 'chrome.runtime only has id and lastError here - declare the rest with fakeChrome({ runtime: true })'
+  const absent = new Set<string>();
+  const declaredMap = new Map<string, object>();
+  const nsHint = (key: string): string =>
+    NAMESPACES.includes(key)
+      ? `add it with fakeChrome({ ${key}: true })`
+      : `fakeChrome has no chrome.${key} at all; add it to tests/helpers/fakeChrome.ts first`;
+  const missingNs = (key: string): never => {
+    throw host.violation(`fakeChrome: chrome.${key} was not declared for this test - ${nsHint(key)}`);
+  };
+  const undeclaredTarget = (key: string): never => {
+    throw new Error(`fakeChrome: chrome.${key} was not declared`);
+  };
+
+  const runtimeBuilt = buildRuntime(ctx, runtimeOptions, wants('runtime'));
+  const runtimeProxy = strict(
+    host,
+    runtimeBuilt.api,
+    'chrome.runtime',
+    (key) => (wants('runtime') ? hintFor('runtime', key) : 'chrome.runtime only has id and lastError here - declare the rest with fakeChrome({ runtime: true })')
   );
-  declare('tabs', () => buildTabs(ctx, tabsOptions));
-  declare('tabGroups', () => buildTabGroups(ctx, groupsOptions));
-  declare('windows', () => buildWindows(ctx, windowsOptions));
-  declare('sidePanel', () => buildSidePanel(ctx, options<SidePanelOptions>('sidePanel', input.sidePanel, ['open'])));
-  declare('scripting', () => buildScripting(ctx, options<ScriptingOptions>('scripting', input.scripting, ['executeScript'])));
-  declare('debugger', () => buildDebugger(ctx, options<DebuggerOptions>('debugger', input.debugger, ['attach', 'commands', 'sendCommand'])));
-  declare('alarms', () => buildAlarms(ctx, options<AlarmsOptions>('alarms', input.alarms, [])));
-  declare('declarativeNetRequest', () => buildDnr(ctx, options<DnrOptions>('declarativeNetRequest', input.declarativeNetRequest, ['dynamicRules', 'sessionRules'])));
-  declare('action', () => buildAction(ctx, options<ActionOptions>('action', input.action, [])));
+  declaredMap.set('runtime', runtimeProxy);
+
+  interface DeclaredNamespace<A, H> {
+    api: A | undefined;
+    handle: H | undefined;
+  }
+
+  function declareNs<A extends object, H>(name: string, make: () => Built<A, H>): DeclaredNamespace<A, H> {
+    if (isDisabled(name)) {
+      absent.add(name);
+      return { api: undefined, handle: undefined };
+    }
+    if (!wants(name)) return { api: undefined, handle: undefined };
+    const built = make();
+    const proxy = strict(host, built.api, `chrome.${name}`, (key) => hintFor(name, key));
+    declaredMap.set(name, proxy);
+    return { api: proxy, handle: built.handle };
+  }
+
+  const tabsBuilt = declareNs('tabs', () => buildTabs(ctx, tabsOptions));
+  const tabGroupsBuilt = declareNs('tabGroups', () => buildTabGroups(ctx, groupsOptions));
+  const windowsBuilt = declareNs('windows', () => buildWindows(ctx, windowsOptions));
+  const sidePanelBuilt = declareNs('sidePanel', () => buildSidePanel(ctx, options<SidePanelOptions>('sidePanel', input.sidePanel, ['open'])));
+  const scriptingBuilt = declareNs('scripting', () => buildScripting(ctx, options<ScriptingOptions>('scripting', input.scripting, ['executeScript'])));
+  const debuggerBuilt = declareNs('debugger', () => buildDebugger(ctx, options<DebuggerOptions>('debugger', input.debugger, ['attach', 'commands', 'sendCommand'])));
+  const alarmsBuilt = declareNs('alarms', () => buildAlarms(ctx, options<AlarmsOptions>('alarms', input.alarms, [])));
+  const dnrBuilt = declareNs('declarativeNetRequest', () => buildDnr(ctx, options<DnrOptions>('declarativeNetRequest', input.declarativeNetRequest, ['dynamicRules', 'sessionRules'])));
+  const actionBuilt = declareNs('action', () => buildAction(ctx, options<ActionOptions>('action', input.action, [])));
 
   // storage: local + session over a FakeStorage (the one given, or a private one), plus chrome.storage.onChanged.
   let store: FakeStorage | undefined;
   let connection: ReturnType<FakeStorage['connect']> | undefined;
+  let storageProxy: FakeStorageApi | undefined;
   const storageInput = input.storage;
   if (storageInput === false) {
     absent.add('storage');
@@ -1764,11 +2104,11 @@ export function fakeChrome(input: FakeChromeOptions = {}): FakeChrome {
     events.set('storage.onChanged', connected.onChanged);
     events.set('storage.local.onChanged', connected.local.onChanged);
     events.set('storage.session.onChanged', connected.session.onChanged);
-    root.storage = strict(
+    storageProxy = strict(
       host,
       {
-        local: strict(host, connected.local as unknown as object, 'chrome.storage.local', areaHint),
-        session: strict(host, connected.session as unknown as object, 'chrome.storage.session', areaHint),
+        local: strict(host, connected.local, 'chrome.storage.local', areaHint),
+        session: strict(host, connected.session, 'chrome.storage.session', areaHint),
         onChanged: connected.onChanged,
       },
       'chrome.storage',
@@ -1777,27 +2117,68 @@ export function fakeChrome(input: FakeChromeOptions = {}): FakeChrome {
           ? `only local and session exist in fakeChrome (fakeStorageSession.ts has no ${key} area)`
           : 'fakeChrome implements storage.local, storage.session and storage.onChanged only'
     );
+    declaredMap.set('storage', storageProxy);
   }
 
-  const chrome = strict(
-    host,
-    root,
-    'chrome',
-    (key) =>
-      NAMESPACES.includes(key)
-        ? `add it with fakeChrome({ ${key}: true })`
-        : `fakeChrome has no chrome.${key} at all; add it to tests/helpers/fakeChrome.ts first`,
-    absent
-  );
+  const chromeTarget: FakeChromeApi = {
+    get runtime() { return runtimeProxy; },
+    get tabs() { return tabsBuilt.api ?? undeclaredTarget('tabs'); },
+    get tabGroups() { return tabGroupsBuilt.api ?? undeclaredTarget('tabGroups'); },
+    get windows() { return windowsBuilt.api ?? undeclaredTarget('windows'); },
+    get storage() { return storageProxy ?? undeclaredTarget('storage'); },
+    get sidePanel() { return sidePanelBuilt.api ?? undeclaredTarget('sidePanel'); },
+    get scripting() { return scriptingBuilt.api ?? undeclaredTarget('scripting'); },
+    get debugger() { return debuggerBuilt.api ?? undeclaredTarget('debugger'); },
+    get alarms() { return alarmsBuilt.api ?? undeclaredTarget('alarms'); },
+    get declarativeNetRequest() { return dnrBuilt.api ?? undeclaredTarget('declarativeNetRequest'); },
+    get action() { return actionBuilt.api ?? undeclaredTarget('action'); },
+  };
+  const inspectChrome = () => `FakeChrome chrome { ${Array.from(declaredMap.keys()).join(', ')} }`;
+  Object.defineProperty(chromeTarget, INSPECT, { enumerable: false, configurable: true, value: inspectChrome });
+  const chrome = new Proxy(chromeTarget, {
+    get(_t, key, receiver: unknown) {
+      if (key === INSPECT) return inspectChrome;
+      if (typeof key === 'symbol' || key in Object.prototype) {
+        const desc = Object.getOwnPropertyDescriptor(Object.prototype, key);
+        if (!desc) return undefined;
+        const raw: unknown = desc.get ? desc.get.call(receiver) : desc.value;
+        return raw;
+      }
+      const present = declaredMap.get(key);
+      if (present !== undefined) return present;
+      if (PROBES.has(key) || absent.has(key)) return undefined;
+      return missingNs(key);
+    },
+    has(_t, key) {
+      return typeof key === 'string' && (declaredMap.has(key) || key in Object.prototype);
+    },
+    ownKeys() {
+      return [...Array.from(declaredMap.keys()), INSPECT];
+    },
+    getOwnPropertyDescriptor(t, key) {
+      if (typeof key === 'string') {
+        const present = declaredMap.get(key);
+        if (present !== undefined) return { configurable: true, enumerable: true, value: present };
+        return undefined;
+      }
+      return Object.getOwnPropertyDescriptor(t, key);
+    },
+    set(_t, key, nextValue: unknown) {
+      if (typeof key === 'string' && typeof nextValue === 'object' && nextValue !== null) {
+        declaredMap.set(key, nextValue);
+        return true;
+      }
+      return false;
+    },
+  });
 
   /** A handle exists only for a declared namespace; asking for another one says how to declare it. */
-  const handleOf = (name: string): any => {
-    const found = handles[name];
+  function requireHandle<T>(name: string, found: T | undefined): T {
     if (found === undefined) throw new Error(`fakeChrome: fc.${name} is not available because ${name} was not declared - add ${name}: true to fakeChrome({...})`);
     return found;
-  };
+  }
 
-  const fc = {
+  return {
     chrome,
     calls: host.calls,
     callsTo: (api: string) => host.calls.filter((c) => c.api === api),
@@ -1813,20 +2194,23 @@ export function fakeChrome(input: FakeChromeOptions = {}): FakeChrome {
     get uncheckedLastErrors() {
       return host.errors.unchecked;
     },
-    fire: (event: string, ...args: unknown[]) => {
+    fire: (event: string, ...args: Array<unknown>) => {
       const target = events.get(event);
       if (!target) throw new Error(`fakeChrome: no event "${event}" is declared (declared events: ${[...events.keys()].sort().join(', ') || 'none'})`);
       return target.dispatch(...args);
     },
     settle: () => host.settle(),
     install: () => {
-      const g = globalThis as Record<string, unknown>;
-      const had = Object.hasOwn(g, 'chrome');
-      const previous = g.chrome;
-      g.chrome = chrome;
+      const prevDesc = Object.getOwnPropertyDescriptor(globalThis, 'chrome');
+      Object.defineProperty(globalThis, 'chrome', {
+        value: chrome,
+        writable: true,
+        configurable: true,
+        enumerable: true,
+      });
       return () => {
-        if (had) g.chrome = previous;
-        else delete g.chrome;
+        if (prevDesc) Object.defineProperty(globalThis, 'chrome', prevDesc);
+        else Reflect.deleteProperty(globalThis, 'chrome');
       };
     },
     kill: () => {
@@ -1840,16 +2224,15 @@ export function fakeChrome(input: FakeChromeOptions = {}): FakeChrome {
       if (!store) throw new Error('fakeChrome: fc.storage is not available because storage was not declared - add storage: true (or a createFakeStorage() store) to fakeChrome({...})');
       return store;
     },
-    get tabs() { return handleOf('tabs'); },
-    get tabGroups() { return handleOf('tabGroups'); },
-    get windows() { return handleOf('windows'); },
-    get runtime() { return handleOf('runtime'); },
-    get sidePanel() { return handleOf('sidePanel'); },
-    get debugger() { return handleOf('debugger'); },
-    get alarms() { return handleOf('alarms'); },
-    get declarativeNetRequest() { return handleOf('declarativeNetRequest'); },
-    get action() { return handleOf('action'); },
-    get dom() { return handleOf('dom'); },
+    get tabs() { return requireHandle('tabs', tabsBuilt.handle); },
+    get tabGroups() { return requireHandle('tabGroups', tabGroupsBuilt.handle); },
+    get windows() { return requireHandle('windows', windowsBuilt.handle); },
+    get runtime() { return requireHandle('runtime', wants('runtime') ? runtimeBuilt.handle : undefined); },
+    get sidePanel() { return requireHandle('sidePanel', sidePanelBuilt.handle); },
+    get debugger() { return requireHandle('debugger', debuggerBuilt.handle); },
+    get alarms() { return requireHandle('alarms', alarmsBuilt.handle); },
+    get declarativeNetRequest() { return requireHandle('declarativeNetRequest', dnrBuilt.handle); },
+    get action() { return requireHandle('action', actionBuilt.handle); },
+    get dom() { return requireHandle('dom', domHandle); },
   };
-  return fc as FakeChrome;
 }

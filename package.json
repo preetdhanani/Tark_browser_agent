@@ -12,6 +12,7 @@
     "verify": "node scripts/verify.mjs",
     "check:tests": "node scripts/checkTestCount.mjs",
     "quality": "node scripts/quality.mjs",
+    "lint": "oxlint .",
     "typecheck": "tsc --noEmit && tsc --noEmit -p src/content && tsc --noEmit -p tests",
     "test:e2e": "node tests/e2e/smoke.mjs --build",
     "check": "for f in content/*.js sidepanel/*.js; do node --check \"$f\" || exit 1; done",
@@ -22,8 +23,11 @@
   "author": "Prit Dhanani (preetdhanani)",
   "license": "MIT",
   "devDependencies": {
+    "@cloudflare/oxlint-config": "0.2.0",
     "@types/chrome": "0.3.4",
     "@types/node": "22.20.4",
+    "oxlint": "1.97.0",
+    "tsrs": "7.1.0-rc.3",
     "typescript": "7.0.2",
     "vite": "8.3.1"
   },

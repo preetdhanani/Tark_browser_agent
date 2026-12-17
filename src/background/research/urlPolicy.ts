@@ -31,8 +31,8 @@ export function isPrivateOrLocalHost(rawHostname: string): boolean {
     if (mapped.includes('.')) return isPrivateOrLocalHost(mapped);
     const groups = mapped.split(':').filter(Boolean);
     if (groups.length === 2) {
-      const high = parseInt(groups[0], 16);
-      const low = parseInt(groups[1], 16);
+      const high = Number.parseInt(groups[0], 16);
+      const low = Number.parseInt(groups[1], 16);
       if (Number.isFinite(high) && Number.isFinite(low)) {
         return isPrivateOrLocalHost(`${(high >> 8) & 255}.${high & 255}.${(low >> 8) & 255}.${low & 255}`);
       }

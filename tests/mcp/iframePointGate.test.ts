@@ -36,7 +36,7 @@ function setupIframeServer(
     confirm?: (req: any) => Promise<boolean>;
   }
 ) {
-  const cdpCommands: any[] = [];
+  const cdpCommands: Array<any> = [];
   const fc = fakeChrome({
     tabs: { list: [{ id: 101, url: PAGE_URL, title: 'Checkout', windowId: 1 }] },
     tabGroups: true,
@@ -109,8 +109,8 @@ function setupIframeServer(
     } as any,
     emit: { enterNode: () => {}, setPhase: () => {} },
     clock: { now: () => 0, sleep: async () => {} },
-    ...(opts.confirm ? { requestActionConfirmation: opts.confirm } : {}),
   } as RunRuntime;
+  if (opts.confirm) runtime.requestActionConfirmation = opts.confirm;
   server.setRuntime(runtime);
   return { server, cdpCommands };
 }
@@ -157,7 +157,7 @@ test('C3: scriptable iframe hitting a masked card field refuses coordinate click
 });
 
 test('C3: scriptable iframe hitting a checkout submit button triggers user confirmation', async (t) => {
-  const requests: any[] = [];
+  const requests: Array<any> = [];
   const { server, cdpCommands } = setupIframeServer(t, {
     describeTop: { success: true, what: 'iframe (pay.example)', interactive: false, frame: IFRAME_ROUTE },
     confirm: async (req) => { requests.push(req); return false; },
@@ -192,7 +192,7 @@ test('C3: uninspectable iframe refuses coordinate click and coordinate hover fai
 });
 
 test('C3: InputDispatcher clickCoordinates checks withinTarget before hopping and refuses masked iframe fields', async (t) => {
-  const cdpCommands: any[] = [];
+  const cdpCommands: Array<any> = [];
   const fc = fakeChrome({
     tabs: { list: [{ id: 101, url: PAGE_URL, title: 'Checkout', windowId: 1 }] },
     scripting: true,

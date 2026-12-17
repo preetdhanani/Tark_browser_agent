@@ -13,8 +13,8 @@ import { fakeChrome } from '../helpers/fakeChrome.ts';
 test('a Pause clicked while the task is being claimed lands as a real pause, and the actions are not aborted', async (t) => {
   const restore = fakeChrome({ storage: true, tabs: { list: [{ id: 201, url: 'https://a.test', title: 'A', windowId: 1 }] }, tabGroups: true }).install();
   t.after(restore);
-  const seen: any[] = [];
-  t.mock.method(TarkMCPClient.prototype, 'startTask', async function (_prompt: string, opts: any) { seen.push(opts); });
+  const seen: Array<any> = [];
+  t.mock.method(TarkMCPClient.prototype, 'startTask', async (_prompt: string, opts: any) => { seen.push(opts); });
 
   const runner = new AgentRunner(201, 'default');
   assert.equal(runner.claimForTask().success, true);
@@ -42,16 +42,16 @@ test('a failure while setting up the tab group still releases the claim', async 
 test('a finished run releases the debugger from its tabs; a paused one keeps it', async (t) => {
   const restore = fakeChrome({ storage: true }).install();
   t.after(restore);
-  const detached: number[] = [];
+  const detached: Array<number> = [];
   t.mock.method(cdp, 'isAttached', () => true);
   t.mock.method(cdp, 'detach', async (tabId: number) => { detached.push(tabId); });
 
   const runner = new AgentRunner(203, 'default');
   runner.setRunStatus('paused', 'user');
-  await new Promise((r) => setImmediate(r));
+  await new Promise<void>((r) => { setImmediate(r); });
   assert.deepEqual(detached, [], 'paused keeps the debugger');
   runner.setRunStatus('idle');
-  await new Promise((r) => setImmediate(r));
+  await new Promise<void>((r) => { setImmediate(r); });
   assert.deepEqual(detached, [203], 'the run is over: the debugger goes');
 });
 
@@ -106,7 +106,7 @@ test('getState carries no always-null legacy keys after a start and finish cycle
   t.mock.method(cdp, 'detach', async () => {});
   const runner = new AgentRunner(207, 'default');
   runner.claimForTask();
-  t.mock.method(TarkMCPClient.prototype, 'startTask', async function () {
+  t.mock.method(TarkMCPClient.prototype, 'startTask', async () => {
     runner.setRunStatus('running');
   });
   await runner.startTask('Read the page', 207);

@@ -1,18 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import type { JsonObject } from '../../src/shared/json.ts';
 
 // Mock global chrome object before loading storage module
-const mockStorageData: Record<string, unknown> = {};
+const mockStorageData: JsonObject = {};
 // Only storage.local get and set exist here, so the mock is not a full chrome namespace.
 globalThis.chrome = {
   storage: {
     local: {
-      get: (keys: string[], cb: (items: Record<string, unknown>) => void) => {
-        const result: Record<string, unknown> = {};
+      get: (keys: Array<string>, cb: (items: JsonObject) => void) => {
+        const result: JsonObject = {};
         keys.forEach(k => { result[k] = mockStorageData[k]; });
         cb(result);
       },
-      set: (items: Record<string, unknown>, cb?: () => void) => {
+      set: (items: JsonObject, cb?: () => void) => {
         Object.assign(mockStorageData, items);
         if (cb) cb();
       }
@@ -30,7 +31,7 @@ test('Storage - DEFAULT_SETTINGS sanity check', () => {
   assert.ok(DEFAULT_SETTINGS.providerConfigs);
   assert.equal(DEFAULT_PROVIDER_CONFIGS.nvidia.baseUrl, 'https://integrate.api.nvidia.com/v1');
   assert.equal(DEFAULT_PROVIDER_CONFIGS.nvidia.model, 'meta/llama-3.3-70b-instruct');
-  assert.equal(DEFAULT_PROVIDER_CONFIGS.nvidia.llmTimeoutMs, 300000);
+  assert.equal(DEFAULT_PROVIDER_CONFIGS.nvidia.llmTimeoutMs, 300_000);
   assert.equal(DEFAULT_PROVIDER_CONFIGS.ollama.model, 'qwen3.8:27b-mlx');
 });
 
@@ -127,26 +128,26 @@ test('Storage - one-time migration for nvidia default timeout', async () => {
     }
   };
   const settings = await Storage.getSettings();
-  assert.equal(settings.providerConfigs.nvidia.llmTimeoutMs, 300000);
+  assert.equal(settings.providerConfigs.nvidia.llmTimeoutMs, 300_000);
 });
 
 test('Storage - saveSettings does not leak per-provider llmTimeoutMs to non-nvidia providers (BUG-06)', async () => {
   // Saving global llmTimeoutMs under openai should NOT write llmTimeoutMs into openai providerConfig
-  await Storage.saveSettings({ provider: 'openai', llmTimeoutMs: 65000 });
+  await Storage.saveSettings({ provider: 'openai', llmTimeoutMs: 65_000 });
   const settings = await Storage.getSettings();
-  assert.equal(settings.llmTimeoutMs, 65000);
+  assert.equal(settings.llmTimeoutMs, 65_000);
   assert.equal(settings.providerConfigs.openai.llmTimeoutMs, undefined);
 
   // Saving for nvidia updates nvidia providerConfig, but does NOT pollute top-level global llmTimeoutMs
-  await Storage.saveSettings({ provider: 'nvidia', llmTimeoutMs: 250000 });
+  await Storage.saveSettings({ provider: 'nvidia', llmTimeoutMs: 250_000 });
   const nvidiaSettings = await Storage.getSettings();
-  assert.equal(nvidiaSettings.providerConfigs.nvidia.llmTimeoutMs, 250000);
-  assert.equal(nvidiaSettings.llmTimeoutMs, 65000, 'saving nvidia provider timeout must not overwrite global timeout');
+  assert.equal(nvidiaSettings.providerConfigs.nvidia.llmTimeoutMs, 250_000);
+  assert.equal(nvidiaSettings.llmTimeoutMs, 65_000, 'saving nvidia provider timeout must not overwrite global timeout');
 
   // Switching back to openai preserves the 65000 global timeout
   await Storage.saveSettings({ provider: 'openai' });
   const restoredSettings = await Storage.getSettings();
-  assert.equal(restoredSettings.llmTimeoutMs, 65000, 'global timeout is preserved when switching back');
+  assert.equal(restoredSettings.llmTimeoutMs, 65_000, 'global timeout is preserved when switching back');
 });
 
 test('Storage - systemInstructions defaults to Tark and migrates legacy Tarka default only', async () => {
@@ -189,20 +190,20 @@ test('Storage - concurrent saveSettings serialize, saveCustomProvider does not d
   const origRuntime = (globalThis.chrome as any).runtime;
   try {
     (globalThis.chrome as any).storage.local = {
-      get: (keys: string[], cb: (items: Record<string, unknown>) => void) => {
+      get: (keys: Array<string>, cb: (items: JsonObject) => void) => {
         setTimeout(() => {
-          const result: Record<string, unknown> = {};
+          const result: JsonObject = {};
           keys.forEach((k) => { result[k] = mockStorageData[k]; });
           cb(result);
         }, 5);
       },
-      set: (items: Record<string, unknown>, cb?: () => void) => {
+      set: (items: JsonObject, cb?: () => void) => {
         setTimeout(() => {
           Object.assign(mockStorageData, items);
           if (cb) cb();
         }, 5);
       },
-      remove: (keys: string[], cb?: () => void) => {
+      remove: (keys: Array<string>, cb?: () => void) => {
         setTimeout(() => {
           for (const k of keys) delete mockStorageData[k];
           if (cb) cb();
@@ -237,7 +238,7 @@ test('Storage - concurrent saveSettings serialize, saveCustomProvider does not d
     await assert.rejects(() => Storage.deleteSession('c1'), /QUOTA_BYTES/);
     (globalThis.chrome as any).runtime = { lastError: null };
     const prevRemove = (globalThis.chrome as any).storage.local.remove;
-    (globalThis.chrome as any).storage.local.remove = (_keys: string[], cb?: () => void) => {
+    (globalThis.chrome as any).storage.local.remove = (_keys: Array<string>, cb?: () => void) => {
       (globalThis.chrome as any).runtime = { lastError: { message: 'REMOVE_FAILED' } };
       if (cb) cb();
     };

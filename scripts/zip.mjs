@@ -4,9 +4,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { fileURLToPath } from 'node:url';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const ROOT = path.resolve(import.meta.dirname, '..');
 const DIST = path.join(ROOT, 'dist');
 const OUT = path.join(ROOT, 'tark-chrome-extension.zip');
 const EXCLUDE = /(?:\.map|(?:^|\/)\.DS_Store|(?:^|\/)Thumbs\.db)$/;
@@ -58,7 +57,7 @@ function main() {
 
 
   const names = files(DIST).filter((name) => !EXCLUDE.test(name)).sort((a, b) => (a === 'manifest.json' ? -1 : b === 'manifest.json' ? 1 : a < b ? -1 : a > b ? 1 : 0));
-  if (names.length > 0xffff) fail(`${names.length} files, more than a plain zip can hold`);
+  if (names.length > 0xff_ff) fail(`${names.length} files, more than a plain zip can hold`);
 
   const leaks = collectHarnessLeak(names);
   if (leaks.length > 0) fail(`dist/ holds verification-harness files, which must never ship: ${leaks.join(', ')}`);
@@ -73,25 +72,25 @@ function main() {
     const body = stored ? data : deflated;
     const method = stored ? 0 : 8;
     const nameBytes = Buffer.from(name, 'utf8');
-    const flags = nameBytes.length === name.length ? 0 : 0x0800;
+    const flags = nameBytes.length === name.length ? 0 : 0x08_00;
     const crc = zlib.crc32(data);
-    if (body.length > 0xffffffff || offset > 0xffffffff) fail(`${name}: too big for a plain zip`);
+    if (body.length > 0xff_ff_ff_ff || offset > 0xff_ff_ff_ff) fail(`${name}: too big for a plain zip`);
 
     parts.push(
-      u32(0x04034b50), u16(20), u16(flags), u16(method), u16(DOS_TIME), u16(DOS_DATE),
+      u32(0x04_03_4b_50), u16(20), u16(flags), u16(method), u16(DOS_TIME), u16(DOS_DATE),
       u32(crc), u32(body.length), u32(data.length), u16(nameBytes.length), u16(0), nameBytes, body
     );
     central.push(
-      u32(0x02014b50), u16(0x031e), u16(20), u16(flags), u16(method), u16(DOS_TIME), u16(DOS_DATE),
+      u32(0x02_01_4b_50), u16(0x03_1e), u16(20), u16(flags), u16(method), u16(DOS_TIME), u16(DOS_DATE),
       u32(crc), u32(body.length), u32(data.length), u16(nameBytes.length), u16(0), u16(0), u16(0), u16(0),
-      u32(0o100644 << 16), u32(offset), nameBytes
+      u32(0o10_0644 << 16), u32(offset), nameBytes
     );
     offset += 30 + nameBytes.length + body.length;
   }
 
   const centralBuffer = Buffer.concat(central);
   const end = Buffer.concat([
-    u32(0x06054b50), u16(0), u16(0), u16(names.length), u16(names.length), u32(centralBuffer.length), u32(offset), u16(0)
+    u32(0x06_05_4b_50), u16(0), u16(0), u16(names.length), u16(names.length), u32(centralBuffer.length), u32(offset), u16(0)
   ]);
   const zip = Buffer.concat([...parts, centralBuffer, end]);
   fs.rmSync(OUT, { force: true });
@@ -102,6 +101,6 @@ function main() {
 }
 
 
-if (fs.realpathSync(process.argv[1] ?? '') === fs.realpathSync(fileURLToPath(import.meta.url))) {
+if (fs.realpathSync(process.argv[1] ?? '') === fs.realpathSync(import.meta.filename)) {
   main();
 }

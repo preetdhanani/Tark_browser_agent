@@ -1,7 +1,32 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ActionExecutor } from '../../src/content/actionExecutor.ts';
+import type { ExecuteActionResult, ReadPageResultData } from '../../src/content/actions.ts';
+import type { ScrollActionResponse } from '../../src/content/scrollActions.ts';
 import { ACCENT_COLOR } from '../../src/content/badges.ts';
+
+interface ReadPageExecSuccess {
+  success: true;
+  message: string;
+  result: ReadPageResultData;
+}
+
+interface ExecFailure {
+  success: false;
+  error: string;
+}
+
+function expectReadPageSuccess(res: ExecuteActionResult | ScrollActionResponse | null): asserts res is ReadPageExecSuccess {
+  assert.ok(res && 'message' in res && typeof res.message === 'string');
+  assert.equal(res.success, true);
+  assert.ok(res.result && 'pageText' in res.result);
+}
+
+function expectExecFailure(res: ExecuteActionResult | ScrollActionResponse | null): asserts res is ExecFailure {
+  assert.ok(res);
+  assert.equal(res.success, false);
+  assert.ok('error' in res && typeof res.error === 'string');
+}
 
 test('1. renderBadges and removeBadges manage floating badges correctly', () => {
   const elements = new Map<number, any>();
@@ -10,8 +35,8 @@ test('1. renderBadges and removeBadges manage floating badges correctly', () => 
   };
   elements.set(1, btn1);
 
-  const createdElements: any[] = [];
-  const bodyChildren: any[] = [];
+  const createdElements: Array<any> = [];
+  const bodyChildren: Array<any> = [];
   const body = {
     appendChild: (el: any) => bodyChildren.push(el),
     contains: (el: any) => bodyChildren.includes(el)
@@ -53,8 +78,8 @@ test('1. renderBadges and removeBadges manage floating badges correctly', () => 
   executor.renderBadges([{ id: 1 }]);
 
   assert.ok(executor.badgeContainer, 'badgeContainer must be created');
-  assert.equal(executor.badgeContainer!.id, 'tark-badge-container');
-  assert.equal(executor.badgeContainer!.style.zIndex, '2147483647');
+  assert.equal(executor.badgeContainer.id, 'tark-badge-container');
+  assert.equal(executor.badgeContainer.style.zIndex, '2147483647');
 
   const children = (executor.badgeContainer as any).children;
   assert.equal(children.length, 1);
@@ -71,7 +96,7 @@ test('1. renderBadges and removeBadges manage floating badges correctly', () => 
 });
 
 test('2. ensureCursorOverlay, animateCursor, and showClickEffect produce correct overlay structure', () => {
-  const bodyChildren: any[] = [];
+  const bodyChildren: Array<any> = [];
   const body = {
     appendChild: (el: any) => bodyChildren.push(el),
     contains: (el: any) => bodyChildren.includes(el)
@@ -103,22 +128,22 @@ test('2. ensureCursorOverlay, animateCursor, and showClickEffect produce correct
   executor.ensureCursorOverlay();
 
   assert.ok(executor.cursorContainer);
-  assert.equal(executor.cursorContainer!.id, 'tark-cursor-container');
+  assert.equal(executor.cursorContainer.id, 'tark-cursor-container');
   assert.ok(executor.cursorEl);
-  assert.equal(executor.cursorEl!.id, 'tark-cursor-pointer');
-  assert.match(executor.cursorEl!.innerHTML, /<svg/);
-  assert.match(executor.cursorEl!.innerHTML, /#ff7a00/);
+  assert.equal(executor.cursorEl.id, 'tark-cursor-pointer');
+  assert.match(executor.cursorEl.innerHTML, /<svg/);
+  assert.match(executor.cursorEl.innerHTML, /#ff7a00/);
 
   executor.animateCursor(150, 250);
-  assert.equal(executor.cursorEl!.style.opacity, '1');
-  assert.match(executor.cursorEl!.style.transform, /translate\(150px, 250px\)/);
+  assert.equal(executor.cursorEl.style.opacity, '1');
+  assert.match(executor.cursorEl.style.transform, /translate\(150px, 250px\)/);
 
   executor.showClickEffect(150, 250);
   assert.ok(executor.cursorFadeTimer);
 });
 
 test('3. doClick dispatches PointerEvent and MouseEvent sequence when PointerEvent is available', () => {
-  const dispatched: string[] = [];
+  const dispatched: Array<string> = [];
 
   class MockPointerEvent {
     type: string;
@@ -187,7 +212,7 @@ test('4. setFieldValue handles select, input/textarea via prototype setter, and 
   const executor = new ActionExecutor();
 
   // Select element
-  const selectDispatched: string[] = [];
+  const selectDispatched: Array<string> = [];
   const selectEl = {
     tagName: 'SELECT',
     value: 'opt1',
@@ -208,7 +233,7 @@ test('4. setFieldValue handles select, input/textarea via prototype setter, and 
   assert.match(selMissing.error!, /No option matching "Nonexistent"/);
 
   // Contenteditable
-  const editDispatched: string[] = [];
+  const editDispatched: Array<string> = [];
   const editEl = {
     tagName: 'DIV',
     isContentEditable: true,
@@ -249,11 +274,11 @@ test('6. read_page is stateless: the part the request names, the same text for t
   const executor = new ActionExecutor(undefined, fakeWindow as any);
 
   const defaultRead = await executor.execute({ action: 'read_page' });
-  assert.equal(defaultRead.success, true);
+  expectReadPageSuccess(defaultRead);
   assert.equal(defaultRead.result.parts, 1, 'an ~8000-character text fits in 1 part at default PAGE_TEXT_PART = 8000 (M2)');
 
   const first = await executor.execute({ action: 'read_page', max_chars: 3000 });
-  assert.equal(first.success, true);
+  expectReadPageSuccess(first);
   const firstPos = first.message.match(/^Page text \(part 1 of (\d+), chars 1-(\d+) of (\d+), next: read_page with part 2\):/);
   assert.ok(firstPos, `the first read says it is part 1 of n and how to go on: ${first.message.slice(0, 120)}`);
   assert.equal(Number(firstPos[1]), 3, 'an 8000-character text with max_chars=3000 is read in three parts of at most 3000');
@@ -261,23 +286,26 @@ test('6. read_page is stateless: the part the request names, the same text for t
   assert.deepEqual([first.result.part, first.result.parts], [1, 3]);
 
   const again = await executor.execute({ action: 'read_page', part: 1, max_chars: 3000 });
+  expectReadPageSuccess(again);
   assert.equal(again.result.pageText, first.result.pageText, 'part 1 again is part 1: no hidden cursor');
 
   const second = await executor.execute({ action: 'read_page', part: 2, max_chars: 3000 });
+  expectReadPageSuccess(second);
   const secondPos = second.message.match(/part 2 of 3, chars (\d+)-(\d+) of \d+, next: read_page with part 3/);
   assert.ok(secondPos, second.message.slice(0, 120));
   assert.equal(second.result.pageText, longText.slice(Number(secondPos[1]) - 1, Number(secondPos[2])));
 
   const third = await executor.execute({ action: 'read_page', part: 3, max_chars: 3000 });
+  expectReadPageSuccess(third);
   assert.match(third.message, new RegExp(`part 3 of 3, chars \\d+-${longText.length} of ${longText.length}, end of the text`));
   assert.equal([first, second, third].map((r) => r.result.pageText).join(' '), longText, 'the parts are the whole text');
 
   const past = await executor.execute({ action: 'read_page', part: 4, max_chars: 3000 });
-  assert.equal(past.success, false);
+  expectExecFailure(past);
   assert.match(past.error, /has only 3 parts, so there is no part 4/);
   for (const bad of [0, -1, 1.5, 'two']) {
     const res = await executor.execute({ action: 'read_page', part: bad });
-    assert.equal(res.success, false, String(bad));
+    expectExecFailure(res);
     assert.match(res.error, /part must be a whole number from 1 up/);
   }
 });
@@ -298,17 +326,17 @@ test('7. read_page with element_id returns only that element\'s text, paged the 
   const executor = new ActionExecutor(fakeDocument as any, fakeWindow as any);
 
   const scoped = await executor.execute({ action: 'read_page', element_id: 7 });
-  assert.equal(scoped.success, true);
+  expectReadPageSuccess(scoped);
   assert.match(scoped.message, /^Text of element \[7\] \(part 1 of 1, chars 1-\d+ of \d+, end of the text\):/);
   assert.equal(scoped.result.pageText, elements.get(7).innerText);
 
   // An id that is not on the page is an error that names the way out, not a wrong read.
   const missing = await executor.execute({ action: 'read_page', element_id: 99 });
-  assert.equal(missing.success, false);
+  expectExecFailure(missing);
   assert.match(missing.error, /not on this page's element list/);
 
   const pageRead = await executor.execute({ action: 'read_page' });
-  assert.equal(pageRead.success, true);
+  expectReadPageSuccess(pageRead);
   assert.match(pageRead.message, /^Page text \(part 1 of 1/);
   assert.equal(pageRead.result.pageText, 'The whole search page');
 });
@@ -317,7 +345,7 @@ test('7. read_page with element_id returns only that element\'s text, paged the 
 // characters, so nothing past 4500 could ever be read, and the parts did not say how many there were.
 test('8. read_page pages the whole extracted text, past the snapshot cap, and every part states its position', async () => {
   const full = Array.from({ length: 400 }, (_, i) => `Offer ${i + 1}: seller name, price and shipping line`).join('\n');
-  assert.ok(full.length > 12000);
+  assert.ok(full.length > 12_000);
   const capped = `${full.slice(0, 4500)}\n[page text truncated at 4500 characters]`;
   const fakeWindow = {
     location: { href: 'https://offers.test/list' },
@@ -325,11 +353,11 @@ test('8. read_page pages the whole extracted text, past the snapshot cap, and ev
   };
   const executor = new ActionExecutor(undefined, fakeWindow as any);
 
-  const chunks: string[] = [];
+  const chunks: Array<string> = [];
   let total = 0;
   for (let i = 1; i <= 40; i++) {
     const res = await executor.execute({ action: 'read_page', part: i });
-    assert.equal(res.success, true);
+    expectReadPageSuccess(res);
     const m = res.message.match(/part (\d+) of (\d+), chars (\d+)-(\d+)/);
     assert.ok(m, `part ${i} states its position: ${res.message.slice(0, 120)}`);
     assert.equal(Number(m[1]), i);
@@ -350,8 +378,10 @@ test('9. read_page with element_id pages a long element text instead of cutting 
   const fakeWindow = { location: { href: 'https://arxiv.test/search' }, domCompressor: { getElement: (id: number) => elements.get(id) || null } };
   const executor = new ActionExecutor({ contains: () => true } as any, fakeWindow as any);
   const first = await executor.execute({ action: 'read_page', element_id: 3 });
+  expectReadPageSuccess(first);
   assert.match(first.message, /part 1 of 2, .*next: read_page with part 2/);
   const second = await executor.execute({ action: 'read_page', element_id: 3, part: 2 });
+  expectReadPageSuccess(second);
   assert.match(second.message, /part 2 of 2, .*end of the text/);
   assert.equal(`${first.result.pageText}\n${second.result.pageText}`, long, 'nothing of the element is lost');
 });
@@ -371,16 +401,19 @@ test('10. read_page reads a CodeMirror editor from .cm-content, and says when it
   const executor = new ActionExecutor(fakeDocument as any, fakeWindow as any);
 
   const cell = await executor.execute({ action: 'read_page', element_id: 4 });
+  expectReadPageSuccess(cell);
   assert.equal(cell.result.pageText, 'import os\nprint(os.getcwd())', 'a line of the editor reads the whole editor content');
   assert.match(cell.message, /\(editor may hide off-screen lines\)/);
   assert.equal(cell.result.hidesLines, true);
 
   const page = await executor.execute({ action: 'read_page' });
+  expectReadPageSuccess(page);
   assert.match(page.message, /^Page text \(part 1 of 1, [^)]*\):\nNote: a code editor here draws only the lines near the view \(editor may hide off-screen lines\)/);
   assert.equal(page.result.hidesLines, true);
   assert.doesNotMatch(page.result.note, /editor/, 'the part note stays the part note');
 
   const plain = new ActionExecutor({ contains: () => true, querySelector: () => null } as any, fakeWindow as any);
   const quiet = await plain.execute({ action: 'read_page' });
+  expectReadPageSuccess(quiet);
   assert.doesNotMatch(quiet.message, /editor may hide/, 'a page whose editors draw every line says nothing');
 });

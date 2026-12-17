@@ -31,7 +31,7 @@ const browser = await puppeteer.launch({
 try {
   const target = await browser.waitForTarget(
     (t) => t.type() === 'service_worker' && t.url().startsWith('chrome-extension://'),
-    { timeout: 15000 }
+    { timeout: 15_000 }
   );
   const extensionId = new URL(target.url()).host;
 
@@ -55,7 +55,7 @@ try {
       };
     });
     await page.goto(`chrome-extension://${extensionId}/sidepanel/sidepanel.html`, { waitUntil: 'load' });
-    await new Promise((r) => setTimeout(r, 900));
+    await new Promise((r) => { setTimeout(r, 900); });
     return page;
   }
 
@@ -65,26 +65,26 @@ try {
 
     if (scheme === 'light') {
       await page.click('#btnApprovalMode');
-      await new Promise((r) => setTimeout(r, 250));
+      await new Promise((r) => { setTimeout(r, 250); });
       await page.screenshot({ path: path.join(out, `${name}-approval-menu.png`), fullPage: false });
       await page.keyboard.press('Escape');
       await page.click('#btnEffort');
-      await new Promise((r) => setTimeout(r, 250));
+      await new Promise((r) => { setTimeout(r, 250); });
       await page.screenshot({ path: path.join(out, `${name}-effort-menu.png`), fullPage: false });
       await page.keyboard.press('Escape');
       await page.click('#btnToggleHistory');
-      await new Promise((r) => setTimeout(r, 350));
+      await new Promise((r) => { setTimeout(r, 350); });
       await page.screenshot({ path: path.join(out, `${name}-history.png`), fullPage: false });
       const closeBtn = await page.$('#btnCloseHistory');
-      if (closeBtn) { await closeBtn.click(); await new Promise((r) => setTimeout(r, 250)); }
+      if (closeBtn) { await closeBtn.click(); await new Promise((r) => { setTimeout(r, 250); }); }
       await page.click('#composerModel');
-      await new Promise((r) => setTimeout(r, 500));
+      await new Promise((r) => { setTimeout(r, 500); });
       await page.screenshot({ path: path.join(out, `${name}-model-menu.png`), fullPage: false });
       await page.keyboard.press('Escape');
 
       await page.focus('#taskInput');
       await page.type('#taskInput', 'Take the number of certifications you gave me in your last answer, multiply it by 7, and reply with the exact result only without extra notes.');
-      await new Promise((r) => setTimeout(r, 150));
+      await new Promise((r) => { setTimeout(r, 150); });
       const metrics = await page.$eval('#taskInput', (el) => ({
         height: Math.round(el.getBoundingClientRect().height),
         clientHeight: el.clientHeight,
@@ -101,7 +101,7 @@ try {
 
     const settingsPage = await openPanel(scheme, width);
     await settingsPage.click('.nav-btn[data-tab="settings"]');
-    await new Promise((r) => setTimeout(r, 400));
+    await new Promise((r) => { setTimeout(r, 400); });
     await settingsPage.screenshot({ path: path.join(out, `${name}-settings.png`), fullPage: false });
     await settingsPage.close();
   }
@@ -117,7 +117,7 @@ try {
     await dlgPage.waitForSelector('#providerSelect', { visible: true, timeout: 5000 });
     await dlgPage.select('#providerSelect', '__custom_provider__');
     await dlgPage.waitForSelector('#cpOverlay', { visible: true, timeout: 5000 });
-    await new Promise((r) => setTimeout(r, 300));
+    await new Promise((r) => { setTimeout(r, 300); });
     await dlgPage.screenshot({ path: path.join(out, `cp-dialog-${label}.png`), fullPage: false });
     await dlgPage.close();
   }
@@ -159,15 +159,15 @@ try {
   for (const scheme of ['light', 'dark']) {
     const customPage = await openPanel(scheme, 360);
     await customPage.click('.nav-btn[data-tab="settings"]');
-    await new Promise((r) => setTimeout(r, 400));
+    await new Promise((r) => { setTimeout(r, 400); });
     const devChecked = await customPage.$eval('#btnDeveloperMode', (el) => el.getAttribute('aria-checked') === 'true');
     if (!devChecked && scheme === 'light') {
       await customPage.click('#btnDeveloperMode');
-      await new Promise((r) => setTimeout(r, 300));
+      await new Promise((r) => { setTimeout(r, 300); });
     }
     await customPage.screenshot({ path: path.join(out, `settings-custom-${scheme}.png`), fullPage: false });
     await customPage.click('.nav-btn[data-tab="logs"]');
-    await new Promise((r) => setTimeout(r, 300));
+    await new Promise((r) => { setTimeout(r, 300); });
     await customPage.screenshot({ path: path.join(out, `logs-${scheme}.png`), fullPage: false });
     await customPage.close();
   }

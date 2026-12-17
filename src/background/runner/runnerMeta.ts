@@ -1,19 +1,52 @@
 
+import { isJsonObject } from '../../shared/json.ts';
+import type { JsonObject, JsonValue } from '../../shared/json.ts';
+
 export interface StorageSessionArea {
-  get(keys?: string | string[] | null): Promise<Record<string, unknown>>;
-  set(items: Record<string, unknown>): Promise<void>;
-  remove(keys: string | string[]): Promise<void>;
+  get(keys?: string | Array<string> | null): Promise<JsonObject>;
+  set(items: JsonObject): Promise<void>;
+  remove(keys: string | Array<string>): Promise<void>;
 }
 
 export interface RunnerMeta {
   stateVersion: number;
-  tarkGroupIds: [windowId: number, groupId: number][];
-  tarkaGroupIds?: [windowId: number, groupId: number][];
-  aliases: number[];
+  tarkGroupIds: Array<[windowId: number, groupId: number]>;
+  tarkaGroupIds?: Array<[windowId: number, groupId: number]>;
+  aliases: Array<number>;
   groupAssigned?: boolean;
-  pauseDetach: { tabIds: number[]; at: number } | null;
+  pauseDetach: { tabIds: Array<number>; at: number } | null;
   lastBeatAt: number;
-  evidence?: any;
+  evidence?: JsonValue;
+}
+
+function parseGroupList(raw: JsonValue | undefined): Array<[windowId: number, groupId: number]> {
+  if (!Array.isArray(raw)) return [];
+  const out: Array<[windowId: number, groupId: number]> = [];
+  for (const item of raw) {
+    if (Array.isArray(item) && item.length === 2 && typeof item[0] === 'number' && typeof item[1] === 'number') {
+      out.push([item[0], item[1]]);
+    }
+  }
+  return out;
+}
+
+function parsePauseDetach(raw: JsonValue | undefined): { tabIds: Array<number>; at: number } | null {
+  if (!isJsonObject(raw) || !Array.isArray(raw.tabIds) || typeof raw.at !== 'number') return null;
+  return { tabIds: raw.tabIds.filter((id): id is number => typeof id === 'number'), at: raw.at };
+}
+
+function toStorageMap(meta: RunnerMeta): JsonObject {
+  const out: JsonObject = {
+    stateVersion: meta.stateVersion,
+    tarkGroupIds: meta.tarkGroupIds,
+    aliases: meta.aliases,
+    pauseDetach: meta.pauseDetach,
+    lastBeatAt: meta.lastBeatAt,
+  };
+  if (meta.tarkaGroupIds !== undefined) out.tarkaGroupIds = meta.tarkaGroupIds;
+  if (meta.groupAssigned !== undefined) out.groupAssigned = meta.groupAssigned;
+  if (meta.evidence !== undefined) out.evidence = meta.evidence;
+  return out;
 }
 
 export class SessionRunnerMeta {
@@ -42,10 +75,20 @@ export class SessionRunnerMeta {
     try {
       const data = await this.area.get(this.storageKey());
       const raw = data[this.storageKey()];
-      if (raw && typeof raw === 'object') {
-        return raw as RunnerMeta;
+      if (isJsonObject(raw)) {
+        const meta: RunnerMeta = {
+          stateVersion: typeof raw.stateVersion === 'number' ? raw.stateVersion : 0,
+          tarkGroupIds: parseGroupList(raw.tarkGroupIds ?? raw.tarkaGroupIds),
+          aliases: Array.isArray(raw.aliases) ? raw.aliases.filter((id): id is number => typeof id === 'number') : [],
+          pauseDetach: parsePauseDetach(raw.pauseDetach),
+          lastBeatAt: typeof raw.lastBeatAt === 'number' ? raw.lastBeatAt : 0,
+        };
+        if (typeof raw.groupAssigned === 'boolean') meta.groupAssigned = raw.groupAssigned;
+        if (raw.evidence !== undefined) meta.evidence = raw.evidence;
+        return meta;
       }
     } catch {
+      return null;
     }
     return null;
   }
@@ -57,8 +100,9 @@ export class SessionRunnerMeta {
     }
     this.lastWrittenAt = Date.now();
     try {
-      await this.area.set({ [this.storageKey()]: meta });
+      await this.area.set({ [this.storageKey()]: toStorageMap(meta) });
     } catch {
+      return;
     }
   }
 
@@ -90,6 +134,7 @@ export class SessionRunnerMeta {
     try {
       await this.area.remove(this.storageKey());
     } catch {
+      return;
     }
   }
 }

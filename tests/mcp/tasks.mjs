@@ -294,8 +294,8 @@ export function credentialsFileProblems(text) {
   let data;
   try {
     data = JSON.parse(String(text));
-  } catch (err) {
-    return [`the file is not valid JSON: ${err.message}`];
+  } catch (error) {
+    return [`the file is not valid JSON: ${error.message}`];
   }
   const list = Array.isArray(data) ? data : Array.isArray(data?.certifications) ? data.certifications : null;
   if (!list) return ['the file holds no list of certifications'];
@@ -303,7 +303,7 @@ export function credentialsFileProblems(text) {
   for (const [name, issued, url] of CREDENTIALS) {
     const row = list.find((r) => r && typeof r === 'object' && Object.values(r).some((v) => String(v).trim() === name));
     if (!row) { problems.push(`no record for "${name}"`); continue; }
-    const values = Object.values(row).map((v) => String(v));
+    const values = Object.values(row).map(String);
     if (!values.some((v) => v.includes(issued))) problems.push(`"${name}" has no issue date ${issued}`);
     if (!values.some((v) => v.trim() === url)) problems.push(`"${name}" has no credential URL ${url}`);
   }
@@ -385,7 +385,7 @@ export const TASKS = {
       noReads: true,
       timeoutMs: 4 * 60 * 1000,
       // 70, and no other number than the 10 and the 7 it comes from.
-      check: (run) => /\b70\b/.test(run.answer || '') && !/\d/.test(String(run.answer || '').replace(/\b(?:70|10|7)\b/g, ''))
+      check: (run) => /\b70\b/.test(run.answer || '') && !/\d/.test(String(run.answer || '').replaceAll(/\b(?:70|10|7)\b/g, ''))
     }
   },
   'web-resume-chat': {

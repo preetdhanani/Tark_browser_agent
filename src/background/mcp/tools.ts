@@ -1,18 +1,42 @@
+import type { JsonPrimitive, JsonValue } from '../../shared/json.ts';
+
+export interface SchemaProperty {
+  type: 'string' | 'number' | 'integer' | 'boolean' | 'array' | 'object';
+  description?: string;
+  enum?: Array<string>;
+  default?: JsonPrimitive;
+  minimum?: number;
+  maximum?: number;
+  pattern?: string;
+  items?: SchemaProperty;
+  properties?: SchemaPropertyMap;
+  required?: Array<string>;
+  additionalProperties?: boolean;
+  [key: string]: JsonValue | undefined;
+}
+
+export interface SchemaPropertyMap {
+  [name: string]: SchemaProperty;
+}
+
+export interface ToolInputSchema {
+  type: 'object';
+  properties: SchemaPropertyMap;
+  required?: Array<string>;
+  additionalProperties?: boolean;
+  [key: string]: JsonValue | undefined;
+}
+
 export interface ToolDef {
   name: string;
   description: string;
-  inputSchema: {
-    type: 'object';
-    properties: Record<string, any>;
-    required?: string[];
-    additionalProperties?: boolean;
-  };
+  inputSchema: ToolInputSchema;
   requires_approval?: boolean;
 }
 
 export const REASON_TEXT = 'One or two sentences: what the last result told you, and why this step comes next.';
 
-export const TARK_TOOLS: ToolDef[] = [
+export const TARK_TOOLS: Array<ToolDef> = [
   {
     name: 'update_plan',
     description: 'The plan of a multi-step task, and its progress. Call it with plan (the steps) before you start; simple tasks (one action, summarize the page) can skip it. Call it again with done (the numbers of the finished steps) whenever a step is finished: with the same plan, or without plan, the steps are only marked, nothing is asked again. A plan with other steps replaces the old one.',
@@ -43,7 +67,7 @@ export const TARK_TOOLS: ToolDef[] = [
       type: 'object',
       properties: {
         part: { type: 'integer', minimum: 1, description: 'Which part to read, 1 for the start (the default). The result names the next part.' },
-        max_chars: { type: 'integer', minimum: 500, maximum: 24000, description: 'Maximum characters per part (default 8000, clamped 500-24000).' },
+        max_chars: { type: 'integer', minimum: 500, maximum: 24_000, description: 'Maximum characters per part (default 8000, clamped 500-24000).' },
         element_id: { type: 'number', minimum: 1, description: 'Positive integer ID from get_page_elements or find to read only that element (never a text query)' },
         reason: { type: 'string', description: REASON_TEXT }
       },
@@ -333,7 +357,7 @@ export const TARK_TOOLS: ToolDef[] = [
 
 export const RESEARCH_TOOL_NAMES: ReadonlySet<string> = new Set(['web_search', 'fetch_url']);
 
-export function offeredToolDefs({ research, vision }: { research: boolean; vision: boolean }): ToolDef[] {
+export function offeredToolDefs({ research, vision }: { research: boolean; vision: boolean }): Array<ToolDef> {
   return TARK_TOOLS.filter((tool) => (research || !RESEARCH_TOOL_NAMES.has(tool.name)) && (vision || tool.name !== 'take_screenshot'));
 }
 

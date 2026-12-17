@@ -24,18 +24,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import {
-  KEPT_PICTURES,
-  TarkMCPClient,
-  TRIMMED_PICTURE_TEXT,
-  UNSEEN_PICTURE_TEXT,
-  carriesPicture,
-  looksLikeImageRejection,
-  pictureBlocks,
-  stripPictures,
-  trimPictures,
-  type Message
-} from '../../src/background/mcp/client.ts';
+import { KEPT_PICTURES, TarkMCPClient, TRIMMED_PICTURE_TEXT, UNSEEN_PICTURE_TEXT, carriesPicture, looksLikeImageRejection, pictureBlocks, stripPictures, trimPictures } from '../../src/background/mcp/client.ts';
+import type { Message } from '../../src/background/mcp/client.ts';
 import type { RunRecorder } from '../../src/background/mcp/client.ts';
 import { cdp } from '../../src/background/browser/cdp.ts';
 import { fakeChrome } from '../helpers/fakeChrome.ts';
@@ -44,6 +34,7 @@ import { clearVisionCache } from '../../src/background/llm/vision.ts';
 import type { RunRuntime } from '../../src/background/runner/runtimeRegistry.ts';
 import type { ScreenshotDeps } from '../../src/background/browser/screenshot.ts';
 import type { HistoryEntry, RunStatus } from '../../src/background/types.ts';
+import type { JsonObject } from '../../src/shared/json.ts';
 
 const PAGE_URL = 'https://shop.test/items';
 
@@ -59,7 +50,7 @@ function jpeg(w: number, h: number): string {
 }
 
 /** One tool call of a provider answer. */
-function toolCall(name: string, args: Record<string, unknown> = {}, id = 'call_1'): Record<string, unknown> {
+function toolCall(name: string, args: JsonObject = {}, id = 'call_1') {
   return {
     choices: [{
       index: 0,
@@ -74,7 +65,7 @@ function toolCall(name: string, args: Record<string, unknown> = {}, id = 'call_1
 }
 
 /** Two tool calls in one round, which is the round the shape has to survive. */
-function twoToolCalls(first: { name: string; args?: Record<string, unknown> }, second: { name: string; args?: Record<string, unknown> }): Record<string, unknown> {
+function twoToolCalls(first: { name: string; args?: JsonObject }, second: { name: string; args?: JsonObject }) {
   return {
     choices: [{
       index: 0,
@@ -92,7 +83,7 @@ function twoToolCalls(first: { name: string; args?: Record<string, unknown> }, s
 }
 
 function makeRecorder() {
-  const history: HistoryEntry[] = [];
+  const history: Array<HistoryEntry> = [];
   const planSteps: Array<{ text: string; status: string }> = [];
   const statuses: Array<{ status: RunStatus; pauseReason?: string | null }> = [];
   const recorder: RunRecorder = {
@@ -140,7 +131,7 @@ function makeRuntime(): RunRuntime {
     } as any,
     emit: { enterNode: () => {}, setPhase: () => {} },
     clock: { now: () => 0, sleep: async () => {} }
-  } as RunRuntime;
+  };
 }
 
 /** A capture path that answers with a picture of the given size, and nothing from Chrome. */
@@ -162,14 +153,23 @@ function fakeCapture(width = 1280, height = 720): (tabId: number) => ScreenshotD
 function withClient(
   t: any,
   options: {
-    replies: Array<Record<string, unknown>>;
+    replies: Array<JsonObject>;
     provider?: string;
     capture?: (tabId: number) => ScreenshotDeps;
-    capabilities?: string[];
+    capabilities?: Array<string>;
     screenshots?: string;
   }
 ) {
   clearVisionCache();
+  const agentSettings: JsonObject = {
+    provider: options.provider ?? 'openrouter',
+    model: 'test-model',
+    // The key the LLM layer's missing-key check reads before a request is dispatched.
+    apiKey: 'test-key',
+    maxSteps: 20,
+    actionDelayMs: 1
+  };
+  if (options.screenshots) agentSettings.screenshots = options.screenshots;
   const fc = fakeChrome({
     tabs: { list: [{ id: 101, url: PAGE_URL, title: 'Items', windowId: 1 }] },
     tabGroups: true,
@@ -177,15 +177,7 @@ function withClient(
     storage: {
       local: {
         data: {
-          agent_settings: {
-            provider: options.provider ?? 'openrouter',
-            model: 'test-model',
-            // The key the LLM layer's missing-key check reads before a request is dispatched.
-            apiKey: 'test-key',
-            maxSteps: 20,
-            actionDelayMs: 1,
-            ...(options.screenshots ? { screenshots: options.screenshots } : {})
-          }
+          agent_settings: agentSettings
         }
       }
     },
@@ -200,15 +192,15 @@ function withClient(
   const site = fakeDom({
     pages: [{ url: PAGE_URL, title: 'Items', text: ['Item 42 available for 99 USD'], elements: [link('Item 42 Details', PAGE_URL)] }]
   });
-  site.attach(fc as any, 101);
+  site.attach(fc, 101);
 
   const requests: Array<{ url: string; body: any }> = [];
   const realFetch = globalThis.fetch;
   let index = 0;
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : (input as Request).url;
+  globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     const raw = typeof init?.body === 'string' ? init.body : '';
-    let body: any = null;
+    let body: any;
     try { body = raw ? JSON.parse(raw) : null; } catch { body = raw; }
     requests.push({ url, body });
     // Ollama's capability probe, so the vision check can answer for an Ollama model.
@@ -233,7 +225,7 @@ function withClient(
       });
     }
     return new Response(JSON.stringify(reply), { status: 200, headers: { 'content-type': 'application/json' } });
-  }) as typeof fetch;
+  };
   t.after(() => { globalThis.fetch = realFetch; });
 
   const runtime = makeRuntime();
@@ -244,7 +236,7 @@ function withClient(
 }
 
 /** The messages of one request, as the provider received them. */
-const messagesOf = (request: { body: any }): any[] => request.body?.messages ?? [];
+const messagesOf = (request: { body: any }): Array<any> => request.body?.messages ?? [];
 
 // ---------------------------------------------------------------------------------------------
 // The message shape
@@ -304,7 +296,7 @@ test('two pictures in one round travel in one user message, each with its own la
   const round = messages.slice(messages.map((m) => m.role).lastIndexOf('assistant'));
   const pictures = round.filter(carriesPicture);
   assert.equal(pictures.length, 1, 'one message, not one per tool call');
-  const blocks = pictures[0].content as any[];
+  const blocks = pictures[0].content as Array<any>;
   assert.equal(blocks.filter((b) => b.type === 'image_url').length, 2);
   // The run state rides on the last message of the request as one more text block (withRunState).
   assert.equal(blocks.filter((b) => b.type === 'text' && !String(b.text).startsWith('[Run state]')).length, 2, 'each picture has a label');
@@ -317,7 +309,7 @@ test('the picture reaches the provider as an OpenAI image_url data URL', async (
   await client.startTask('Look at the page');
 
   const picture = messagesOf(requests[1]).filter(carriesPicture)[0];
-  const image = (picture.content as any[]).find((b) => b.type === 'image_url');
+  const image = (picture.content as Array<any>).find((b) => b.type === 'image_url');
   assert.match(image.image_url.url, /^data:image\/jpeg;base64,/);
 });
 
@@ -363,11 +355,9 @@ test('pictureBlocks puts each picture in its own text block pair', () => {
 });
 
 test('only the last two pictures keep their bytes, and the older one becomes text', () => {
-  const history: Message[] = [];
+  const history: Array<Message> = [];
   for (let i = 0; i < 3; i++) {
-    history.push({ role: 'assistant', content: '', tool_calls: [{ id: `c${i}`, function: { name: 'take_screenshot', arguments: '{}' } }] });
-    history.push({ role: 'tool', tool_call_id: `c${i}`, content: `shot ${i}` });
-    history.push({
+    history.push({ role: 'assistant', content: '', tool_calls: [{ id: `c${i}`, function: { name: 'take_screenshot', arguments: '{}' } }] }, { role: 'tool', tool_call_id: `c${i}`, content: `shot ${i}` }, {
       role: 'user',
       content: [
         { type: 'text', text: `picture ${i}` },
@@ -387,11 +377,11 @@ test('only the last two pictures keep their bytes, and the older one becomes tex
   assert.equal(first.role, 'user', 'still a user message, so the tool block is untouched');
   assert.equal(typeof first.content, 'string');
   assert.match(String(first.content), /picture 0/);
-  assert.match(String(first.content), new RegExp(TRIMMED_PICTURE_TEXT.replace(/[[\]]/g, '\\$&')));
+  assert.match(String(first.content), new RegExp(TRIMMED_PICTURE_TEXT.replaceAll(/[[\]]/g, String.raw`\$&`)));
 });
 
 test('the tool block above a trimmed picture is still contiguous', () => {
-  const history: Message[] = [
+  const history: Array<Message> = [
     { role: 'assistant', content: '', tool_calls: [{ id: 'c1', function: { name: 'take_screenshot', arguments: '{}' } }] },
     { role: 'tool', tool_call_id: 'c1', content: 'ok' },
     { role: 'user', content: [{ type: 'text', text: 'p' }, { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,A' } }] },
@@ -410,20 +400,20 @@ test('the tool block above a trimmed picture is still contiguous', () => {
 });
 
 test('the trim does not touch a history with two pictures or fewer', () => {
-  const history: Message[] = [
+  const history: Array<Message> = [
     { role: 'user', content: [{ type: 'text', text: 'a' }, { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,A' } }] }
   ];
   assert.equal(trimPictures(history), history, 'the same array is returned, untouched');
 });
 
 test('stripPictures removes every picture and says so in its place', () => {
-  const history: Message[] = [
+  const history: Array<Message> = [
     { role: 'tool', tool_call_id: 'c1', content: 'ok' },
     { role: 'user', content: [{ type: 'text', text: 'Here is the picture' }, { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,A' } }] }
   ];
   const stripped = stripPictures(history);
   assert.equal(stripped.filter(carriesPicture).length, 0, 'no picture is left');
-  assert.match(String(stripped[1].content), new RegExp(UNSEEN_PICTURE_TEXT.replace(/[[\]]/g, '\\$&')));
+  assert.match(String(stripped[1].content), new RegExp(UNSEEN_PICTURE_TEXT.replaceAll(/[[\]]/g, String.raw`\$&`)));
   assert.match(String(stripped[1].content), /Here is the picture/, 'the label is kept');
   assert.equal(stripped[0].content, 'ok', 'the tool message is untouched');
 });
@@ -474,7 +464,8 @@ test('after a refusal the screenshot tool is no longer offered', async (t) => {
     ]
   });
   await client.startTask('Look at the page');
-  const lastRequest = requests[requests.length - 1];
+  const lastRequest = requests.at(-1);
+  assert.ok(lastRequest);
   const toolNames = (lastRequest.body.tools || []).map((tool: any) => tool.function?.name ?? tool.name);
   assert.equal(toolNames.includes('take_screenshot'), false, 'the model stops asking for pictures it cannot have');
 });
@@ -509,10 +500,10 @@ test('an Ollama model whose capabilities do not list vision is never sent a pict
   await client.startTask('Summarize the page');
   const first = requests.find((r) => r.url.endsWith('/api/chat'));
   assert.ok(first, 'the model was called');
-  const toolNames = (first!.body.tools || []).map((tool: any) => tool.function?.name ?? tool.name);
-  assert.equal(toolNames.includes('take_screenshot'), false, 'take_screenshot is not offered to a blind model');
-  assert.equal(toolNames.includes('read_page'), true, 'and it keeps the tools it can use');
-  assert.ok(!(first!.body.messages as any[]).some((m) => Array.isArray(m.images) && m.images.length > 0), 'and no picture was sent');
+  const toolNames = new Set((first.body.tools || []).map((tool: any) => tool.function?.name ?? tool.name));
+  assert.equal(toolNames.has('take_screenshot'), false, 'take_screenshot is not offered to a blind model');
+  assert.equal(toolNames.has('read_page'), true, 'and it keeps the tools it can use');
+  assert.ok(!(first.body.messages as Array<any>).some((m) => Array.isArray(m.images) && m.images.length > 0), 'and no picture was sent');
 });
 
 test('the first request carries a picture of the page, right after the task', async (t) => {
@@ -525,7 +516,7 @@ test('the first request carries a picture of the page, right after the task', as
   });
   await client.startTask('What is on the page?');
   const first = requests.find((r) => r.url.endsWith('/api/chat'));
-  const messages = first!.body.messages as any[];
+  const messages = first!.body.messages as Array<any>;
   const taskAt = messages.findIndex((m) => m.role === 'user' && /TASK:/.test(String(m.content)));
   assert.ok(taskAt >= 0, 'the task is there');
   assert.ok(Array.isArray(messages[taskAt]?.images) && messages[taskAt].images.length === 1, 'and the merged opening user message carries the picture');
@@ -551,9 +542,9 @@ test('off: the camera is still offered - screenshots are mandatory now', async (
   await client.startTask('Summarize the page');
   const first = requests.find((r) => r.url.endsWith('/api/chat'));
   assert.ok(first, 'the model was called');
-  const toolNames = (first!.body.tools || []).map((tool: any) => tool.function?.name ?? tool.name);
-  assert.equal(toolNames.includes('take_screenshot'), true, 'screenshots are always on even when a stored "off" lingered');
-  assert.equal(toolNames.includes('read_page'), true, 'the rest of the tools stay');
+  const toolNames = new Set((first.body.tools || []).map((tool: any) => tool.function?.name ?? tool.name));
+  assert.equal(toolNames.has('take_screenshot'), true, 'screenshots are always on even when a stored "off" lingered');
+  assert.equal(toolNames.has('read_page'), true, 'the rest of the tools stay');
 });
 
 test('always: the prompt carries no "look first" rule because every page load already gets a picture', async (t) => {

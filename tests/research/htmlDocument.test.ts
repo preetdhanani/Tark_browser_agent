@@ -35,7 +35,7 @@ test('nesting deeper than the cap is flattened, and the text inside is kept', ()
 });
 
 test('2 MB of hostile nesting parses in linear time (no element costs more than the cap)', () => {
-  const hostile: Record<string, string> = {
+  const hostile = {
     'nested div': '<div>'.repeat(MB2 / 5),
     'nested table': '<table><tr><td>'.repeat(MB2 / 15),
     'nested list': '<ul><li><ol><li>'.repeat(MB2 / 16),
@@ -53,7 +53,7 @@ test('2 MB of hostile nesting parses in linear time (no element costs more than 
 });
 
 test('only htmlDocument.ts imports parse5, so the parser stays behind one small API', () => {
-  const files: string[] = [];
+  const files: Array<string> = [];
   const walk = (dir: string) => {
     for (const name of readdirSync(dir)) {
       const path = join(dir, name);

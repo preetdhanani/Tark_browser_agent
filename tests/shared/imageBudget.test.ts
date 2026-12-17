@@ -124,7 +124,7 @@ test('the result is never larger than the input', () => {
 test('every result is inside both caps, whatever shape it started as', () => {
   const shapes: Array<[number, number]> = [
     [3024, 1720], [1720, 3024], [3840, 2160], [1569, 883], [1568, 1568],
-    [1120, 1120], [1093, 900], [2000, 10], [100, 10000], [1, 5000], [9999, 9999]
+    [1120, 1120], [1093, 900], [2000, 10], [100, 10_000], [1, 5000], [9999, 9999]
   ];
   for (const [w, h] of shapes) {
     const out = fitToBudget(w, h);

@@ -15,13 +15,13 @@ import assert from 'node:assert/strict';
 import { fakeChrome } from '../helpers/fakeChrome.ts';
 import { CDPManager } from '../../src/background/browser/cdp.ts';
 
-const tick = () => new Promise((r) => setTimeout(r, 0));
-const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const tick = () => new Promise<void>((r) => { setTimeout(r, 0); });
+const wait = (ms: number) => new Promise<void>((r) => { setTimeout(r, ms); });
 
 /** A plain chrome.debugger whose attach answers after attachDelayMs. No scripting, so no settle wait. */
 function slowDebugger(attachDelayMs: number) {
   const attached = new Set<number>();
-  const detachCalls: number[] = [];
+  const detachCalls: Array<number> = [];
   const chromeStub: any = {
     debugger: {
       onDetach: { addListener() {} },
@@ -85,7 +85,7 @@ test('a second caller waits for the first attach to settle', async () => {
   (globalThis as any).chrome = fc.chrome;
 
   let release!: () => void;
-  const gate = new Promise<void>((r) => (release = r));
+  const gate = new Promise<void>((r) => { release = r; });
   const cdp = new CDPManager({ clockSleep: () => gate });
 
   let firstDone = false;
@@ -116,7 +116,7 @@ test('the leak sweep keeps a tab whose attach is in flight', async () => {
   (globalThis as any).chrome = fc.chrome;
 
   let release!: () => void;
-  const gate = new Promise<void>((r) => (release = r));
+  const gate = new Promise<void>((r) => { release = r; });
   const cdp = new CDPManager({ clockSleep: () => gate });
 
   const pending = cdp.attach(101);
@@ -179,4 +179,60 @@ test('the leak sweep takes a predicate as well as a set', async () => {
   await cdp.reconcileLeakedTargets((tabId) => tabId === 102);
   assert.equal(fc.debugger.attached.includes(101), false);
   assert.equal(fc.debugger.attached.includes(102), true);
+});
+
+test('detach during an in-flight attach cancels it and detaches the late chrome attach', async () => {
+  const { chromeStub, attached, detachCalls } = slowDebugger(40);
+  (globalThis as any).chrome = chromeStub;
+
+  const cdp = new CDPManager({ attachTimeoutMs: 5000 });
+  const pending = cdp.attach(101);
+  await tick();
+  await cdp.detach(101);
+  await assert.rejects(() => pending, /aborted|detached/i);
+  assert.equal(cdp.isAttached(101), false);
+
+  await wait(60);
+  assert.equal(attached.has(101), false, 'late attach does not stay attached');
+  assert.ok(detachCalls.includes(101));
+});
+
+test('sendCommand rejects immediately when control.signal aborts', async () => {
+  const fc = fakeChrome({
+    debugger: {
+      commands: {
+        'Emulation.setFocusEmulationEnabled': {},
+        'Page.enable': {},
+        'Page.captureScreenshot': () => new Promise(() => {})
+      }
+    },
+    tabs: { list: [{ id: 101, url: 'https://example.com' }] },
+    scripting: { executeScript: () => 0 }
+  });
+  (globalThis as any).chrome = fc.chrome;
+
+  const cdp = new CDPManager({ commandTimeoutMs: 10_000 });
+  await cdp.attach(101);
+  const controller = new AbortController();
+  const cmd = cdp.sendCommand(101, 'Page.captureScreenshot', {}, { signal: controller.signal });
+  setTimeout(() => controller.abort(new Error('user_stop')), 10);
+  await assert.rejects(() => cmd, /user_stop|Aborted/i);
+});
+
+test('TarkMCPServer sendCdp refuses to attach when stopRequested or signal is aborted', async () => {
+  const fc = fakeChrome({
+    debugger: { commands: { 'Page.captureScreenshot': { data: 'AAAA' } } },
+    tabs: { list: [{ id: 101, url: 'https://example.com' }] }
+  });
+  (globalThis as any).chrome = fc.chrome;
+
+  const { TarkMCPServer } = await import('../../src/background/mcp/server.ts');
+  const server = new TarkMCPServer();
+  const ctrl = new AbortController();
+  ctrl.abort(new Error('stopped'));
+  await assert.rejects(
+    () => (server as any).sendCdp(101, 'Page.captureScreenshot', {}, { signal: ctrl.signal, stopRequested: true }),
+    /aborted/i
+  );
+  assert.equal(fc.callsTo('debugger.attach').length, 0, 'never re-attaches after stop');
 });

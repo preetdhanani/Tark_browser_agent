@@ -1,20 +1,20 @@
 
 
 export function escapeHtml(str) {
-  if (str == null) return '';
+  if (str === null || str === undefined) return '';
   return String(str)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll('\'', '&#39;');
 }
 
 
 function hostOf(url) {
   try {
     return new URL(url).hostname;
-  } catch (_) {
+  } catch {
     return '';
   }
 }
@@ -83,7 +83,7 @@ export function renderActionConfirmationCard(confirm) {
   };
 
   const title = variantTitles[variant] || 'Confirmation Required';
-  const variantClass = String(variant).replace(/[^a-z]/g, '');
+  const variantClass = String(variant).replaceAll(/[^a-z]/g, '');
 
   return `
     <div class="approval-card action-confirmation-card variant-${variantClass}">

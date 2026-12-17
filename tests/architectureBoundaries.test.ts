@@ -25,13 +25,13 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
-const THIS_FILE = fileURLToPath(import.meta.url);
+const THIS_FILE = import.meta.filename;
 
 /** The code that ships in the zip, or is loaded by Chrome directly. The test suite is not shipped. */
 const SHIPPED = ['src', 'sidepanel', 'content', 'scripts'];
 
 /** Collect the .ts / .js / .mjs files under a folder, skipping node_modules and the build output. */
-function filesUnder(dir: string, out: string[] = []): string[] {
+function filesUnder(dir: string, out: Array<string> = []): Array<string> {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (entry.name === 'node_modules' || entry.name === 'dist' || entry.name === '.git') continue;
     const full = join(dir, entry.name);
@@ -41,11 +41,11 @@ function filesUnder(dir: string, out: string[] = []): string[] {
   return out;
 }
 
-const shippedFiles = (): string[] => SHIPPED.flatMap((d) => filesUnder(join(ROOT, d)));
+const shippedFiles = (): Array<string> => SHIPPED.flatMap((d) => filesUnder(join(ROOT, d)));
 
-function sourceTextFiles(): string[] {
+function sourceTextFiles(): Array<string> {
   const extensions = /\.(ts|js|mjs|css|html)$/;
-  const out: string[] = [];
+  const out: Array<string> = [];
   const walk = (dir: string) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       if (['node_modules', 'dist', '.git'].includes(entry.name)) continue;
@@ -59,7 +59,7 @@ function sourceTextFiles(): string[] {
 }
 
 /** Every file under `dir` as paths relative to it, whatever the extension: a leak can be an .html or a .json. */
-function allFilesUnder(dir: string, prefix = '', out: string[] = []): string[] {
+function allFilesUnder(dir: string, prefix = '', out: Array<string> = []): Array<string> {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
     if (entry.isDirectory()) allFilesUnder(join(dir, entry.name), rel, out);
@@ -67,11 +67,11 @@ function allFilesUnder(dir: string, prefix = '', out: string[] = []): string[] {
   }
   return out;
 }
-const testFiles = (): string[] => filesUnder(join(ROOT, 'tests')).filter((f) => !f.includes(`${sep}e2e${sep}node_modules${sep}`));
+const testFiles = (): Array<string> => filesUnder(join(ROOT, 'tests')).filter((f) => !f.includes(`${sep}e2e${sep}node_modules${sep}`));
 
 /** The text with block comments and whole-line comments gone, so an example in prose is not code. */
 function withoutComments(text: string): string {
-  return text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  return text.replaceAll(/\/\*[\s\S]*?\*\//g, '').replaceAll(/^\s*\/\/.*$/gm, '');
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -85,6 +85,7 @@ function withoutComments(text: string): string {
  */
 const FORBIDDEN_IN_SHIPPED = [
   { re: /eslint-disable\b/, what: 'an eslint-disable comment' },
+  { re: /oxlint-disable\b/, what: 'an oxlint-disable comment' },
   { re: /@ts-ignore\b/, what: 'a @ts-ignore' },
   { re: /@ts-expect-error\b/, what: 'a @ts-expect-error' },
   { re: /@ts-nocheck\b/, what: 'a @ts-nocheck' },
@@ -92,13 +93,17 @@ const FORBIDDEN_IN_SHIPPED = [
 ];
 
 /** The forbidden tokens in `text`, as a list of labels. Raw text: these directives are comments. */
-function escapeHatchesIn(text: string): string[] {
-  return FORBIDDEN_IN_SHIPPED.filter((entry) => entry.re.test(text)).map((entry) => entry.what);
+function escapeHatchesIn(text: string): Array<string> {
+  const found: Array<string> = [];
+  for (const entry of FORBIDDEN_IN_SHIPPED) {
+    if (entry.re.test(text)) found.push(entry.what);
+  }
+  return found;
 }
 
 test('shipped code has no escape hatch that would silence a check', () => {
   const files = shippedFiles();
-  const found: string[] = [];
+  const found: Array<string> = [];
   for (const file of files) {
     for (const what of escapeHatchesIn(readFileSync(file, 'utf8'))) found.push(`${relative(ROOT, file)}: ${what}`);
   }
@@ -113,7 +118,7 @@ test('the test suite has no skipped test and no focused run', () => {
   // `@ts-ignore` IS allowed in a test file: the three in tests/mcp/ suppress a missing type
   // declaration for a harness .mjs module, which changes nothing about what ships.
   const files = testFiles().filter((f) => /\.test\.(ts|js)$/.test(f) && f !== THIS_FILE);
-  const found: string[] = [];
+  const found: Array<string> = [];
   for (const file of files) {
     const code = withoutComments(readFileSync(file, 'utf8'));
     if (/\btest\.(?:skip|todo)\s*[({]/.test(code) || /\bit\.(?:skip|todo)\s*[({]/.test(code) || /\bdescribe\.(?:skip|todo)\s*[({]/.test(code)) {
@@ -131,6 +136,8 @@ test('the scanners see each escape hatch, and only that', () => {
   // A doc comment that merely names a directive is then a false alarm, on purpose: fail closed,
   // the same call evalscan.mjs makes for a local variable that happens to be called Function.
   expect(escapeHatchesIn("import { a } from './architectureBoundaries.test.ts';\n// eslint-disable-next-line no-console\nconsole.log(1);"), ['an eslint-disable comment']);
+  expect(escapeHatchesIn('// oxlint-disable no-console\nconsole.log(1);'), ['an oxlint-disable comment']);
+  expect(escapeHatchesIn('// oxlint-disable-next-line typescript/no-explicit-any\nconst x = 1;'), ['an oxlint-disable comment']);
   expect(escapeHatchesIn('// @ts-ignore - the module has no types\nconst x = 1;'), ['a @ts-ignore']);
   expect(escapeHatchesIn('/* @ts-expect-error */\nconst x = 1;'), ['a @ts-expect-error']);
   expect(escapeHatchesIn('const a = 1;\n// @ts-nocheck lives at the top\n'), ['a @ts-nocheck']);
@@ -151,7 +158,7 @@ test('the scanners see each escape hatch, and only that', () => {
 });
 
 /** Assert a scanner's output, for the self-checks. */
-function expect(actual: string[], expected: string[], message?: string): void {
+function expect(actual: Array<string>, expected: Array<string>, message?: string): void {
   assert.deepEqual(actual, expected, message);
 }
 
@@ -185,7 +192,7 @@ interface Edge {
 }
 
 /** Every relative import of `text` (a file at `file`), with the type-only flag. Throws on a specifier that is not a file. */
-function edgesOf(file: string, text: string): Edge[] {
+function edgesOf(file: string, text: string): Array<Edge> {
   const code = withoutComments(text);
   const raw: Array<{ specifier: string; typeOnly: boolean }> = [];
   for (const match of code.matchAll(STATEMENT_IMPORT)) {
@@ -194,7 +201,7 @@ function edgesOf(file: string, text: string): Edge[] {
   for (const match of code.matchAll(BARE_IMPORT)) raw.push({ specifier: match[1].replace(/[?#].*$/, ''), typeOnly: false });
   for (const match of code.matchAll(DYNAMIC_IMPORT)) raw.push({ specifier: match[1].replace(/[?#].*$/, ''), typeOnly: false });
 
-  const edges: Edge[] = [];
+  const edges: Array<Edge> = [];
   for (const entry of raw) {
     if (!entry.specifier.startsWith('.')) continue; // a package or a node: builtin
     const target = resolve(dirname(file), entry.specifier);
@@ -206,12 +213,12 @@ function edgesOf(file: string, text: string): Edge[] {
 }
 
 /** The resolved relative imports of `text`, type-only ones included. */
-function importsOf(file: string, text: string): string[] {
+function importsOf(file: string, text: string): Array<string> {
   return edgesOf(file, text).map((edge) => edge.target);
 }
 
 /** The targets of `text` that are a RUNTIME edge: `import type` is erased, a re-export is not. */
-function runtimeTargets(file: string, text: string): string[] {
+function runtimeTargets(file: string, text: string): Array<string> {
   return edgesOf(file, text).filter((edge) => !edge.typeOnly).map((edge) => edge.target);
 }
 
@@ -228,8 +235,8 @@ const ALLOWED_EDGE = new Set([
 
 test('no context imports a forbidden one, beyond the edges named here', () => {
   const files = [...filesUnder(join(ROOT, 'src')), ...filesUnder(join(ROOT, 'sidepanel')), ...filesUnder(join(ROOT, 'content'))];
-  const problems: string[] = [];
-  const seenEdges: string[] = [];
+  const problems: Array<string> = [];
+  const seenEdges: Array<string> = [];
 
   for (const file of files) {
     const rel = relative(ROOT, file).split(sep).join('/');
@@ -294,8 +301,8 @@ test('the import resolver resolves extensions, and the edge rules see each mista
 
 test('the packager refuses to ship a harness file, and the guard is wired', async () => {
   const { HARNESS_LEAK, collectHarnessLeak } = (await import(pathToFileURL(join(ROOT, 'scripts', 'zip.mjs')).href)) as unknown as {
-    HARNESS_LEAK: RegExp[];
-    collectHarnessLeak: (names: string[]) => string[];
+    HARNESS_LEAK: Array<RegExp>;
+    collectHarnessLeak: (names: Array<string>) => Array<string>;
   };
   assert.ok(Array.isArray(HARNESS_LEAK) && HARNESS_LEAK.length >= 3, 'the ban list must name the harness paths');
 
@@ -315,7 +322,7 @@ function isEnabledEnv(value: string | undefined): boolean {
 
 test('the built extension and the shipped zip hold no harness file', async () => {
   const { collectHarnessLeak } = (await import(pathToFileURL(join(ROOT, 'scripts', 'zip.mjs')).href)) as unknown as {
-    collectHarnessLeak: (names: string[]) => string[];
+    collectHarnessLeak: (names: Array<string>) => Array<string>;
   };
   const requireArtifacts = isEnabledEnv(process.env.CI) || isEnabledEnv(process.env.TARK_VERIFY);
   // The real artifact, not just the guard: dist/ is what `npm run zip` turns into the store upload.
@@ -343,9 +350,9 @@ test('the built extension and the shipped zip hold no harness file', async () =>
   const eocd = zip.lastIndexOf(Buffer.from('PK\u0005\u0006', 'latin1'));
   assert.ok(eocd > 0, 'the zip has no end-of-central-directory record');
   const count = zip.readUInt16LE(eocd + 10);
-  const names: string[] = [];
+  const names: Array<string> = [];
   for (let i = 0, p = zip.readUInt32LE(eocd + 16); i < count; i++) {
-    assert.equal(zip.readUInt32LE(p), 0x02014b50, 'the central directory is not what a zip says it is');
+    assert.equal(zip.readUInt32LE(p), 0x02_01_4b_50, 'the central directory is not what a zip says it is');
     const length = zip.readUInt16LE(p + 28);
     names.push(zip.subarray(p + 46, p + 46 + length).toString('utf8'));
     p += 46 + length + zip.readUInt16LE(p + 32) + zip.readUInt16LE(p + 34);
@@ -387,6 +394,15 @@ test('the quality ratchet is wired, so the rule cannot stop running silently', (
   assert.match(ci, /npm run quality/, 'and on every push, or it only guards one laptop');
 });
 
+test('oxlint is wired into lint, verify, and CI', () => {
+  const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
+  assert.equal(pkg.scripts.lint, 'oxlint .', 'the lint command must be oxlint over the whole repo');
+  const verify = readFileSync(join(ROOT, 'scripts', 'verify.mjs'), 'utf8');
+  assert.match(verify, /const STEPS = \[[^\]]*'lint'/, 'lint has to be in the STEPS of npm run verify, or it will not be run');
+  const ci = readFileSync(join(ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
+  assert.match(ci, /^\s*run:\s*npm run lint\b/m, 'and on every push, or it only guards one laptop');
+});
+
 /**
  * The only sites allowed a type-suppression directive.
  * Each one tells the compiler to trust a plain `.mjs` module of the harness or the bundler, which
@@ -420,7 +436,7 @@ test('a type-suppression directive appears at the named sites and nowhere else, 
 test('markdown and source files have no em dash', () => {
   const files = repositoryMarkdownFiles();
   assert.ok(files.length >= 5, `only ${files.length} repository markdown files found: the scan is not looking properly`);
-  const found: string[] = [];
+  const found: Array<string> = [];
   for (const file of files) {
     const rel = relative(ROOT, file).split(sep).join('/');
     readFileSync(file, 'utf8').split('\n').forEach((line, i) => {
@@ -437,7 +453,14 @@ test('markdown and source files have no em dash', () => {
   assert.ok('a rule \u2014 enforced'.includes('\u2014'), 'the em dash literal must be the character the rule is about');
 });
 
-function e2eBannedTerms(): { tasks: string[]; pages: string[]; sites: string[]; hasE2eReadme: boolean } {
+interface E2eBannedTerms {
+  tasks: Array<string>;
+  pages: Array<string>;
+  sites: Array<string>;
+  hasE2eReadme: boolean;
+}
+
+function e2eBannedTerms(): E2eBannedTerms {
   const readmePath = join(ROOT, 'tests', 'e2e', 'README.md');
   const hasE2eReadme = existsSync(readmePath);
   const readme = hasE2eReadme ? readFileSync(readmePath, 'utf8') : '';
@@ -464,7 +487,7 @@ function e2eBannedTerms(): { tasks: string[]; pages: string[]; sites: string[]; 
   };
 }
 
-function bannedTermsIn(text: string, terms: string[]): string[] {
+function bannedTermsIn(text: string, terms: Array<string>): Array<string> {
   const lower = text.toLowerCase();
   return terms.filter((term) => lower.includes(term.toLowerCase()));
 }
@@ -475,7 +498,7 @@ test('shipped code does not name an e2e page, task, or test site', () => {
   assert.ok(pages.length >= 4, `only ${pages.length} page names found across fixture pages`);
   if (hasE2eReadme) assert.ok(sites.length >= 5, `only ${sites.length} site names found in the e2e README`);
   const files = shippedFiles();
-  const found: string[] = [];
+  const found: Array<string> = [];
   const terms = [...tasks, ...pages, ...sites];
   for (const file of files) {
     const raw = readFileSync(file, 'utf8');
@@ -486,18 +509,23 @@ test('shipped code does not name an e2e page, task, or test site', () => {
   assert.deepEqual(bannedTermsIn('const value = "ordinary browsing";', terms), []);
 });
 
-function changelogPaths(paths: string[]): string[] {
-  return paths.map((file) => file.replace(/\\/g, '/')).filter((file) => file.split('/').at(-1) === 'CHANGELOG.md');
+function changelogPaths(paths: Array<string>): Array<string> {
+  const found: Array<string> = [];
+  for (const file of paths) {
+    const normalized = file.replaceAll('\\', '/');
+    if (normalized.split('/').at(-1) === 'CHANGELOG.md') found.push(normalized);
+  }
+  return found;
 }
 
-function repositoryChangedPaths(): string[] {
+function repositoryChangedPaths(): Array<string> {
   const options = { cwd: ROOT, encoding: 'utf8' as const };
   const diff = execFileSync('git', ['diff', '--name-only', '--no-renames', 'HEAD', '--'], options).trim();
   const untracked = execFileSync('git', ['ls-files', '--others', '--exclude-standard'], options).trim();
   return [...diff.split('\n'), ...untracked.split('\n')].filter(Boolean);
 }
 
-function repositoryMarkdownFiles(): string[] {
+function repositoryMarkdownFiles(): Array<string> {
   const options = { cwd: ROOT, encoding: 'utf8' as const };
   const paths = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard'], options).trim().split('\n').filter(Boolean);
   return paths.filter((file) => file.endsWith('.md') && existsSync(join(ROOT, file))).map((file) => join(ROOT, file));

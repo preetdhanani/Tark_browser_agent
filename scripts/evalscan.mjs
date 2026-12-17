@@ -3,17 +3,16 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { parseSync } from 'vite';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const ROOT = path.resolve(import.meta.dirname, '..');
 const DIST = path.join(ROOT, 'dist');
 
 
 export const ALLOWLIST = [];
 
 
-const BASE64 = new Map([...'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'].map((c, i) => [c, i]));
+const BASE64 = new Map('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'.split('').map((c, i) => [c, i]));
 
 
 function decodeVlq(segment) {
@@ -131,7 +130,7 @@ function* walk(root) {
 function peel(callee) {
   for (;;) {
     if (callee.type === 'ParenthesizedExpression' || callee.type === 'ChainExpression') callee = callee.expression;
-    else if (callee.type === 'SequenceExpression') callee = callee.expressions[callee.expressions.length - 1];
+    else if (callee.type === 'SequenceExpression') callee = callee.expressions.at(-1);
     else return callee;
   }
 }
@@ -252,7 +251,7 @@ function jsFiles(dir) {
     if (entry.isDirectory()) files.push(...jsFiles(full));
     else if (/\.(?:js|mjs|cjs)$/.test(entry.name)) files.push(full);
   }
-  return files.sort();
+  return files.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
 function lineStarts(code) {
@@ -345,4 +344,4 @@ function main() {
 }
 
 
-if (fs.realpathSync(process.argv[1] ?? '') === fs.realpathSync(fileURLToPath(import.meta.url))) main();
+if (fs.realpathSync(process.argv[1] ?? '') === fs.realpathSync(import.meta.filename)) main();

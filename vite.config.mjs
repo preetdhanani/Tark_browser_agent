@@ -76,9 +76,18 @@ export const CONTENT_ENTRIES = [
  * `_helper.js` or a virtual module such as "\0commonjsHelpers" comes out as `_helper-HASH.js`.
  * This is rolldown's default cleanup (invalid characters become "_") plus dropping leading "_".
  */
-const INVALID_NAME_CHARS = /[\u0000-\u001F"#$&*+,:;<=>?[\]^`{|}\u007F]/g;
+const INVALID_NAME_PUNCT = new Set(['"', '#', '$', '&', '*', '+', ',', ':', ';', '<', '=', '>', '?', '[', ']', '^', '`', '{', '|', '}']);
+function replaceInvalidNameChars(name) {
+  let out = '';
+  for (let i = 0; i < name.length; i++) {
+    const code = name.charCodeAt(i);
+    const ch = name[i];
+    out += code <= 0x1F || code === 0x7F || INVALID_NAME_PUNCT.has(ch) ? '_' : ch;
+  }
+  return out;
+}
 export function sanitizeFileName(name) {
-  return name.replace(INVALID_NAME_CHARS, '_').replace(/^_+/, '') || 'chunk';
+  return replaceInvalidNameChars(name).replace(/^_+/, '') || 'chunk';
 }
 
 /**
@@ -93,7 +102,7 @@ export function sanitizeFileName(name) {
  * printed nothing, seen in P2 with the 7 warnings below), so a throw is no guarantee.
  * Rolldown calls onLog for info and debug logs too: those go to the default handler untouched.
  */
-const ALLOWED_WARNING_CODES = [];
+const ALLOWED_WARNING_CODES = new Set([]);
 
 /**
  * Node built-ins that a library imports and that Vite replaces with an empty module in a browser
@@ -111,7 +120,7 @@ const BROWSER_EXTERNAL = /^Module "([^"]+)" has been externalized for browser co
 
 /** Is this warning (a rolldown log) one that is listed above? */
 export function isAllowedWarning(log) {
-  if (log.code && ALLOWED_WARNING_CODES.includes(log.code)) return true;
+  if (log.code && ALLOWED_WARNING_CODES.has(log.code)) return true;
   const external = BROWSER_EXTERNAL.exec(String(log.message));
   if (!external) return false;
   const importer = path.relative(ROOT, external[2]).split(path.sep).join('/');

@@ -6,9 +6,11 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 
 import { TarkMCPServer } from '../../src/background/mcp/server.ts';
-import { TarkMCPClient, type RunRecorder } from '../../src/background/mcp/client.ts';
+import { TarkMCPClient } from '../../src/background/mcp/client.ts';
+import type { RunRecorder } from '../../src/background/mcp/client.ts';
 import { AgentRunner } from '../../src/background/runner/AgentRunner.ts';
-import { runtimeRegistry, type RunRuntime } from '../../src/background/runner/runtimeRegistry.ts';
+import { runtimeRegistry } from '../../src/background/runner/runtimeRegistry.ts';
+import type { RunRuntime } from '../../src/background/runner/runtimeRegistry.ts';
 import { ensureTarkGroup } from '../../src/background/browser/groups.ts';
 import { executeAction } from '../../src/background/browser/execute.ts';
 import { cdp, CDPManager } from '../../src/background/browser/cdp.ts';
@@ -71,7 +73,7 @@ function makeRuntime(tabId: number, opts: { inScope?: boolean; active?: boolean 
     } as any,
     emit: { enterNode: () => {}, setPhase: () => {} },
     clock: { now: () => 0, sleep: async () => {} },
-  } as RunRuntime;
+  };
 }
 
 test('TarkMCPServer refuses out-of-scope tabs in get_page_elements, pagePreview, read_page, click, click_at, and type before touching the page', async (t) => {
@@ -213,7 +215,7 @@ test('AgentRunner detachIfDone detaches CDP on every adopted tab in sessionTabs'
   const restore = fc.install();
   t.after(restore);
 
-  const detached: number[] = [];
+  const detached: Array<number> = [];
   t.mock.method(cdp, 'detach', async (id: number) => { detached.push(id); });
 
   const runner = new AgentRunner(101, 1);
@@ -222,7 +224,7 @@ test('AgentRunner detachIfDone detaches CDP on every adopted tab in sessionTabs'
   runner.adoptTab(103);
   runner.activeTabId = 103;
   runner.setRunStatus('idle');
-  await new Promise((r) => setImmediate(r));
+  await new Promise<void>((r) => { setImmediate(r); });
 
   assert.deepEqual(detached.sort((a, b) => a - b), [101, 102, 103]);
 });
@@ -294,7 +296,7 @@ test('tabs.onCreated ignores user-opened tabs while running on LLM and adopts ag
 
   // Hold the model call open so status === 'running' while we simulate user vs agent tabs.
   const origFetch = globalThis.fetch;
-  globalThis.fetch = (async () => {
+  globalThis.fetch = async () => {
     await gate;
     return new Response(JSON.stringify({
       choices: [{
@@ -303,7 +305,7 @@ test('tabs.onCreated ignores user-opened tabs while running on LLM and adopts ag
         finish_reason: 'tool_calls'
       }]
     }), { status: 200, headers: { 'content-type': 'application/json' } });
-  }) as typeof fetch;
+  };
   t.after(() => { releaseLlm(); globalThis.fetch = origFetch; });
 
   const started = await rig.startTask(101, 'Check page');
@@ -321,7 +323,7 @@ test('tabs.onCreated ignores user-opened tabs while running on LLM and adopts ag
   const childTab = rig.fc.tabs.add({ id: 203, url: '', pendingUrl: 'https://shop.test/child', windowId: 1, openerTabId: 101 });
   const pending = rt.consumeChildTab?.();
   assert.ok(pending, 'agent-triggered child tab is recorded on the runtime');
-  const resolvedId = await pending!.ready;
+  const resolvedId = await pending.ready;
   rt.markInteractionEnd?.(101);
 
   assert.equal(resolvedId, childTab.id, 'child tab resolves without any 500ms timer');
@@ -389,7 +391,7 @@ test('aliases persist and restore live tabs across worker restart', async (t) =>
   first.adoptTab(102);
   await first.persistState();
 
-  const adopted: number[] = [];
+  const adopted: Array<number> = [];
   const restarted = new AgentRunner(101, 1, {
     onTabAdopted: (id) => adopted.push(id),
   });
@@ -496,9 +498,9 @@ test('TarkMCPClient preserves clicked element label in timeline when navigation 
       { url: PAGE_B, title: 'Item 42', text: ['Detail'] },
     ],
   });
-  site.attach(fc as any, 101);
+  site.attach(fc, 101);
 
-  const history: HistoryEntry[] = [];
+  const history: Array<HistoryEntry> = [];
   const recorder: RunRecorder = {
     history,
     planSteps: [],
@@ -520,7 +522,7 @@ test('TarkMCPClient preserves clicked element label in timeline when navigation 
   ];
   let idx = 0;
   const origFetch = globalThis.fetch;
-  globalThis.fetch = (async () => {
+  globalThis.fetch = async () => {
     const next = calls[idx++];
     return new Response(JSON.stringify({
       choices: [{
@@ -533,7 +535,7 @@ test('TarkMCPClient preserves clicked element label in timeline when navigation 
         finish_reason: 'tool_calls'
       }]
     }), { status: 200, headers: { 'content-type': 'application/json' } });
-  }) as typeof fetch;
+  };
   t.after(() => { globalThis.fetch = origFetch; });
 
   await client.startTask('Open item 42');
@@ -600,7 +602,7 @@ test('AgentRunner.restoreState verifies tabGroups and member tabs before reclaim
 });
 
 test('M10: TEST_PROVIDER honors configured llmTimeoutMs instead of hardcoded 20s', async (t) => {
-  const observedTimeouts: number[] = [];
+  const observedTimeouts: Array<number> = [];
   const origTimeout = AbortSignal.timeout;
   (AbortSignal as any).timeout = (ms: number) => {
     observedTimeouts.push(ms);
@@ -616,8 +618,60 @@ test('M10: TEST_PROVIDER honors configured llmTimeoutMs instead of hardcoded 20s
 
   const res = await rig.send({
     action: 'TEST_PROVIDER',
-    payload: { provider: 'openai', apiKey: 'sk-test', model: 'gpt-4o-mini', llmTimeoutMs: 95000 }
+    payload: { provider: 'openai', apiKey: 'sk-test', model: 'gpt-4o-mini', llmTimeoutMs: 95_000 }
   });
   assert.equal(res.success, true);
-  assert.deepEqual(observedTimeouts, [95000]);
+  assert.deepEqual(observedTimeouts, [95_000]);
+});
+
+test('cancelled pending child tab does not overwrite activeTabId when groupPromise settles late', async (t) => {
+  let releaseLlm: () => void = () => {};
+  const gate = new Promise<void>((resolve) => { releaseLlm = resolve; });
+  const rig = await routerRig({
+    tabs: [{ id: 101, url: 'https://shop.test/', windowId: 1, active: true }],
+    pages: [{ url: 'https://shop.test/', title: 'Shop', text: ['Welcome'] }],
+    llm: { policy: [act.finish('done')] }
+  });
+  t.after(rig.cleanup);
+  await rig.connect(101);
+  const rt = rig.runtime(101)!;
+
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    await gate;
+    return new Response(JSON.stringify({
+      choices: [{
+        index: 0,
+        message: { role: 'assistant', content: '', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'finish', arguments: JSON.stringify({ answer: 'done', outcome: 'done' }) } }] },
+        finish_reason: 'tool_calls'
+      }]
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  t.after(() => { releaseLlm(); globalThis.fetch = origFetch; });
+
+  let releaseGroup: (gid: number) => void = () => {};
+  const origGroup = rig.fc.chrome.tabs.group;
+
+  const started = await rig.startTask(101, 'Wait for click');
+  assert.equal(started.success, true);
+  await rig.waitForStatus(101, 'running');
+
+  rig.fc.chrome.tabs.group = ((_opts: any, cb: any) => {
+    releaseGroup = (gid: number) => cb?.(gid);
+  }) as any;
+  t.after(() => { rig.fc.chrome.tabs.group = origGroup; });
+
+  rt.markInteractionStart?.(101);
+  rig.fc.tabs.add({ id: 204, url: 'https://shop.test/slow-tab', windowId: 1, openerTabId: 101 });
+  const pending = rt.consumeChildTab?.();
+  assert.ok(pending?.cancel);
+  pending.cancel();
+  assert.equal(await pending.ready, null);
+
+  releaseGroup(77);
+  await rig.settle();
+  assert.equal(rt.tabs.activeTabId, 101, 'late groupPromise settlement must not hijack activeTabId after cancel');
+
+  releaseLlm();
+  await rig.waitForStatus(101, 'idle');
 });

@@ -125,5 +125,5 @@ export function install({ models = ['test-model-1', 'test-model-2'] } = {}) {
 
 /** Lets pending promise callbacks (the storage round trips) run. */
 export function settle(ms = 0) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+  return new Promise((resolve) => { setTimeout(resolve, ms); });
 }

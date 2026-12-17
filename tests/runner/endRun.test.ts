@@ -131,10 +131,14 @@ test('through the router: Stop, New chat and a closed tab each end a run that is
   assert.equal((await rig.send({ action: 'STOP_TASK', tabId: 100 })).success, true);
   const stopped = await rig.state(100);
   assert.equal(stopped['status'], 'stopped');
-  assert.equal(stopped['history'].at(-1).type, 'partial_result');
+  const stoppedLast = stopped['history'].at(-1);
+  assert.ok(stoppedLast);
+  assert.equal(stoppedLast.type, 'partial_result');
   stopHeld.release(act.wait(1));
   await rig.settle();
-  assert.equal((await rig.state(100))['history'].at(-1).type, 'partial_result', 'the late reply writes nothing after the end');
+  const afterLate = (await rig.state(100))['history'].at(-1);
+  assert.ok(afterLate);
+  assert.equal(afterLate.type, 'partial_result', 'the late reply writes nothing after the end');
 
   // New chat while the model call is in flight: the reply that comes back later must go nowhere.
   await rig.startTask(101, 'Wait for me');
@@ -142,7 +146,7 @@ test('through the router: Stop, New chat and a closed tab each end a run that is
   await rig.send({ action: 'CLEAR_HISTORY', tabId: 101 });
   clearHeld.release(act.wait(1));
   await rig.settle();
-  await new Promise((r) => setTimeout(r, 50));
+  await new Promise<void>((r) => { setTimeout(r, 50); });
   await rig.settle();
   const cleared = await rig.state(101);
   assert.equal(cleared['status'], 'idle');
@@ -185,7 +189,9 @@ test('a tab Chrome replaces keeps its session and its run under the new id', asy
   assert.equal(rig.runtime(100), undefined, 'nothing is left under the old id');
   // The new id is the owner now: Stop through it ends the run with its card.
   assert.equal((await rig.send({ action: 'STOP_TASK', tabId: 200 })).success, true);
-  assert.equal((await rig.state(200))['history'].at(-1).type, 'partial_result');
+  const movedLast = (await rig.state(200))['history'].at(-1);
+  assert.ok(movedLast);
+  assert.equal(movedLast.type, 'partial_result');
   held.release(act.wait(1));
   await rig.settle();
 });

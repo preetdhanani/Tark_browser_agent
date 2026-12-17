@@ -1,5 +1,6 @@
 import { collapseRepeatedRuns, normalizePageText } from '../../shared/textPaging.ts';
-import { childrenOf, isElement, isText, parseHtml, type HtmlNode } from './htmlDocument.ts';
+import { childrenOf, isElement, isText, parseHtml } from './htmlDocument.ts';
+import type { HtmlNode } from './htmlDocument.ts';
 
 const HTML_NS = 'http://www.w3.org/1999/xhtml';
 
@@ -16,27 +17,29 @@ const CELLS = new Set(['td', 'th']);
 
 const PREFORMATTED = new Set(['pre', 'textarea', 'listing']);
 
-const NAMED: Record<string, string> = {
+const NAMED = {
   amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', copy: '©', reg: '®', trade: '™', hellip: '…',
   mdash: '-', ndash: '-', minus: '-', rsquo: '’', lsquo: '‘', ldquo: '“', rdquo: '”', laquo: '«', raquo: '»',
   middot: '·', bull: '•', times: '×', euro: '€', pound: '£', yen: '¥', cent: '¢', deg: '°', para: '¶', sect: '§',
   larr: '←', rarr: '→', uarr: '↑', darr: '↓', check: '✓', zwj: '', zwnj: '', shy: '', thinsp: ' ', ensp: ' ', emsp: ' '
-};
+} satisfies Record<string, string>;
+
+const NAMED_MAP = new Map<string, string>(Object.entries(NAMED));
 
 export function decodeEntities(text: string): string {
-  return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z][a-z0-9]*);?/gi, (whole, ref: string) => {
+  return text.replaceAll(/&(#x[0-9a-f]+|#\d+|[a-z][a-z0-9]*);?/gi, (whole, ref: string) => {
     if (ref[0] === '#') {
-      const code = ref[1] === 'x' || ref[1] === 'X' ? parseInt(ref.slice(2), 16) : parseInt(ref.slice(1), 10);
-      if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return whole;
+      const code = ref[1] === 'x' || ref[1] === 'X' ? Number.parseInt(ref.slice(2), 16) : Number.parseInt(ref.slice(1), 10);
+      if (!Number.isFinite(code) || code <= 0 || code > 0x10_ff_ff || (code >= 0xd8_00 && code <= 0xdf_ff)) return whole;
       return String.fromCodePoint(code);
     }
-    const named = NAMED[ref.toLowerCase()];
+    const named = NAMED_MAP.get(ref.toLowerCase());
     return named !== undefined ? named : whole;
   });
 }
 
 function plainChars(text: string): string {
-  return text.replace(/[­​-‍⁠﻿]/g, '').replace(/[–\u2014−]/g, '-').replace(/[   ]/g, ' ');
+  return text.replaceAll(/[­​-‍⁠﻿]/g, '').replaceAll(/[–\u2014−]/g, '-').replaceAll(/[   ]/g, ' ');
 }
 
 const BLOCK_MARK = '\u0001';
@@ -48,17 +51,28 @@ export interface HtmlRead {
   text: string;
 }
 
+function stripControlMarks(text: string): string {
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    out += code >= 1 && code <= 3 ? ' ' : text[i];
+  }
+  return out;
+}
+
 export function readHtml(html: string): HtmlRead {
-  const doc = parseHtml(String(html || '').replace(/[\u0001-\u0003]/g, ' '));
-  const out: string[] = [];
+  const doc = parseHtml(stripControlMarks(String(html || '')));
+  const out: Array<string> = [];
   let title: string | null = null;
   let silent = 0;
   let pre = 0;
   const todo: Array<{ node: HtmlNode; leave: boolean }> = [{ node: doc, leave: false }];
   while (todo.length) {
-    const { node, leave } = todo.pop() as { node: HtmlNode; leave: boolean };
+    const item = todo.pop();
+    if (!item) break;
+    const { node, leave } = item;
     if (isText(node)) {
-      if (!silent) out.push(pre ? node.value.replace(/\r?\n|\r/g, PRE_BREAK) : node.value);
+      if (!silent) out.push(pre ? node.value.replaceAll(/\r?\n|\r/g, PRE_BREAK) : node.value);
       continue;
     }
     if (!isElement(node)) {
@@ -90,12 +104,12 @@ export function readHtml(html: string): HtmlRead {
     for (let i = children.length - 1; i >= 0; i--) todo.push({ node: children[i], leave: false });
   }
   const text = plainChars(out.join(''))
-    .replace(/\s+/g, ' ')
-    .replace(new RegExp(BLOCK_MARK, 'g'), '\n')
-    .replace(new RegExp(PRE_BREAK, 'g'), '\n')
-    .replace(new RegExp(CELL_MARK, 'g'), '\t');
+    .replaceAll(/\s+/g, ' ')
+    .replaceAll(new RegExp(BLOCK_MARK, 'g'), '\n')
+    .replaceAll(new RegExp(PRE_BREAK, 'g'), '\n')
+    .replaceAll(new RegExp(CELL_MARK, 'g'), '\t');
   return {
-    title: plainChars(title ?? '').replace(/\s+/g, ' ').trim(),
+    title: plainChars(title ?? '').replaceAll(/\s+/g, ' ').trim(),
     text: collapseRepeatedRuns(normalizePageText(text))
   };
 }

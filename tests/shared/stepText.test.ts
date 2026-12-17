@@ -44,7 +44,7 @@ test('type logs never include raw typed text in step sentences or loggableArgume
   try {
     Logger.clearLogs();
     Logger.event('tool', 'Agent', sentence, { tool: 'type', arguments: loggedArgs }, 'WARN');
-    const last = Logger.getLogsHistory().slice(-1)[0];
+    const last = Logger.getLogsHistory().at(-1);
     assert.ok(last);
     assert.equal(last.message.includes(secret), false);
     assert.equal(String(last.data || '').includes(secret), false);

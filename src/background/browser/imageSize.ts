@@ -12,7 +12,7 @@ function decodeBase64(text: string): Uint8Array | null {
   if (typeof text !== 'string' || text.length === 0) return null;
   const comma = text.startsWith('data:') ? text.indexOf(',') : -1;
   const body = comma >= 0 ? text.slice(comma + 1) : text;
-  const clean = body.replace(/\s+/g, '');
+  const clean = body.replaceAll(/\s+/g, '');
   if (clean.length === 0 || clean.length % 4 !== 0) return null;
   if (!/^[A-Za-z0-9+/]+={0,2}$/.test(clean)) return null;
   try {
@@ -20,7 +20,7 @@ function decodeBase64(text: string): Uint8Array | null {
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
     return bytes;
-  } catch (_) {
+  } catch {
     return null;
   }
 }
@@ -70,7 +70,6 @@ function jpegSize(bytes: Uint8Array): DecodedImageSize | null {
   return null;
 }
 
-// CDP clip scale and device pixel ratio can disagree, so size comes from the returned image bytes.
 export function decodeImageSize(base64: string): DecodedImageSize | null {
   const bytes = decodeBase64(base64);
   if (!bytes || bytes.length < 4) return null;
@@ -78,7 +77,7 @@ export function decodeImageSize(base64: string): DecodedImageSize | null {
     if (bytes[0] === 0xff && bytes[1] === 0xd8) return jpegSize(bytes);
     if (bytes[0] === 0x89 && bytes[1] === 0x50) return pngSize(bytes);
     return null;
-  } catch (_) {
+  } catch {
     return null;
   }
 }

@@ -4,11 +4,10 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { collectTestFiles } from '../scripts/checkTestCount.mjs';
 import { STEPS } from '../scripts/verify.mjs';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const ROOT = path.resolve(import.meta.dirname, '..');
 
 function cleanGitEnv(ceilingDir) {
   const env = { ...process.env };
@@ -76,6 +75,7 @@ test('verify.mjs and CI run the same gate steps in order, building dist/ and zip
   const testIndex = STEPS.indexOf('test');
   const floorIndex = STEPS.indexOf('check:tests');
   assert.ok(testIndex > 0 && floorIndex > testIndex, 'check:tests must run after test');
+  assert.ok(STEPS.includes('lint'), 'oxlint must run as part of verify and CI');
   for (const artifactStep of ['build', 'evalscan', 'zip']) {
     const idx = STEPS.indexOf(artifactStep);
     assert.ok(idx >= 0 && idx < testIndex, `${artifactStep} must run before test so artifact guards are active`);
@@ -93,8 +93,8 @@ test('checkTestCount fails when a test fails even if total test count meets the 
     let exitCode = 0;
     try {
       execFileSync(process.execPath, [path.join(tmp, 'scripts', 'checkTestCount.mjs')], { cwd: tmp, encoding: 'utf8', env: cleanGitEnv(path.dirname(tmp)) });
-    } catch (err) {
-      exitCode = err.status ?? 1;
+    } catch (error) {
+      exitCode = error.status ?? 1;
     }
     assert.notEqual(exitCode, 0, 'checkTestCount must exit non-zero when a test fails');
   } finally {

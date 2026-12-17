@@ -16,12 +16,13 @@
 
 import { link } from './fakeDom.ts';
 import type { PageSpec } from './fakeDom.ts';
+import type { JsonObject } from '../../src/shared/json.ts';
 
 export const SHOP_LIST_URL = 'https://shop.test/items';
 export const SHOP_PRODUCT_URL = 'https://shop.test/items/42';
 
 /** The default site: a list page with a link to the product page (element 1), and the product page with a link back. */
-export function shopPages(): PageSpec[] {
+export function shopPages(): Array<PageSpec> {
   return [
     {
       url: SHOP_LIST_URL,
@@ -39,7 +40,7 @@ export function shopPages(): PageSpec[] {
 }
 
 /** A plan reply of one reference site. */
-export function shopPlan(sites?: Array<Record<string, unknown>>): string {
+export function shopPlan(sites?: Array<JsonObject>): string {
   return JSON.stringify({
     taskKind: 'action',
     sites: sites ?? [{ id: 's1', name: 'shop.test', domain: 'shop.test', role: 'reference', kind: 'page', goal: 'Do task' }],

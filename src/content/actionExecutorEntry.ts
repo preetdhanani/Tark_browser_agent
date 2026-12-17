@@ -1,7 +1,15 @@
 import { ActionExecutor } from './actionExecutor.ts';
 
+declare global {
+  interface Window {
+    ActionExecutor?: typeof ActionExecutor;
+    actionExecutorInstance?: ActionExecutor;
+    actionExecutor?: ActionExecutor;
+  }
+}
+
 if (typeof window !== 'undefined') {
-  (window as any).ActionExecutor = (window as any).ActionExecutor || ActionExecutor;
-  (window as any).actionExecutorInstance = (window as any).actionExecutorInstance || new ActionExecutor();
-  (window as any).actionExecutor = (window as any).actionExecutor || (window as any).actionExecutorInstance;
+  window.ActionExecutor = window.ActionExecutor || ActionExecutor;
+  window.actionExecutorInstance = window.actionExecutorInstance || new ActionExecutor();
+  window.actionExecutor = window.actionExecutor || window.actionExecutorInstance;
 }

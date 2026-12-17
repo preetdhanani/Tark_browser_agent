@@ -17,7 +17,7 @@ import assert from 'node:assert/strict';
 
 import { install, settle } from './fakePanelDom.js';
 
-const { getEl, storage, sent } = install();
+const { getEl } = install();
 
 const {
   renderState,
@@ -93,7 +93,7 @@ test('a chat change clears the error card', async () => {
   showTaskError('Some failure.');
   assert.match(getEl('timeline').innerHTML, /Some failure\./);
   // Opening another chat resets the view (LOAD_CHAT is answered by the fake with success).
-  await resetChatView();
+  resetChatView();
   renderState(runState({ chatId: 'chat_other', stateVersion: version + 10 }));
   assert.doesNotMatch(getEl('timeline').innerHTML, /Some failure/, 'the opened chat does not show the old error');
 });
@@ -135,4 +135,52 @@ test('a stale broadcast never moves the panel to another chat', () => {
   // The next fresh state moves the panel normally.
   receiveState({ status: 'idle', task: 'B', history, planSteps: [], stepCount: 1, stateVersion: 501, bootId: 'boot-chat', chatId: 'chat_next' });
   assert.match(finishCardKey([{ type: 'finish', answer: 'x' }]), /^chat_next\|/);
+});
+
+test('live startup with empty history renders the goal card and phase instead of welcome screen', () => {
+  version += 1;
+  renderState({
+    status: 'running',
+    task: 'Solve this task.',
+    currentPhase: 'Inspecting the page...',
+    history: [],
+    planSteps: [],
+    stepCount: 0,
+    stateVersion: version,
+    bootId: 'boot-state'
+  });
+  const html = getEl('timeline').innerHTML;
+  assert.match(html, /user-goal-card/);
+  assert.match(html, /Solve this task\./);
+  assert.match(html, /Inspecting the page\.\.\./);
+  assert.doesNotMatch(html, /What would you like to automate\?/);
+  assert.match(getEl('statusPill').className, /\brunning\b/);
+  assert.equal(getEl('processingBanner').style.display, 'flex');
+  assert.equal(getEl('processingPhaseText').textContent, 'Inspecting the page...');
+});
+
+test('a higher monotonic stateVersion after New Chat updates status from Stopped to Idle', () => {
+  version += 1;
+  renderState({
+    status: 'stopped',
+    task: 'Old task',
+    history: [{ type: 'user_goal', turn: 1, prompt: 'Old task', timestamp: '10:00', isNewRun: true }],
+    planSteps: [],
+    stepCount: 0,
+    stateVersion: version,
+    bootId: 'boot-state'
+  });
+  assert.match(getEl('statusPill').className, /\bstopped\b/);
+
+  version += 1;
+  renderState({
+    status: 'idle',
+    task: '',
+    history: [],
+    planSteps: [],
+    stepCount: 0,
+    stateVersion: version,
+    bootId: 'boot-state'
+  });
+  assert.match(getEl('statusPill').className, /\bidle\b/);
 });

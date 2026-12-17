@@ -54,7 +54,7 @@ function buttonEl(spec: { text?: string; attrs?: Record<string, string>; form?: 
   };
 }
 
-function formEl(spec: { attrs?: Record<string, string>; fields?: any[]; buttons?: any[] }): any {
+function formEl(spec: { attrs?: Record<string, string>; fields?: Array<any>; buttons?: Array<any> }): any {
   const attrs = spec.attrs ?? {};
   return {
     tagName: 'FORM',
@@ -160,7 +160,7 @@ test('SEC-2: ELEMENT_SECURITY reports the form default button a submitting type 
 });
 
 test('SEC-2: the form default button label reads an input submit value and skips a disabled first control', async () => {
-  const submitInput = (over: Record<string, unknown> = {}): any => ({
+  const submitInput = (over: { disabled?: boolean; value?: string } = {}): any => ({
     tagName: 'INPUT', nodeType: 1, id: '', type: 'submit', value: 'Place order', disabled: false,
     getAttribute: (name: string) => (name === 'type' ? 'submit' : null),
     closest: () => null,

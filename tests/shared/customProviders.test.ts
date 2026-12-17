@@ -7,17 +7,18 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import type { JsonObject } from '../../src/shared/json.ts';
 
-const mockStorageData: Record<string, unknown> = {};
+const mockStorageData: JsonObject = {};
 globalThis.chrome = {
   storage: {
     local: {
-      get: (keys: string[], cb: (items: Record<string, unknown>) => void) => {
-        const result: Record<string, unknown> = {};
+      get: (keys: Array<string>, cb: (items: JsonObject) => void) => {
+        const result: JsonObject = {};
         keys.forEach(k => { result[k] = mockStorageData[k]; });
         cb(result);
       },
-      set: (items: Record<string, unknown>, cb?: () => void) => {
+      set: (items: JsonObject, cb?: () => void) => {
         Object.assign(mockStorageData, items);
         if (cb) cb();
       }
@@ -161,7 +162,7 @@ test('delete removes the descriptor, the credentials and the model cache, and he
   await saveCustomProvider({ ...VALID, id: 'doomed', apiKey: 'sk-doomed', models: ['m1'] });
   const cacheKey = `doomed_https://gateway.example/v1_12ab34`;
   await Storage.saveCachedModels(cacheKey, ['m1']);
-  await Storage.saveCachedContextWindows('doomed', { m1: 131072 });
+  await Storage.saveCachedContextWindows('doomed', { m1: 131_072 });
   await Storage.saveSettings({ provider: 'doomed', baseUrl: 'https://gateway.example/v1', model: 'm1' });
 
   const after = await Storage.deleteCustomProvider('doomed');

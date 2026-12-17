@@ -1,4 +1,5 @@
 
+import type { JsonObject, JsonValue } from '../shared/json.ts';
 import type { EffortLevel } from './llm/effort.ts';
 
 export type RunStatus = 'idle' | 'running' | 'paused' | 'stopped' | 'error';
@@ -43,7 +44,7 @@ export type WorkerNode =
   | 'execute' | 'verify' | 'recover' | 'record' | 'worker_reflect';
 export type NodeName = OrchestratorNode | WorkerNode;
 
-export type ListUpdate<T> = T[] | { $reset: T[] };
+export type ListUpdate<T> = Array<T> | { $reset: Array<T> };
 export type MapUpdate<V> = { $set: Record<string, V | null> } | { $reset: Record<string, V> };
 
 export interface EffortProfile {
@@ -52,7 +53,7 @@ export interface EffortProfile {
   retriesPerAction: number;
   altStrategy: boolean;
   verifyMode: 'url' | 'url+dom' | 'goal';
-  blockedLadder: string[];
+  blockedLadder: Array<string>;
   reflect: 'off' | 'site_end' | 'site_end_and_failure' | 'mid_site';
   maxReplans: number;
   evidence: string;
@@ -82,20 +83,20 @@ export interface Limits {
   maxConsecutiveParseErrors: number;
 }
 
-export interface RunStats {
+export type RunStats = {
   level: Level;
   modelCalls: number;
   stepsUsed: number;
   tokensIn?: number;
   tokensOut?: number;
-}
+};
 
 export type Predicate =
   | { type: 'url_contains'; value: string }
   | { type: 'text_present'; value: string }
   | { type: 'element_text_present'; value: string };
 
-export interface SiteSpec {
+export type SiteSpec = {
   id: string;
   name: string;
   domain: string;
@@ -112,23 +113,23 @@ export interface SiteSpec {
     doneWhen: 'all_required' | 'any' | 'predicate';
     predicate?: Predicate;
   };
-}
+};
 
 export type TaskKind = 'research' | 'action' | 'answer';
 
 export interface PlanMeta {
   version: number;
   taskKind: TaskKind;
-  columns: string[];
+  columns: Array<string>;
   priceLike: boolean;
   searchQuery: string;
   compare?: { referenceSiteId: string; field: string; thresholdPct: number };
-  sites: SiteSpec[];
+  sites: Array<SiteSpec>;
   source: 'llm' | 'fallback';
-  defaulted?: string[];
+  defaulted?: Array<string>;
 }
 
-export interface Finding {
+export type Finding = {
   id: string;
   siteId: string;
   field: string;
@@ -142,10 +143,10 @@ export interface Finding {
   pageTitle?: string;
   docId: string;
   evidence: { snippet: string; selector?: string; source: 'text' | 'element' };
-  checks: string[];
+  checks: Array<string>;
   quality: 'verified' | 'single_source' | 'unverified';
   supersedes?: string;
-}
+};
 
 export interface StepFailure {
   step: number;
@@ -176,7 +177,7 @@ export type Hold =
   | { kind: 'paused'; reason: 'user' | 'llm_failure'; error?: string };
 
 export type ResumeValue =
-  | { kind: 'approve'; level?: Level; dropSiteIds?: string[]; overBudget?: 'shrink' | 'raise_cap'; remember?: 'site' }
+  | { kind: 'approve'; level?: Level; dropSiteIds?: Array<string>; overBudget?: 'shrink' | 'raise_cap'; remember?: 'site' }
   | { kind: 'reject' }
   | { kind: 'answer'; text: string }
   | { kind: 'resume' }
@@ -191,10 +192,10 @@ export type HistoryEntry =
       imageId?: string; imageWidth?: number; imageHeight?: number }
   | { type: 'step_start'; step: number; url: string; pageTitle: string; elementCount: number;
       siteId?: string; mode?: PolicyMode }
-  | { type: 'agent_response'; step: number; thought: string; action: Record<string, unknown> | null;
+  | { type: 'agent_response'; step: number; thought: string; action: JsonObject | null;
       rawResponse: string; mode?: PolicyMode; reasoning?: string }
   | { type: 'execution_result'; step: number; success: boolean; message?: string; error?: string;
-      label?: string; submitted?: boolean; resultData?: unknown;
+      label?: string; submitted?: boolean; resultData?: JsonValue;
       imageId?: string;
       imageWidth?: number; imageHeight?: number;
       via?: 'cdp' | 'synthetic' | 'background' | 'state'; effect?: Effect;
@@ -205,20 +206,20 @@ export type HistoryEntry =
       kind: 'blocked' | 'site' | 'system_nav' | 'cdp' | 'restart' | 'plan' | 'effort' | 'budget'
           | 'stuck' | 'risk' | 'reflect' | 'replan' | 'llm_retry' | 'tab' }
   | { type: 'user_answer'; content: string }
-  | { type: 'plan_review'; version: number; sites: any; level: Level;
-      decision: 'approved' | 'rejected'; diff?: any }
+  | { type: 'plan_review'; version: number; sites: Array<SiteSpec>; level: Level;
+      decision: 'approved' | 'rejected'; diff?: JsonObject }
   | { type: 'confirm_review'; variant: string; actionSummary: string; decision: 'approved' | 'denied';
       remembered?: true }
   | { type: 'site_end'; siteId: string; site: string; status: string; reason: string;
       findings: number; stepsUsed: number }
-  | { type: 'finish'; answer: string; outcome?: 'done' | 'partial' | 'blocked'; unconfirmed?: true; partial?: true; table?: any;
-      runStats?: RunStats; offer?: any; stoppedEarly?: string; findings?: Finding[];
-      audit?: any; evidence?: string; files?: Array<{ name: string; mime: string; content: string }>;
-      records?: Array<Record<string, unknown>> }
-  | { type: 'partial_result'; answer: string; table: any; reason: EndReason;
-      runStats?: RunStats; offer?: any; findings?: Finding[];
+  | { type: 'finish'; answer: string; outcome?: 'done' | 'partial' | 'blocked'; unconfirmed?: true; partial?: true; table?: JsonValue;
+      runStats?: RunStats; offer?: JsonValue; stoppedEarly?: string; findings?: Array<Finding>;
+      audit?: JsonValue; evidence?: string; files?: Array<{ name: string; mime: string; content: string }>;
+      records?: Array<JsonObject> }
+  | { type: 'partial_result'; answer: string; table: JsonValue; reason: EndReason;
+      runStats?: RunStats; offer?: JsonValue; findings?: Array<Finding>;
       skippedSites?: Array<{ siteId: string; site: string; reason: string }>;
-      records?: Array<Record<string, unknown>>; plan?: Array<{ text: string; status: string }>; pageUrl?: string }
+      records?: Array<JsonObject>; plan?: Array<{ text: string; status: string }>; pageUrl?: string }
   | { type: 'chat_compacted'; summary: string; summarizedTurns: number; auto?: boolean; timestamp: string };
 
 export interface PageSig {
@@ -239,7 +240,7 @@ export type PageAction =
   | { action: 'scroll'; direction: 'up' | 'down' }
   | { action: 'navigate'; url: string }
   | { action: 'go_back' } | { action: 'go_forward' }
-  | { action: 'press_key'; key: string; modifiers?: KeyModifier[] }
+  | { action: 'press_key'; key: string; modifiers?: Array<KeyModifier> }
   | { action: 'wait'; seconds: number }
   | { action: 'read_page'; part?: number; element_id?: number };
 
@@ -269,7 +270,7 @@ export interface PendingAction {
 }
 
 export interface ExecRecord { step: number; action: PageAction; signature: string; sigBefore: PageSig;
-  result: any | null; discarded: boolean }
+  result: JsonValue | null; discarded: boolean }
 
 export interface VerifyResult { outcome: 'ok' | 'no_effect' | 'failed' | 'stuck';
   goal: 'closer' | 'same' | 'away' | null; detail: string }
@@ -292,14 +293,14 @@ export interface SiteRun {
   alloc: number; used: number; extendedBy: number;
   meterMode: 'normal' | 'warn' | 'harvest';
   mode: PolicyMode;
-  pageSigs: PageSig[];
-  actionSigs: string[];
-  failureMemory: StepFailure[];
-  banned: string[];
+  pageSigs: Array<PageSig>;
+  actionSigs: Array<string>;
+  failureMemory: Array<StepFailure>;
+  banned: Array<string>;
   blockedHits: number;
   ladder: { waits: number; reloads: number; searchTried: boolean; searchEngine: 'google' | 'duckduckgo' | null };
   stuckLevel: 0 | 1 | 2 | 3;
-  findings: Finding[];
+  findings: Array<Finding>;
 }
 
 export interface SiteOut {
@@ -308,26 +309,26 @@ export interface SiteOut {
   fatal: boolean;
   criteriaMet: boolean;
   reason: string;
-  findings: Finding[];
-  blocked: any[];
-  visited: any[];
-  approvedDomains: string[];
+  findings: Array<Finding>;
+  blocked: Array<BlockedSource>;
+  visited: Array<string>;
+  approvedDomains: Array<string>;
   used: number;
   extendedBy: number;
   systemActions: number;
   parseErrors: number;
   everParsedOk: boolean;
   modelCalls: number;
-  failures: StepFailure[];
-  anomalies: string[];
+  failures: Array<StepFailure>;
+  anomalies: Array<string>;
   userAnswered: boolean;
   finalAnswer: string | null;
   summaryReport: string | null;
   cdp: CdpState;
   activeTabId: number | null;
-  evidenceEvents: any[];
-  evidenceBase: any;
-  lastRefusedFinish: any;
+  evidenceEvents: Array<JsonObject>;
+  evidenceBase: JsonValue;
+  lastRefusedFinish: JsonObject | null;
   finishSendBacks: number;
 }
 

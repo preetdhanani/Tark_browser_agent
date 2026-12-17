@@ -1,3 +1,4 @@
+import { isJsonObject, readJsonString } from '../../shared/json.ts';
 import { Logger } from '../../shared/logger.ts';
 import {
   ProviderError,
@@ -21,7 +22,7 @@ const DEFAULT_MODEL = 'claude-3-5-sonnet';
 
 export async function callAgentRouter(
   settings: LlmSettings,
-  messages: ChatTurn[],
+  messages: Array<ChatTurn>,
   systemPrompt: string,
   options: CompletionOptions = {}
 ): Promise<string> {
@@ -92,14 +93,14 @@ export async function callAgentRouter(
           return res.text;
         }
         Logger.warn('ApiClients', `[PAYLOAD_WARN] Messages endpoint returned 200 OK but text content was empty. Payload: ${JSON.stringify({ content: [], stop_reason: res.stopReason ?? null })}`);
-      } catch (parseErr) {
+      } catch (error) {
         rawBody = watch.body() || rawBody;
         const foreign = textOfChoices(rawBody);
         if (foreign) {
           Logger.debug('ApiClients', `[NETWORK] 200 OK (${Date.now() - startTime}ms) - Retrieved output from AgentRouter (${model}), length: ${foreign.length} chars`);
           return foreign;
         }
-        throw parseErr;
+        throw error;
       }
     } else {
       rawBody = watch.body() ?? await response.text();
@@ -107,8 +108,14 @@ export async function callAgentRouter(
       Object.assign(err, { status: response.status, headers: response.headers, rawBody });
       throw err;
     }
-  } catch (error: any) {
-    if (signal?.aborted) return fail(String((signal.reason as any)?.message || signal.reason || 'aborted'), error);
+  } catch (error) {
+    if (signal?.aborted) {
+      const reason: unknown = signal.reason;
+      const msg = reason instanceof Error
+        ? reason.message
+        : (isJsonObject(reason) ? readJsonString(reason, 'message') : undefined);
+      return fail(String(msg || reason || 'aborted'), error);
+    }
 
     const status = statusOf(error);
     if (status === undefined) {
@@ -149,9 +156,9 @@ export async function callAgentRouter(
     let parsed;
     try {
       parsed = await readOpenAiStream(response, options.onActivity);
-    } catch (parseErr) {
+    } catch (error) {
       const captured = watch.body();
-      return fail(describeAgentRouterFailure(parseErr, { rawBody: captured, apiKey }), parseErr);
+      return fail(describeAgentRouterFailure(error, { rawBody: captured, apiKey }), error);
     }
     watch.recordBody(parsed.raw, response.status);
     if (!parsed.content) {

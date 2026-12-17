@@ -107,7 +107,7 @@ export interface LlmCall {
   /** generateCompletion only: the settings object it was given (a copy). undefined on the port. */
   settings: unknown;
   /** Every message except the system one(s), as { role, content }. Roles are user, assistant or tool. */
-  messages: LlmMessage[];
+  messages: Array<LlmMessage>;
   /** The system prompt ('' when there is none). */
   systemPrompt: string;
   /** options.schema of generateCompletion. null when absent. */
@@ -145,23 +145,26 @@ export type PortKey = PortNode | `${PortNode}:${string}`;
 
 export interface PortOptions {
   /** Ordered replies per node or per "node:mode". See the header comment for which queue answers a call. */
-  queues?: { [key in PortKey]?: ReplyEntry[] };
+  queues?: { [key in PortKey]?: Array<ReplyEntry> };
   /** What complete() reports as the provider and the model. Default 'fake-llm' and 'fake-model'. */
   provider?: string;
   model?: string;
 }
 
 export type ReplyEntry = ReplySpec | ((call: LlmCall) => ReplySpec | Promise<ReplySpec>);
-export type LlmScript = ReplyEntry[] | ((call: LlmCall) => ReplySpec | Promise<ReplySpec>);
+export type LlmScript = Array<ReplyEntry> | ((call: LlmCall) => ReplySpec | Promise<ReplySpec>);
 
 /** The options of generateCompletion. Other keys are allowed and ignored. */
 export interface CompletionOptions {
   signal?: AbortSignal | null;
   json?: boolean;
   schema?: object | null;
-  [key: string]: unknown;
+  thinkingConfig?: { thinkingBudget?: number; thinkingLevel?: 'LOW' | 'MEDIUM' | 'HIGH' };
+  callbacks?: unknown;
+  onUsage?: (usage: { promptTokens: number; outputTokens: number }) => void;
+  onActivity?: () => void;
 }
-export type GenerateCompletion = (settings: unknown, messages: LlmMessage[], systemPrompt: string, options?: CompletionOptions) => Promise<string>;
+export type GenerateCompletion = (settings: unknown, messages: Array<LlmMessage>, systemPrompt: string, options?: CompletionOptions) => Promise<string>;
 
 
 export interface FakeLlm {
@@ -172,18 +175,18 @@ export interface FakeLlm {
   /** A stand-in for the graph's LlmPort over the same script and call log. See the header comment. */
   port(options?: PortOptions): LlmPort;
   /** Every call so far, in order. */
-  readonly calls: LlmCall[];
+  readonly calls: Array<LlmCall>;
   /** The calls port() answered for one node (and one mode when given), in order. */
-  callsOf(node: PortNode, mode?: string): LlmCall[];
+  callsOf(node: PortNode, mode?: string): Array<LlmCall>;
   /** Replies not used yet, in the plain script and in every port() queue (always 0 for a script that is one function). */
   readonly remaining: number;
   /** Add replies at the end of the script, e.g. after a pause. Not for a script that is one function. */
-  push(...entries: ReplyEntry[]): void;
+  push(...entries: Array<ReplyEntry>): void;
   /** Add replies at the end of one port() queue ("plan", "policy:browse"...), making the queue when it is new. */
-  pushFor(key: PortKey, ...entries: ReplyEntry[]): void;
+  pushFor(key: PortKey, ...entries: Array<ReplyEntry>): void;
   resetCalls(): void;
   /** Test mistakes that were thrown to the code under test (also thrown by assertClean). */
-  readonly violations: Error[];
+  readonly violations: Array<Error>;
   assertClean(): void;
   /** Throws when replies are left over, i.e. the code under test made fewer calls than the test expected. */
   assertDrained(): void;
@@ -210,20 +213,24 @@ class FakeLlmError extends Error {
   }
 }
 
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 /** Checks one reply and turns it into an answer. Throws a FakeLlmError for a mistake. */
 function toAnswer(spec: unknown, where: string): Answer {
   if (typeof spec === 'string') return { text: spec, reasoning: undefined, delayMs: 0, error: undefined };
-  if (!isObject(spec)) {
+  if (typeof spec !== 'object' || spec === null || Array.isArray(spec)) {
     throw new FakeLlmError(`fakeLlm: ${where} is ${spec === null ? 'null' : typeof spec}, not a reply - use a string, or an object like { text, reasoning, delayMs, error }`);
   }
-  for (const key of Object.keys(spec)) {
-    if (!REPLY_KEYS.includes(key)) throw new FakeLlmError(`fakeLlm: ${where} has an unknown key "${key}"; a reply object has ${REPLY_KEYS.join(', ')}`);
+  let text: unknown;
+  let reasoning: unknown;
+  let rawDelayMs: unknown;
+  let error: unknown;
+  for (const [key, value] of Object.entries(spec)) {
+    if (key === 'text') text = value;
+    else if (key === 'reasoning') reasoning = value;
+    else if (key === 'delayMs') rawDelayMs = value;
+    else if (key === 'error') error = value;
+    else throw new FakeLlmError(`fakeLlm: ${where} has an unknown key "${key}"; a reply object has ${REPLY_KEYS.join(', ')}`);
   }
-  const { text, reasoning, delayMs = 0, error } = spec;
+  const delayMs = rawDelayMs === undefined ? 0 : rawDelayMs;
   if (text !== undefined && typeof text !== 'string') throw new FakeLlmError(`fakeLlm: ${where}: text must be a string`);
   if (reasoning !== undefined && typeof reasoning !== 'string') throw new FakeLlmError(`fakeLlm: ${where}: reasoning must be a string`);
   if (typeof delayMs !== 'number' || !Number.isFinite(delayMs) || delayMs < 0) throw new FakeLlmError(`fakeLlm: ${where}: delayMs must be a number of milliseconds, 0 or more (got ${String(delayMs)})`);
@@ -277,7 +284,7 @@ function copy<T>(value: T): T {
   }
 }
 
-function preview(messages: LlmMessage[]): string {
+function preview(messages: Array<LlmMessage>): string {
   const last = messages.at(-1)?.content ?? '';
   return JSON.stringify(last.length > 80 ? `${last.slice(0, 80)}...` : last);
 }
@@ -291,15 +298,19 @@ type Run = (input: CallInput) => Promise<Answer>;
 // The fake
 // ---------------------------------------------------------------------------------------------
 
-const PORT_NODES: readonly string[] = ['plan', 'policy', 'reflect', 'mcp'];
+const PORT_NODES: ReadonlyArray<string> = ['plan', 'policy', 'reflect', 'mcp'];
+
+function isPortNode(value: string): value is PortNode {
+  return PORT_NODES.includes(value);
+}
 
 /** A port() queue name must be a node, or a node and a mode, so a typo ("polcy") fails at the line that wrote it. */
 function checkPortKey(key: string): PortKey {
-  const [node, mode, ...rest] = key.split(':');
-  if (!PORT_NODES.includes(node ?? '') || rest.length > 0 || mode === '') {
+  const [node = '', mode, ...rest] = key.split(':');
+  if (!isPortNode(node) || rest.length > 0 || mode === '') {
     throw new FakeLlmError(`fakeLlm: "${key}" is not a port queue - use a node (${PORT_NODES.join(', ')}) or a node and a mode like "policy:browse"`);
   }
-  return key as PortKey;
+  return mode === undefined ? node : `${node}:${mode}`;
 }
 
 /** What a call is named in a message: the surface, and for the port the node and mode too. */
@@ -308,25 +319,25 @@ function labelOf(call: Pick<LlmCall, 'via' | 'node' | 'mode'>): string {
 }
 
 export function fakeLlm(script: LlmScript = []): FakeLlm {
-  const calls: LlmCall[] = [];
-  const violations: Error[] = [];
+  const calls: Array<LlmCall> = [];
+  const violations: Array<Error> = [];
   const always = typeof script === 'function' ? script : undefined;
-  const queue: ReplyEntry[] = [];
+  const queue: Array<ReplyEntry> = [];
   /** The port() queues. A queue that exists is final for the calls it matches, even when it is empty. */
-  const keyed = new Map<PortKey, ReplyEntry[]>();
+  const keyed = new Map<PortKey, Array<ReplyEntry>>();
   let scripted = 0;
 
   /** Test setup: a plain reply is checked now, so a typo fails at the line that wrote it. */
-  const enqueue = (entries: ReplyEntry[]) => {
+  const enqueue = (entries: Array<ReplyEntry>) => {
     entries.forEach((entry, i) => {
       if (typeof entry !== 'function') toAnswer(entry, `reply ${queue.length + i + 1} of the script`);
     });
     queue.push(...entries);
     scripted += entries.length;
   };
-  if (!always) enqueue(script as ReplyEntry[]);
+  if (typeof script !== 'function') enqueue(script);
 
-  const enqueueFor = (rawKey: string, entries: ReplyEntry[]) => {
+  const enqueueFor = (rawKey: string, entries: Array<ReplyEntry>) => {
     if (always) throw new Error('fakeLlm: a port() queue needs a script that is a list of replies (or no script), but this fake answers every call with one function');
     const key = checkPortKey(rawKey);
     const target = keyed.get(key) ?? [];
@@ -338,14 +349,14 @@ export function fakeLlm(script: LlmScript = []): FakeLlm {
   };
 
   /** The queue that answers this port call: "node:mode" first, then "node". undefined when the test made neither. */
-  const queueFor = (call: LlmCall): { key: PortKey; list: ReplyEntry[] } | undefined => {
-    if (call.via !== 'port' || !call.node) return undefined;
+  const queueFor = (call: LlmCall): { key: PortKey; list: Array<ReplyEntry> } | undefined => {
+    if (call.via !== 'port' || !call.node || !isPortNode(call.node)) return undefined;
     // A call may name a node that has no queue of its own (the port takes any node name), so the
     // lookup is by string: the keys of the map are what a queue was written under.
-    const keys = call.mode ? [`${call.node}:${call.mode}`, call.node] : [call.node];
+    const keys: Array<PortKey> = call.mode ? [`${call.node}:${call.mode}`, call.node] : [call.node];
     for (const key of keys) {
-      const list = keyed.get(key as PortKey);
-      if (list) return { key: key as PortKey, list };
+      const list = keyed.get(key);
+      if (list) return { key, list };
     }
     return undefined;
   };
@@ -399,7 +410,7 @@ export function fakeLlm(script: LlmScript = []): FakeLlm {
     try {
       return toAnswer(spec, `the reply for call ${call.index + 1}`);
     } catch (error) {
-      violations.push(error as Error);
+      violations.push(error instanceof Error ? error : new Error(String(error)));
       throw error;
     }
   };
@@ -445,7 +456,7 @@ export function fakeLlm(script: LlmScript = []): FakeLlm {
       complete: async (req) => {
         const answer = await run({
           via: 'port',
-          settings: (req as any).settings ?? { provider, model },
+          settings: 'settings' in req ? req.settings : { provider, model },
           node: req.node,
           mode: req.mode,
           role: req.role,

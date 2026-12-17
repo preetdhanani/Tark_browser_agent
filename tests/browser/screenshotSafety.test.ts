@@ -11,7 +11,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { captureScreenshot, chromePagePort, type ScreenshotDeps, type ViewportProbe } from '../../src/background/browser/screenshot.ts';
+import { captureScreenshot, chromePagePort } from '../../src/background/browser/screenshot.ts';
+import type { ScreenshotDeps, ViewportProbe } from '../../src/background/browser/screenshot.ts';
 import { fakeChrome } from '../helpers/fakeChrome.ts';
 
 const jpeg = (w: number, h: number): string =>
@@ -21,7 +22,7 @@ const jpeg = (w: number, h: number): string =>
     0x03, 0x01, 0x11, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01, 0xff, 0xd9
   ]).toString('base64');
 
-function deps(opts: { hide: () => Promise<boolean>; order?: string[] }): ScreenshotDeps & { captures: number } {
+function deps(opts: { hide: () => Promise<boolean>; order?: Array<string> }): ScreenshotDeps & { captures: number } {
   const order = opts.order ?? [];
   const d = {
     captures: 0,
@@ -48,7 +49,7 @@ function deps(opts: { hide: () => Promise<boolean>; order?: string[] }): Screens
 }
 
 test('a page that cannot confirm the privacy covers is not photographed', async () => {
-  const order: string[] = [];
+  const order: Array<string> = [];
   const d = deps({ hide: async () => false, order });
   await assert.rejects(
     () => captureScreenshot(101, d),

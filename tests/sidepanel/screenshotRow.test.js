@@ -29,7 +29,7 @@ globalThis.document = { readyState: 'loading', addEventListener() {}, getElement
 // sendMessage (holdScreenshotReplies below).
 globalThis.chrome = { runtime: { lastError: undefined, sendMessage: () => {} } };
 
-const { buildTurns, describeAction, renderTurns, shotCache, shotGone, loadShotPicture } = await import('../../sidepanel/sidepanel.js');
+const { describeAction, renderTurns, shotCache, shotGone, loadShotPicture } = await import('../../sidepanel/sidepanel.js');
 
 const CSS = fs.readFileSync(new URL('../../sidepanel/sidepanel.css', import.meta.url), 'utf8');
 
@@ -141,13 +141,13 @@ function holdScreenshotReplies() {
 test('a fetch that times out does not mark the picture gone, and a late answer still renders', async () => {
   const hold = holdScreenshotReplies();
   try {
-    await loadShotPicture('shot-late-1', 20);
-    await new Promise((r) => setTimeout(r, 60));
+    loadShotPicture('shot-late-1', 20);
+    await new Promise((r) => { setTimeout(r, 60); });
     assert.equal(shotGone.has('shot-late-1'), false, 'a timeout is "unknown", not "gone"');
 
     // The worker answers after the timer: the picture is stored and drawn anyway.
     hold.replies[0]({ success: true, data: 'aGVsbG8=', mediaType: 'image/jpeg' });
-    await new Promise((r) => setTimeout(r, 10));
+    await new Promise((r) => { setTimeout(r, 10); });
     assert.ok(shotCache.has('shot-late-1'), 'the late answer still stored the picture');
     assert.equal(shotGone.has('shot-late-1'), false);
   } finally {
@@ -158,9 +158,9 @@ test('a fetch that times out does not mark the picture gone, and a late answer s
 test('a real not-found answer still marks the picture gone', async () => {
   const hold = holdScreenshotReplies();
   try {
-    await loadShotPicture('shot-gone-real', 20);
+    loadShotPicture('shot-gone-real', 20);
     hold.replies[0]({ success: false, error: 'That picture is no longer kept.' });
-    await new Promise((r) => setTimeout(r, 10));
+    await new Promise((r) => { setTimeout(r, 10); });
     assert.ok(shotGone.has('shot-gone-real'), 'the background said it is gone, so it is gone');
   } finally {
     hold.restore();

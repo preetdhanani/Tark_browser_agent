@@ -1,4 +1,5 @@
 
+import { isJsonObject } from '../../shared/json.ts';
 import { createIdleWatchdog } from '../timing.ts';
 
 export const CANCELLED_MESSAGE = 'LLM request cancelled (task stopped or paused).';
@@ -25,7 +26,8 @@ export function userAbortReason(why: string): UserAbortReason {
 
 export function isUserAbort(signal: AbortSignal | null | undefined): boolean {
   if (!signal?.aborted) return false;
-  return (signal.reason as { tark?: unknown } | null | undefined)?.tark === 'user';
+  const reason: unknown = signal.reason;
+  return isJsonObject(reason) && reason.tark === 'user';
 }
 
 function stepAbortError(signal: AbortSignal, beforeDispatch: boolean): Error {

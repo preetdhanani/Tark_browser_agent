@@ -25,6 +25,7 @@ import {
   MASK_LAYER_ID,
   MASK_HOLD_TOLERANCE_PX,
   EXTRA_SENSITIVE_FIELD_SELECTOR,
+  deepHit,
   describePoint,
   describePointElement,
   isInteractiveElement,
@@ -44,7 +45,7 @@ interface FakeEl {
   textContent?: string;
   innerText?: string;
   style: Record<string, string>;
-  children: FakeEl[];
+  children: Array<FakeEl>;
   attrs: Record<string, string>;
   rect: { left: number; top: number; width: number; height: number };
   getAttribute(name: string): string | null;
@@ -109,14 +110,14 @@ function el(tag: string, opts: Partial<FakeEl> = {}): FakeEl {
 }
 
 /** A fake document: a body, a lookup for the mask layer, and the elements each selector returns. */
-function fakeDoc(spec: { fields?: FakeEl[]; frames?: FakeEl[]; pointAt?: FakeEl | null } = {}) {
+function fakeDoc(spec: { fields?: Array<FakeEl>; frames?: Array<FakeEl>; pointAt?: FakeEl | null } = {}) {
   const byId = new Map<string, FakeEl>();
   const body = el('body');
   body.id = '';
   const doc: any = {
     body,
     documentElement: body,
-    removed: [] as FakeEl[],
+    removed: [] as Array<FakeEl>,
     byId,
     createElement(tag: string) {
       const node = el(tag);
@@ -165,11 +166,11 @@ test('a password field is covered, and its value is never touched', () => {
   const layer = maskSensitiveFields(doc);
 
   assert.ok(layer, 'a cover layer is drawn');
-  assert.equal(layer!.id, MASK_LAYER_ID);
-  assert.equal(asFake(layer!).children.length, 1, 'one cover, over the password field');
-  assert.equal(asFake(layer!).children[0].style.left, '40px');
-  assert.equal(asFake(layer!).children[0].style.top, '100px');
-  assert.equal(asFake(layer!).children[0].getAttribute('data-mask'), 'password');
+  assert.equal(layer.id, MASK_LAYER_ID);
+  assert.equal(asFake(layer).children.length, 1, 'one cover, over the password field');
+  assert.equal(asFake(layer).children[0].style.left, '40px');
+  assert.equal(asFake(layer).children[0].style.top, '100px');
+  assert.equal(asFake(layer).children[0].getAttribute('data-mask'), 'password');
   assert.equal(password.value, 'hunter2', 'the value on the page is not written to');
 });
 
@@ -246,8 +247,8 @@ test('a point on a password field refuses the click and says what kind of field 
   const doc = fakeDoc({ pointAt: el('input', { type: 'password', attrs: { name: 'password' } }) });
   const point = describePoint(doc, 100, 100);
   assert.equal(point.fieldKind, 'password');
-  assert.match(maskedFieldRefusal(point.fieldKind!), /password field/);
-  assert.match(maskedFieldRefusal(point.fieldKind!), /refused/);
+  assert.match(maskedFieldRefusal(point.fieldKind), /password field/);
+  assert.match(maskedFieldRefusal(point.fieldKind), /refused/);
 });
 
 test('a point on a plain surface is allowed, and says it is not a control', () => {
@@ -424,4 +425,81 @@ test('C3: describePoint reports unresolvable iframe coordinates cleanly', () => 
   const doc = fakeDoc({ pointAt: iframe });
   const point = describePoint(doc, 50, 60);
   assert.equal(point.frameUnresolvable, true);
+});
+
+test('closed shadow roots are covered in screenshots, verified by masksStillHold, and pierced by deepHit without crashing on svg', (t) => {
+  const closedCard = el('input', {
+    type: 'text',
+    attrs: { name: 'cardnumber' },
+    value: '4111111111111111',
+    rect: { left: 40, top: 50, width: 180, height: 28 }
+  });
+  const svgNode = el('svg');
+  const host = el('div');
+  (host as any).shadowRoot = null;
+  const closedRoot: any = {
+    querySelectorAll(selector: string) {
+      if (selector === 'input, textarea') return [closedCard];
+      return [];
+    },
+    elementFromPoint() {
+      return closedCard;
+    }
+  };
+
+  const doc = fakeDoc();
+  doc.querySelectorAll = (selector: string) => {
+    if (selector === '*') return [svgNode, host];
+    return [];
+  };
+  doc.elementFromPoint = () => host;
+
+  (globalThis as any).chrome = {
+    dom: {
+      openOrClosedShadowRoot(node: any) {
+        if (node.tagName === 'SVG') throw new TypeError('Illegal invocation');
+        if (node === host) return closedRoot;
+        return null;
+      }
+    }
+  };
+  t.after(() => { delete (globalThis as any).chrome; });
+
+  assert.equal(deepHit(doc, 60, 60), closedCard as any);
+  const layer = maskSensitiveFields(doc) as unknown as FakeEl;
+  assert.ok(layer, 'closed shadow root sensitive field must produce a mask layer');
+  assert.equal(layer.children.length, 1);
+  assert.equal(layer.children[0].attrs['data-mask'], 'cc');
+  assert.equal(masksStillHold(doc), true);
+});
+
+test('shadow root access only applies to HTML elements across namespaces and minimal fake DOM nodes', (t) => {
+  const calls: Array<unknown> = [];
+  (globalThis as any).chrome = {
+    dom: {
+      openOrClosedShadowRoot(node: any) {
+        calls.push(node);
+        return null;
+      }
+    }
+  };
+  t.after(() => { delete (globalThis as any).chrome; });
+
+  const probe = (candidate: unknown, expectedCalls: number, label: string) => {
+    calls.length = 0;
+    const doc = fakeDoc({ pointAt: candidate as FakeEl });
+    assert.equal(deepHit(doc, 10, 10), candidate, `${label}: deepHit returns the element`);
+    assert.equal(calls.length, expectedCalls, `${label}: openOrClosedShadowRoot calls`);
+  };
+
+  const svg = el('svg');
+  (svg as any).namespaceURI = 'http://www.w3.org/2000/svg';
+  probe(svg, 0, 'SVG element');
+  const math = el('math');
+  (math as any).namespaceURI = 'http://www.w3.org/1998/Math/MathML';
+  probe(math, 0, 'non-HTML element');
+  probe({ tagName: 'DIV', namespaceURI: 'http://www.w3.org/1999/xhtml', style: {}, shadowRoot: null }, 1, 'cross-realm HTML element');
+  probe({ tagName: 'DIV', namespaceURI: null, style: {}, shadowRoot: null }, 1, 'minimal element with null namespace');
+  probe({ tagName: 'DIV', style: {}, shadowRoot: null }, 1, 'minimal element without namespace URI');
+  probe({ tagName: 'DIV' }, 0, 'minimal element without style');
 });

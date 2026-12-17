@@ -1,5 +1,8 @@
 
-export const SENSITIVE_KEYS: readonly string[] = [
+import { isJsonObject } from '../../shared/json.ts';
+import type { JsonObject, JsonValue } from '../../shared/json.ts';
+
+export const SENSITIVE_KEYS: ReadonlyArray<string> = [
   'password',
   'token',
   'authorization',
@@ -11,88 +14,117 @@ export const SENSITIVE_KEYS: readonly string[] = [
   'cvv'
 ];
 
-export function redactObject<T>(obj: T, sensitiveKeys: readonly string[] = SENSITIVE_KEYS): T {
-  if (typeof obj === 'string') return redactString(obj, sensitiveKeys) as unknown as T;
-  if (!obj || typeof obj !== 'object') return obj;
-  if (Array.isArray(obj)) {
-    return obj.map((item) => redactObject(item, sensitiveKeys)) as unknown as T;
-  }
+function isRedactArray<T>(
+  value: T
+): value is T & ReadonlyArray<JsonValue | undefined> {
+  return Array.isArray(value);
+}
 
-  const copy: Record<string, any> = {};
+function redactValue(
+  obj: unknown,
+  sensitiveKeys: ReadonlyArray<string>
+): JsonValue | undefined {
+  if (typeof obj === 'string') return redactString(obj, sensitiveKeys);
+  if (obj === null || obj === undefined || typeof obj === 'number' || typeof obj === 'boolean') return obj;
+  if (typeof obj !== 'object') return String(obj);
+  if (isRedactArray(obj)) {
+    return obj.map((item) => redactValue(item, sensitiveKeys) ?? null);
+  }
+  if (!isJsonObject(obj)) return undefined;
+
+  const copy: JsonObject = {};
   for (const [k, v] of Object.entries(obj)) {
     const isSensitive = sensitiveKeys.some((s) => k.toLowerCase().includes(s));
     if (isSensitive) {
       copy[k] = '[REDACTED]';
     } else {
-      copy[k] = redactObject(v, sensitiveKeys);
+      copy[k] = redactValue(v, sensitiveKeys);
     }
   }
-  return copy as T;
+  return copy;
 }
 
-function redactString(input: string, sensitiveKeys: readonly string[]): string {
+export function redactObject<T>(obj: T, sensitiveKeys?: ReadonlyArray<string>): T;
+export function redactObject(
+  obj: unknown,
+  sensitiveKeys: ReadonlyArray<string> = SENSITIVE_KEYS
+): JsonValue | undefined {
+  return redactValue(obj, sensitiveKeys);
+}
+
+function redactString(input: string, sensitiveKeys: ReadonlyArray<string>): string {
   let str = input;
   for (const key of sensitiveKeys) {
     const regex = new RegExp(`("${key}"\\s*:\\s*")([^"]+)(")`, 'gi');
-    str = str.replace(regex, '$1[REDACTED]$3');
+    str = str.replaceAll(regex, '$1[REDACTED]$3');
     const flexible = key.split('').join('[-_]?');
     const plain = new RegExp(
       `((?:${flexible})\\s*["']?\\s*[=:]\\s*["']?)([^&;\\r\\n"']+)`,
       'gi',
     );
-    str = str.replace(plain, '$1[REDACTED]');
+    str = str.replaceAll(plain, '$1[REDACTED]');
   }
-  str = str.replace(
+  str = str.replaceAll(
     /(bearer\s+)[A-Za-z0-9\-_+=/.]{8,}/gi,
     '$1[REDACTED]',
   );
-  str = str.replace(
+  str = str.replaceAll(
     /eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?/g,
     '[REDACTED]',
   );
   return str;
 }
 
-export function redactSensitiveData<T>(data: T, sensitiveKeys: readonly string[] = SENSITIVE_KEYS): T {
-  if (!data) return data;
+export function redactSensitiveData<T>(data: T, sensitiveKeys?: ReadonlyArray<string>): T;
+export function redactSensitiveData(
+  data: unknown,
+  sensitiveKeys: ReadonlyArray<string> = SENSITIVE_KEYS
+): JsonValue | undefined {
+  if (!data) {
+    return typeof data === 'string' || typeof data === 'number' || typeof data === 'boolean' || data === null || data === undefined
+      ? data
+      : undefined;
+  }
 
   if (typeof data === 'string') {
     let parsed: unknown;
     try {
       parsed = JSON.parse(data);
-    } catch (_) {
-      return redactString(data, sensitiveKeys) as unknown as T;
+    } catch {
+      return redactString(data, sensitiveKeys);
     }
-    return JSON.stringify(redactObject(parsed, sensitiveKeys)) as unknown as T;
+    return JSON.stringify(redactValue(parsed, sensitiveKeys));
   }
 
   if (typeof data === 'object') {
-    return redactObject(data, sensitiveKeys);
+    return redactValue(data, sensitiveKeys);
   }
 
-  return data;
+  return typeof data === 'number' || typeof data === 'boolean' ? data : String(data);
 }
 
 const SENSITIVE_URL_PARAMS: ReadonlySet<string> = new Set([
   'key', 'auth', 'sig', 'signature', 'session', 'sessionid', 'sid', 'code', 'otp', 'pin', 'jwt', 'credential', 'credentials'
 ]);
 
-function isSensitiveUrlParam(name: string, sensitiveKeys: readonly string[]): boolean {
-  let decoded = name;
+function isSensitiveUrlParam(name: string, sensitiveKeys: ReadonlyArray<string>): boolean {
+  let decoded: string;
   try {
     decoded = decodeURIComponent(name);
-  } catch (_) {}
-  const norm = decoded.toLowerCase().replace(/[-_.\s]/g, '');
+  } catch {
+    decoded = name;
+  }
+  const norm = decoded.toLowerCase().replaceAll(/[-_.\s]/g, '');
   if (!norm) return false;
   return SENSITIVE_URL_PARAMS.has(norm) || norm.endsWith('apikey') || sensitiveKeys.some((s) => norm.includes(s));
 }
 
-export function redactUrl(url: string, sensitiveKeys: readonly string[] = SENSITIVE_KEYS): string {
+export function redactUrl(url: string, sensitiveKeys: ReadonlyArray<string> = SENSITIVE_KEYS): string {
   if (!url) return url;
   const firstSep = url.search(/[?#]/);
   if (firstSep < 0) return url;
   const head = url.slice(0, firstSep);
-  const tail = url.slice(firstSep).replace(
+  const tail = url.slice(firstSep).replaceAll(
     /([?&#;])([^=&#;]+)=([^&#;]*)/g,
     (whole, sep: string, name: string, value: string) =>
       value && isSensitiveUrlParam(name, sensitiveKeys) ? `${sep}${name}=[REDACTED]` : whole

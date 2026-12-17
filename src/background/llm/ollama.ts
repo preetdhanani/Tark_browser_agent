@@ -1,3 +1,4 @@
+import { isJsonObject } from '../../shared/json.ts';
 import { Logger } from '../../shared/logger.ts';
 import { ProviderError, classifyProviderFailure, describeOllamaFailure } from './errors.ts';
 import { watchFetch } from './factory.ts';
@@ -5,6 +6,7 @@ import { baseUrlOf, endpointOriginOf, modelOf } from './settings.ts';
 import { OllamaParseError, readOllamaStream } from './stream.ts';
 import { getEffectiveContextWindow } from './models.ts';
 import { toOllamaMessage } from './index.ts';
+import type { LlmMessage, OllamaMessage } from './index.ts';
 import type { ChatTurn, CompletionOptions, LlmSettings, TokenUsage } from './types.ts';
 
 const DEFAULT_BASE_URL = 'http://localhost:11434';
@@ -20,20 +22,30 @@ export function resetOllamaCaches(): void {
 
 const FIRST_LINE_LIMIT = 4096;
 
+interface OllamaChatOptions {
+  temperature: number;
+  num_ctx: number;
+  num_predict?: number;
+}
+
+interface OllamaChatPayload {
+  model: string;
+  messages: Array<OllamaMessage | LlmMessage>;
+  stream: boolean;
+  options: OllamaChatOptions;
+  think?: boolean;
+  format?: string | object;
+}
+
 function isForeignLine(line: string): boolean {
   if (!line) return false;
   try {
-    const data = JSON.parse(line) as { message?: unknown; error?: unknown } | null;
-    if (!data || typeof data !== 'object' || Array.isArray(data)) return true;
-    return typeof data.error === 'string' ? false : !(data.message && typeof data.message === 'object');
+    const data: unknown = JSON.parse(line);
+    if (!isJsonObject(data)) return true;
+    return typeof data.error === 'string' ? false : !isJsonObject(data.message);
   } catch {
     return false;
   }
-}
-
-function excerptOf(text: string): string {
-  const trimmed = text.trim();
-  return trimmed.length > 200 ? `${trimmed.slice(0, 200)} ...` : trimmed;
 }
 
 function retryAfterMsOf(response: Response): number | undefined {
@@ -48,7 +60,7 @@ function retryAfterMsOf(response: Response): number | undefined {
 
 export async function callOllama(
   settings: LlmSettings,
-  messages: ChatTurn[],
+  messages: Array<ChatTurn>,
   systemPrompt: string,
   options: CompletionOptions = {}
 ): Promise<string> {
@@ -66,7 +78,7 @@ export async function callOllama(
   if (options.schema && !SCHEMA_UNSUPPORTED.has(baseUrl)) format = options.schema;
   else if (options.json || options.schema) format = 'json';
 
-  const formattedMessages: Array<{ role: string; content: string }> = [
+  const formattedMessages: Array<OllamaMessage | LlmMessage> = [
     { role: 'system', content: systemPrompt },
     ...messages.map(toOllamaMessage)
   ];
@@ -84,15 +96,16 @@ export async function callOllama(
     let doneReason: string | undefined;
     let promptEvalCount: number | undefined;
     for (let retries = 0; ; retries++) {
-      const payload: Record<string, string | number | boolean | object> = {
+      const chatOptions: OllamaChatOptions = {
+        temperature: settings.temperature ?? 0.1,
+        num_ctx: numCtx
+      };
+      if (numPredict) chatOptions.num_predict = numPredict;
+      const payload: OllamaChatPayload = {
         model,
         messages: formattedMessages,
         stream: true,
-        options: {
-          temperature: settings.temperature ?? 0.1,
-          num_ctx: numCtx,
-          ...(numPredict ? { num_predict: numPredict } : {})
-        }
+        options: chatOptions
       };
       if (sendThink) payload.think = false;
       if (format) payload.format = format;
@@ -105,9 +118,9 @@ export async function callOllama(
           body: JSON.stringify(payload),
           signal
         });
-      } catch (err) {
+      } catch (error) {
         fetchFailed = true;
-        throw err;
+        throw error;
       }
 
       if (!response.ok) {
@@ -141,14 +154,14 @@ export async function callOllama(
         usage = res.usage;
         doneReason = res.doneReason;
         promptEvalCount = res.promptEvalCount;
-      } catch (parseErr) {
-        if (parseErr instanceof OllamaParseError) {
-          const firstLine = parseErr.rawLine.slice(0, FIRST_LINE_LIMIT).trim();
+      } catch (error) {
+        if (error instanceof OllamaParseError) {
+          const firstLine = error.rawLine.slice(0, FIRST_LINE_LIMIT).trim();
           if (firstLine && (isForeignLine(firstLine) || !firstLine.startsWith('{'))) {
             foreignLine = firstLine;
           }
         }
-        throw parseErr;
+        throw error;
       }
       break;
     }

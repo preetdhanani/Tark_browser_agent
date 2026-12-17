@@ -6,16 +6,29 @@ export type CoordinateSpace = 'pixels' | 'per-mille';
 
 export type CoordinateReading = 'pixels' | 'per-mille' | 'fraction';
 
-const PER_MILLE_MODELS: RegExp[] = [
+const PER_MILLE_MODELS: Array<RegExp> = [
   /nemotron[^/]*(?:-vl|vision)/i,
   /qwen3[-.]?vl/i,
   /gemini/i,
   /glm-4\.\dv/i
 ];
 
+export interface PicturePixels {
+  x: number;
+  y: number;
+  reading: CoordinateReading;
+}
+
+export interface CoordinateWords {
+  x: string;
+  y: string;
+  rule: string;
+  example: string;
+}
+
 export function coordinateSpaceOf(settings: Partial<LlmSettings> | null | undefined): CoordinateSpace {
   if (!settings) return 'pixels';
-  if (providerOf(settings as LlmSettings) === 'gemini') return 'per-mille';
+  if (providerOf(settings) === 'gemini') return 'per-mille';
   const model = String(settings.model || '');
   return PER_MILLE_MODELS.some((re) => re.test(model)) ? 'per-mille' : 'pixels';
 }
@@ -25,14 +38,14 @@ export function toPicturePixels(
   x: number,
   y: number,
   image: { width: number; height: number }
-): { x: number; y: number; reading: CoordinateReading } {
+): PicturePixels {
   const fraction = x >= 0 && x <= 1 && y >= 0 && y <= 1 && (!Number.isInteger(x) || !Number.isInteger(y));
   if (fraction) return { x: x * image.width, y: y * image.height, reading: 'fraction' };
   if (space === 'per-mille') return { x: (x * image.width) / 1000, y: (y * image.height) / 1000, reading: 'per-mille' };
   return { x, y, reading: 'pixels' };
 }
 
-export function coordinateWords(space: CoordinateSpace): { x: string; y: string; rule: string; example: string } {
+export function coordinateWords(space: CoordinateSpace): CoordinateWords {
   if (space === 'per-mille') {
     return {
       x: 'Horizontal position on the last take_screenshot picture, 0 (left edge) to 1000 (right edge)',
@@ -55,7 +68,7 @@ export function pictureCaption(
   height: number,
   meta?: { tabId?: number; url?: string }
 ): string {
-  const cleanUrl = meta?.url ? String(meta.url).replace(/[\r\n]+/g, ' ').trim().slice(0, 200) : '';
+  const cleanUrl = meta?.url ? String(meta.url).replaceAll(/[\r\n]+/g, ' ').trim().slice(0, 200) : '';
   const where = meta?.tabId !== undefined
     ? ` of tab [${meta.tabId}]${cleanUrl ? ` (${cleanUrl})` : ''}`
     : cleanUrl

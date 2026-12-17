@@ -1,21 +1,13 @@
 
 import { describeRestrictedUrl, getTab } from './tabs.ts';
+import { isJsonObject } from '../../shared/json.ts';
+import type { JsonObject } from '../../shared/json.ts';
+import { Logger } from '../../shared/logger.ts';
+import { raceTimeout, sleepAbortable } from '../timing.ts';
 
 async function restrictedReasonFor(tabId: number): Promise<string | null> {
-  if (typeof chrome === 'undefined' || !chrome.tabs?.get) return null;
-  return new Promise((resolve) => {
-    try {
-      const maybe = (chrome.tabs.get as any)(tabId, (tab: any) => {
-        void chrome.runtime.lastError;
-        resolve(tab ? describeRestrictedUrl(tab.url ?? '') : null);
-      });
-      if (maybe && typeof maybe.then === 'function') {
-        maybe.then((tab: any) => resolve(tab ? describeRestrictedUrl(tab.url ?? '') : null), () => resolve(null));
-      }
-    } catch (_) {
-      resolve(null);
-    }
-  });
+  const tab = await getTab(tabId);
+  return tab ? describeRestrictedUrl(tab.url ?? '') : null;
 }
 
 export interface AttachedTabInfo {
@@ -57,7 +49,7 @@ export class CDPManager {
   private attachedTabs = new Map<number, AttachedTabInfo>();
   private boundDetach = new WeakSet<object>();
   private boundEvent = new WeakSet<object>();
-  private recentDialogs = new Map<number, HandledDialog[]>();
+  private recentDialogs = new Map<number, Array<HandledDialog>>();
   private attachTimeoutMs: number;
   private commandTimeoutMs: number;
   private recentUseGraceMs: number;
@@ -65,6 +57,8 @@ export class CDPManager {
   private detachedMidAttach = new Map<number, string>();
   private attaching = new Map<number, Promise<void>>();
   private inAttach = new Set<number>();
+  private detachSeq = new Map<number, number>();
+  private attachControllers = new Map<number, AbortController>();
 
   constructor(options: CDPManagerOptions = {}) {
     this.attachTimeoutMs = options.attachTimeoutMs ?? DEFAULT_ATTACH_TIMEOUT_MS;
@@ -113,14 +107,14 @@ export class CDPManager {
         this.recentDialogs.set(source.tabId, list);
         try {
           Promise.resolve(chrome.debugger.sendCommand({ tabId: source.tabId }, 'Page.handleJavaScriptDialog', { accept })).catch(() => { return; });
-        } catch (_) {
+        } catch {
           return;
         }
       });
     }
   }
 
-  consumeDialogs(tabId: number): HandledDialog[] {
+  consumeDialogs(tabId: number): Array<HandledDialog> {
     const list = this.recentDialogs.get(tabId);
     if (!list || list.length === 0) return [];
     this.recentDialogs.delete(tabId);
@@ -137,7 +131,10 @@ export class CDPManager {
     return !!info && !!info.userDetached;
   }
 
-  async attach(tabId: number): Promise<void> {
+  async attach(tabId: number, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) {
+      throw new Error('Debugger attach aborted.');
+    }
     if (!this.hasDebugger()) {
       throw new Error('chrome.debugger API is not available in this environment.');
     }
@@ -145,6 +142,9 @@ export class CDPManager {
     const restricted = await restrictedReasonFor(tabId);
     if (restricted) {
       throw new Error(`Refused by security policy: the debugger is not attached to a restricted page (${restricted})`);
+    }
+    if (signal?.aborted) {
+      throw new Error('Debugger attach aborted.');
     }
 
     this.setupListeners();
@@ -155,73 +155,111 @@ export class CDPManager {
 
     const inFlight = this.attaching.get(tabId);
     if (inFlight) {
-      return await inFlight;
+      if (!signal) return await inFlight;
+      return await raceTimeout<void>(
+        this.attachTimeoutMs * (FOREIGN_ATTACH_TRIES + 1),
+        signal,
+        (finish, fail) => {
+          void (async () => {
+            try {
+              finish(await inFlight);
+            } catch (error) {
+              fail(error instanceof Error ? error : new Error(String(error)));
+            }
+          })();
+        },
+        () => new CdpTimeoutError(`Debugger attach timed out after ${Math.round(this.attachTimeoutMs / 1000)} s (DevTools may be open or the renderer crashed).`)
+      );
     }
 
     if (this.isAttached(tabId)) {
       return;
     }
 
-    const round = this.attachRound(tabId).finally(() => {
+    const seq = this.detachSeq.get(tabId) ?? 0;
+    const controller = new AbortController();
+    this.attachControllers.set(tabId, controller);
+    const attachSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+    const round = this.attachRound(tabId, attachSignal, seq).finally(() => {
       this.attaching.delete(tabId);
       this.inAttach.delete(tabId);
+      if (this.attachControllers.get(tabId) === controller) {
+        this.attachControllers.delete(tabId);
+      }
     });
     this.attaching.set(tabId, round);
     this.inAttach.add(tabId);
     return await round;
   }
 
-  private async attachRound(tabId: number): Promise<void> {
+  private async attachRound(tabId: number, attachSignal: AbortSignal, seq: number): Promise<void> {
     const target = { tabId };
     let lastForeignError: Error | undefined;
 
     this.detachedMidAttach.delete(tabId);
 
     for (let attempt = 1; attempt <= FOREIGN_ATTACH_TRIES; attempt++) {
-      // Chrome allows only one debugger attachment per tab.
-      const pending = Promise.resolve(chrome.debugger.attach(target, '1.3')) as Promise<void>;
+      if (attachSignal.aborted || (this.detachSeq.get(tabId) ?? 0) !== seq) {
+        throw new Error('Debugger attach aborted.');
+      }
+      const pending = Promise.resolve(chrome.debugger.attach(target, '1.3'));
       try {
         await this.withTimeout(
           pending,
           this.attachTimeoutMs,
-          `Debugger attach timed out after ${Math.round(this.attachTimeoutMs / 1000)} s (DevTools may be open or the renderer crashed).`
+          `Debugger attach timed out after ${Math.round(this.attachTimeoutMs / 1000)} s (DevTools may be open or the renderer crashed).`,
+          attachSignal
         );
-      } catch (err: any) {
-        if (err instanceof CdpTimeoutError) {
+      } catch (error) {
+        if (error instanceof CdpTimeoutError || attachSignal.aborted || (this.detachSeq.get(tabId) ?? 0) !== seq) {
           pending.then(
             () => {
-              Promise.resolve(chrome.debugger.detach(target)).catch(() => {});
+              Promise.resolve(chrome.debugger.detach(target)).catch(() => undefined);
             },
-            () => {}
+            () => undefined
           );
-          throw err;
+          throw error;
         }
-        const msg = (err && err.message) || String(err);
+        const msg = error instanceof Error ? error.message : String(error);
         if (!msg.includes('Another debugger is already attached')) {
-          throw err;
+          throw error;
         }
         lastForeignError = new Error(
           'Debugger could not attach: another debugger (DevTools or another extension) is attached to this tab.'
         );
         if (attempt < FOREIGN_ATTACH_TRIES) {
-          await this.sleepDelay(FOREIGN_ATTACH_BACKOFF_MS * attempt);
+          await this.sleepDelay(FOREIGN_ATTACH_BACKOFF_MS * attempt, attachSignal);
           continue;
         }
         throw lastForeignError;
       }
 
       try {
-        await this.sendCommand(tabId, 'Emulation.setFocusEmulationEnabled', { enabled: true });
-      } catch (_) {
+        await this.sendCommand(tabId, 'Emulation.setFocusEmulationEnabled', { enabled: true }, { signal: attachSignal });
+      } catch (error) {
+        if (attachSignal.aborted || (this.detachSeq.get(tabId) ?? 0) !== seq) {
+          await Promise.resolve(chrome.debugger.detach(target)).catch(() => undefined);
+          throw error;
+        }
+        Logger.debug('CDP', 'Focus emulation setup skipped', error);
       }
 
       try {
-        await this.sendCommand(tabId, 'Page.enable', {});
-      } catch (_) {
+        await this.sendCommand(tabId, 'Page.enable', {}, { signal: attachSignal });
+      } catch (error) {
+        if (attachSignal.aborted || (this.detachSeq.get(tabId) ?? 0) !== seq) {
+          await Promise.resolve(chrome.debugger.detach(target)).catch(() => undefined);
+          throw error;
+        }
+        Logger.debug('CDP', 'Page.enable skipped', error);
       }
 
-      // Chrome's debugger warning bar changes viewport height after attach.
-      await this.waitForYellowBarSettle(tabId);
+      await this.waitForYellowBarSettle(tabId, attachSignal);
+
+      if (attachSignal.aborted || (this.detachSeq.get(tabId) ?? 0) !== seq) {
+        await Promise.resolve(chrome.debugger.detach(target)).catch(() => undefined);
+        throw new Error('Debugger attach aborted.');
+      }
 
       const endedReason = this.detachedMidAttach.get(tabId);
       this.detachedMidAttach.delete(tabId);
@@ -238,23 +276,30 @@ export class CDPManager {
     }
   }
 
-  private withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
-    return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new CdpTimeoutError(message)), timeoutMs);
-      promise.then(
-        (value) => {
-          clearTimeout(timer);
-          resolve(value);
-        },
-        (err) => {
-          clearTimeout(timer);
-          reject(err);
-        }
-      );
-    });
+  private withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string, signal?: AbortSignal): Promise<T> {
+    return raceTimeout<T>(
+      timeoutMs,
+      signal,
+      (finish, fail) => {
+        void (async () => {
+          try {
+            finish(await promise);
+          } catch (error) {
+            fail(error instanceof Error ? error : new Error(String(error)));
+          }
+        })();
+      },
+      () => new CdpTimeoutError(message)
+    );
   }
 
   async detach(tabId: number): Promise<void> {
+    this.detachSeq.set(tabId, (this.detachSeq.get(tabId) ?? 0) + 1);
+    const controller = this.attachControllers.get(tabId);
+    if (controller) {
+      this.attachControllers.delete(tabId);
+      controller.abort(new Error('Debugger detached while attaching.'));
+    }
     this.attachedTabs.delete(tabId);
     this.recentDialogs.delete(tabId);
 
@@ -264,9 +309,10 @@ export class CDPManager {
 
     try {
       await chrome.debugger.detach({ tabId });
-    } catch (err: any) {
-      const msg = (err && err.message) || String(err);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
       if (!msg.includes('Debugger is not attached') && !msg.includes('No tab with given id')) {
+        Logger.warn('CDP', `Could not detach debugger from tab [${tabId}]: ${msg}`);
       }
     }
   }
@@ -279,17 +325,17 @@ export class CDPManager {
   async sendCommand(
     tabId: number,
     method: string,
-    params: Record<string, unknown> = {},
+    params: JsonObject = {},
     control?: { signal?: AbortSignal; stopRequested?: boolean; pauseRequested?: boolean },
     retried = false
-  ): Promise<any> {
+  ): Promise<JsonObject> {
     if (!this.hasDebugger()) {
       throw new Error('chrome.debugger API is not available.');
     }
 
     const isExempt =
-      (method === 'Input.dispatchMouseEvent' && params?.type === 'mouseReleased') ||
-      (method === 'Input.dispatchKeyEvent' && params?.type === 'keyUp');
+      (method === 'Input.dispatchMouseEvent' && params.type === 'mouseReleased') ||
+      (method === 'Input.dispatchKeyEvent' && params.type === 'keyUp');
 
     const used = this.attachedTabs.get(tabId);
     if (used) used.lastUsedAt = Date.now();
@@ -301,13 +347,15 @@ export class CDPManager {
     }
 
     try {
-      return await this.withTimeout(
-        Promise.resolve(chrome.debugger.sendCommand({ tabId }, method, params)) as Promise<any>,
+      const result = await this.withTimeout(
+        Promise.resolve(chrome.debugger.sendCommand({ tabId }, method, params)),
         this.commandTimeoutMs,
-        `CDP command ${method} timed out after ${Math.round(this.commandTimeoutMs / 1000)} s (the renderer may have crashed or the debugger detached).`
+        `CDP command ${method} timed out after ${Math.round(this.commandTimeoutMs / 1000)} s (the renderer may have crashed or the debugger detached).`,
+        isExempt ? undefined : control?.signal
       );
-    } catch (err: any) {
-      const msg = (err && err.message) || String(err);
+      return isJsonObject(result) ? result : {};
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
       const detached = /not attached|detached while handling|detachedFromTarget/i.test(msg);
       if (
         retried ||
@@ -316,10 +364,10 @@ export class CDPManager {
         this.inAttach.has(tabId) ||
         (control?.signal?.aborted || control?.stopRequested || control?.pauseRequested)
       ) {
-        throw err;
+        throw error;
       }
       this.attachedTabs.delete(tabId);
-      await this.attach(tabId);
+      await this.attach(tabId, control?.signal);
       return await this.sendCommand(tabId, method, params, control, true);
     }
   }
@@ -328,7 +376,7 @@ export class CDPManager {
     if (this.clockSleep) {
       await this.clockSleep(ms, signal);
     } else {
-      await new Promise((r) => setTimeout(r, ms));
+      await sleepAbortable(ms, signal).catch(() => undefined);
     }
   }
 
@@ -352,45 +400,73 @@ export class CDPManager {
           if (!kept(target.tabId) && !inUse(target.tabId)) {
             try {
               await chrome.debugger.detach({ tabId: target.tabId });
-            } catch (_) {}
+            } catch (error) {
+              Logger.debug('CDP', 'Reconcile detach skipped', error);
+            }
             this.attachedTabs.delete(target.tabId);
           }
         }
       }
-    } catch (_) {}
+    } catch (error) {
+      Logger.debug('CDP', 'Reconcile targets skipped', error);
+    }
   }
 
-  private async waitForYellowBarSettle(tabId: number): Promise<void> {
+  private async waitForYellowBarSettle(tabId: number, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) return;
     if (typeof chrome === 'undefined' || !chrome.scripting || !chrome.scripting.executeScript) {
       return;
     }
     if (this.attachedTabs.size > 0) return;
     const tab = await getTab(tabId);
+    if (signal?.aborted) return;
     if (tab && tab.active === false) return;
 
     const readHeight = async (): Promise<number> => {
+      if (signal?.aborted) return 0;
       try {
-        const results = await chrome.scripting.executeScript({
-          target: { tabId },
-          func: () => (globalThis as any).innerHeight
-        });
+        const results = await raceTimeout<Array<chrome.scripting.InjectionResult<number>>>(
+          1500,
+          signal,
+          (finish, fail) => {
+            void (async () => {
+              try {
+                finish(await Promise.resolve(chrome.scripting.executeScript({
+                  target: { tabId },
+                  func: (): number => {
+                    interface PageViewport {
+                      innerHeight?: number;
+                    }
+                    const isPage = (g: PageViewport | typeof globalThis): g is PageViewport => 'innerHeight' in g;
+                    const g: PageViewport | typeof globalThis = globalThis;
+                    return isPage(g) && typeof g.innerHeight === 'number' ? g.innerHeight : 0;
+                  }
+                })));
+              } catch (error) {
+                fail(error instanceof Error ? error : new Error(String(error)));
+              }
+            })();
+          },
+          () => new Error('Viewport height read timed out')
+        );
         return (results && results[0] && typeof results[0].result === 'number') ? results[0].result : 0;
-      } catch (_) {
+      } catch {
         return 0;
       }
     };
 
     const initialHeight = await readHeight();
-    if (initialHeight === 0) return;
+    if (initialHeight === 0 || signal?.aborted) return;
 
     const start = Date.now();
     const TIMEOUT_MS = 1500;
 
-    while (Date.now() - start < TIMEOUT_MS) {
-      await this.sleepDelay(100);
+    while (!signal?.aborted && Date.now() - start < TIMEOUT_MS) {
+      await this.sleepDelay(100, signal);
+      if (signal?.aborted) return;
       const current = await readHeight();
       if (current > 0 && current < initialHeight) {
-        await this.sleepDelay(250);
+        await this.sleepDelay(250, signal);
         return;
       }
     }

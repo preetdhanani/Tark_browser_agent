@@ -7,7 +7,7 @@ export interface CursorOverlayState {
 export function ensureCursorOverlay(
   existingContainer?: HTMLElement | null,
   existingPointer?: HTMLElement | null,
-  doc: Document = typeof document !== 'undefined' ? document : (null as unknown as Document)
+  doc: Document | null = typeof document !== 'undefined' ? document : null
 ): CursorOverlayState {
   if (!doc || !doc.createElement) return { container: null, pointer: null };
 
@@ -89,7 +89,7 @@ export function showClickEffect(
   y: number,
   container: HTMLElement | null,
   pointer: HTMLElement | null,
-  doc: Document = typeof document !== 'undefined' ? document : (null as unknown as Document)
+  doc: Document | null = typeof document !== 'undefined' ? document : null
 ): void {
   if (typeof x !== 'number' || typeof y !== 'number') return;
   if (!doc || !doc.createElement) return;
@@ -152,12 +152,20 @@ interface HighlightEntry {
   timer: ReturnType<typeof setTimeout> | null;
 }
 
-const activeHighlights = new Map<HTMLElement, HighlightEntry>();
+interface StyledElement extends Element {
+  style: CSSStyleDeclaration;
+}
+
+function isStyledElement(el: Element | null): el is StyledElement {
+  return Boolean(el && 'style' in el && el.style !== null && typeof el.style === 'object');
+}
+
+const activeHighlights = new Map<Element, HighlightEntry>();
 let highlightSeq = 0;
 
-function restoreHighlight(el: HTMLElement, entry: HighlightEntry): void {
+function restoreHighlight(el: Element, entry: HighlightEntry): void {
   if (entry.timer !== null) clearTimeout(entry.timer);
-  if (el && el.style) {
+  if (isStyledElement(el)) {
     if (typeof el.setAttribute === 'function') {
       el.setAttribute('data-tark-highlight', String(++highlightSeq));
     }
@@ -177,8 +185,8 @@ export function clearActiveHighlights(): void {
   }
 }
 
-export function highlightElement(el: HTMLElement | null): void {
-  if (!el || !el.style) return;
+export function highlightElement(el: Element | null): void {
+  if (!isStyledElement(el)) return;
   const existing = activeHighlights.get(el);
   if (existing && existing.timer !== null) {
     clearTimeout(existing.timer);

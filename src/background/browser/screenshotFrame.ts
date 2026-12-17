@@ -30,11 +30,16 @@ export const FRAME_LAYOUT_CHANGED_MESSAGE =
 export const NO_FRAME_MESSAGE =
   'Error: no screenshot has been taken for this tab yet. Take one before clicking by coordinates.';
 
+export interface ViewportPoint {
+  x: number;
+  y: number;
+}
+
 export function imageToViewport(
   frame: Pick<CoordinateFrame, 'imageWidth' | 'imageHeight' | 'viewportWidth' | 'viewportHeight'>,
   x: number,
   y: number
-): { x: number; y: number } {
+): ViewportPoint {
   const scaleX = frame.imageWidth > 0 ? frame.viewportWidth / frame.imageWidth : 1;
   const scaleY = frame.imageHeight > 0 ? frame.viewportHeight / frame.imageHeight : 1;
   return { x: Math.round(x * scaleX), y: Math.round(y * scaleY) };

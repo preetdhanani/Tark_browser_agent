@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { normalizePageText } from '../../src/shared/textPaging.ts';
 
 test('normalizePageText keeps an empty table cell as an empty slot, so the columns stay aligned', () => {
-  assert.equal(normalizePageText('a\t\tb'), 'a |  | b', 'a\\t\\tb is three cells: a, empty, b');
+  assert.equal(normalizePageText('a\t\tb'), 'a |  | b', String.raw`a\t\tb is three cells: a, empty, b`);
   assert.equal(normalizePageText('name\t\tempty\tvalue'), 'name |  | empty | value');
   assert.equal(normalizePageText('a\t\tb\t\tc'), 'a |  | b |  | c');
 });

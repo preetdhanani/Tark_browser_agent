@@ -21,21 +21,22 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 import { SessionRunnerMeta } from '../../src/background/runner/runnerMeta.ts';
 import type { StorageSessionArea, RunnerMeta } from '../../src/background/runner/runnerMeta.ts';
+import type { JsonObject } from '../../src/shared/json.ts';
 
 /** An area that remembers what it was given, so a test can look at the stored shape. */
-function fakeArea(): StorageSessionArea & { data: Record<string, unknown>; writes: number } {
-  const data: Record<string, unknown> = {};
+function fakeArea(): StorageSessionArea & { data: JsonObject; writes: number } {
+  const data: JsonObject = {};
   return {
     data,
     writes: 0,
-    async get(keys?: string | string[] | null) {
-      const list = keys == null ? Object.keys(data) : Array.isArray(keys) ? keys : [keys];
-      const out: Record<string, unknown> = {};
+    async get(keys?: string | Array<string> | null) {
+      const list = keys === null || keys === undefined ? Object.keys(data) : Array.isArray(keys) ? keys : [keys];
+      const out: JsonObject = {};
       for (const key of list) if (key in data) out[key] = data[key];
       return out;
     },
-    async set(items: Record<string, unknown>) { this.writes += 1; Object.assign(data, items); },
-    async remove(keys: string | string[]) {
+    async set(items: JsonObject) { this.writes += 1; Object.assign(data, items); },
+    async remove(keys: string | Array<string>) {
       for (const key of Array.isArray(keys) ? keys : [keys]) delete data[key];
     }
   };

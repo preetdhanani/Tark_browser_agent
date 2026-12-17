@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_SETTINGS } from '../../src/shared/storage.ts';
-import { DEFAULT_LLM_TIMEOUT_MS, DEFAULT_NVIDIA_LLM_TIMEOUT_MS, baseUrlOf, getApiKey, isLoopbackHost, maxTokensOf, modelOf, normalizeNvidiaBaseUrl, providerOf, timeoutMsOf, withV1 } from '../../src/background/llm/settings.ts';
+import { DEFAULT_LLM_TIMEOUT_MS, baseUrlOf, getApiKey, isLoopbackHost, maxTokensOf, modelOf, normalizeNvidiaBaseUrl, providerOf, timeoutMsOf, withV1 } from '../../src/background/llm/settings.ts';
 import { InsecureTransportError, assertSecureEndpointTransport, isPrivateHost } from '../../src/background/llm/factory.ts';
 import type { LlmSettings } from '../../src/background/llm/types.ts';
 
@@ -50,23 +50,23 @@ test('the provider, base URL and model are read trimmed, and the provider defaul
 });
 
 test('the timeout is llmTimeoutMs, 120 s when it is not a positive number, and never above what setTimeout can hold', () => {
-  assert.equal(DEFAULT_LLM_TIMEOUT_MS, 120000);
-  assert.equal(timeoutMsOf({}), 120000);
-  assert.equal(timeoutMsOf({ llmTimeoutMs: 0 }), 120000);
-  assert.equal(timeoutMsOf({ llmTimeoutMs: -5 }), 120000);
-  assert.equal(timeoutMsOf({ llmTimeoutMs: 'soon' as unknown as number }), 120000);
-  assert.equal(timeoutMsOf({ llmTimeoutMs: 45000 }), 45000);
-  assert.equal(timeoutMsOf({ llmTimeoutMs: '30000' as unknown as number }), 30000, 'a number saved as text');
+  assert.equal(DEFAULT_LLM_TIMEOUT_MS, 120_000);
+  assert.equal(timeoutMsOf({}), 120_000);
+  assert.equal(timeoutMsOf({ llmTimeoutMs: 0 }), 120_000);
+  assert.equal(timeoutMsOf({ llmTimeoutMs: -5 }), 120_000);
+  assert.equal(timeoutMsOf({ llmTimeoutMs: 'soon' as unknown as number }), 120_000);
+  assert.equal(timeoutMsOf({ llmTimeoutMs: 45_000 }), 45_000);
+  assert.equal(timeoutMsOf({ llmTimeoutMs: '30000' as unknown as number }), 30_000, 'a number saved as text');
   // Above 2^31 - 1 ms a timer fires at once, which would make every call time out immediately.
   assert.equal(timeoutMsOf({ llmTimeoutMs: 1e12 }), 2 ** 31 - 1);
 });
 
 test('a user-added provider\'s own timeout sits between the per-provider config and the global value', () => {
   const custom = { 'acme-gateway': { id: 'acme-gateway', displayName: 'Acme', protocol: 'openai' as const, baseUrl: 'https://gw.example', models: [], keyMode: 'apiKey' as const, createdAt: 1, updatedAt: 1, llmTimeoutMs: 4000 } };
-  assert.equal(timeoutMsOf({ provider: 'acme-gateway', customProviders: custom } as LlmSettings), 4000, 'the descriptor value alone');
-  assert.equal(timeoutMsOf({ provider: 'acme-gateway', llmTimeoutMs: 60000, customProviders: custom } as LlmSettings), 4000, 'it beats the global value');
-  assert.equal(timeoutMsOf({ provider: 'acme-gateway', providerConfigs: { 'acme-gateway': { llmTimeoutMs: 8000 } }, customProviders: custom } as LlmSettings), 8000, 'the shared per-provider config still wins');
-  assert.equal(timeoutMsOf({ provider: 'openai' } as LlmSettings), 120000, 'a built-in without values keeps the default');
+  assert.equal(timeoutMsOf({ provider: 'acme-gateway', customProviders: custom }), 4000, 'the descriptor value alone');
+  assert.equal(timeoutMsOf({ provider: 'acme-gateway', llmTimeoutMs: 60_000, customProviders: custom }), 4000, 'it beats the global value');
+  assert.equal(timeoutMsOf({ provider: 'acme-gateway', providerConfigs: { 'acme-gateway': { llmTimeoutMs: 8000 } }, customProviders: custom }), 8000, 'the shared per-provider config still wins');
+  assert.equal(timeoutMsOf({ provider: 'openai' }), 120_000, 'a built-in without values keeps the default');
 });
 
 test('normalizeNvidiaBaseUrl maps build.nvidia.com, strips endpoints, and ends in /v1', () => {
@@ -82,25 +82,25 @@ test('normalizeNvidiaBaseUrl maps build.nvidia.com, strips endpoints, and ends i
 
 test('the timeout follows precedence: per-provider value wins, then global, then provider default', () => {
   // Non-NVIDIA, nothing set: 120000
-  assert.equal(timeoutMsOf({}), 120000);
-  assert.equal(timeoutMsOf({ provider: 'openai' }), 120000);
-  assert.equal(timeoutMsOf({ provider: 'gemini' }), 120000);
+  assert.equal(timeoutMsOf({}), 120_000);
+  assert.equal(timeoutMsOf({ provider: 'openai' }), 120_000);
+  assert.equal(timeoutMsOf({ provider: 'gemini' }), 120_000);
 
   // NVIDIA, nothing set: 300000
-  assert.equal(timeoutMsOf({ provider: 'nvidia' }), 300000);
-  assert.equal(timeoutMsOf({ provider: 'nvidia', llmTimeoutMs: 0 }), 300000);
+  assert.equal(timeoutMsOf({ provider: 'nvidia' }), 300_000);
+  assert.equal(timeoutMsOf({ provider: 'nvidia', llmTimeoutMs: 0 }), 300_000);
 
   // Per-provider value set: wins over global value
-  assert.equal(timeoutMsOf({ provider: 'nvidia', llmTimeoutMs: 60000, providerConfigs: { nvidia: { llmTimeoutMs: 250000 } } }), 250000);
-  assert.equal(timeoutMsOf({ provider: 'openai', llmTimeoutMs: 45000, providerConfigs: { openai: { llmTimeoutMs: 80000 } } }), 80000);
+  assert.equal(timeoutMsOf({ provider: 'nvidia', llmTimeoutMs: 60_000, providerConfigs: { nvidia: { llmTimeoutMs: 250_000 } } }), 250_000);
+  assert.equal(timeoutMsOf({ provider: 'openai', llmTimeoutMs: 45_000, providerConfigs: { openai: { llmTimeoutMs: 80_000 } } }), 80_000);
 
   // Global value only: used for non-NVIDIA
-  assert.equal(timeoutMsOf({ provider: 'openai', llmTimeoutMs: 45000 }), 45000);
+  assert.equal(timeoutMsOf({ provider: 'openai', llmTimeoutMs: 45_000 }), 45_000);
 
   // Global value only, NVIDIA: respected directly, including exactly 120000 (BUG-05)
-  assert.equal(timeoutMsOf({ provider: 'nvidia', llmTimeoutMs: 120000 }), 120000);
-  assert.equal(timeoutMsOf({ provider: 'nvidia', llmTimeoutMs: 60000 }), 60000);
-  assert.equal(timeoutMsOf({ provider: 'nvidia', llmTimeoutMs: 450000 }), 450000);
+  assert.equal(timeoutMsOf({ provider: 'nvidia', llmTimeoutMs: 120_000 }), 120_000);
+  assert.equal(timeoutMsOf({ provider: 'nvidia', llmTimeoutMs: 60_000 }), 60_000);
+  assert.equal(timeoutMsOf({ provider: 'nvidia', llmTimeoutMs: 450_000 }), 450_000);
 
   // Values above 2^31 - 1 are capped
   assert.equal(timeoutMsOf({ llmTimeoutMs: 1e12 }), 2 ** 31 - 1);
@@ -108,10 +108,10 @@ test('the timeout follows precedence: per-provider value wins, then global, then
 });
 
 test('max tokens is 16384 unless the settings hold a positive number (also as text), because LangChain\'s own default is 4096', () => {
-  assert.equal(maxTokensOf({}), 16384);
-  assert.equal(maxTokensOf({ maxTokens: 0 }), 16384);
-  assert.equal(maxTokensOf({ maxTokens: -1 }), 16384);
-  assert.equal(maxTokensOf({ maxTokens: 'lots' as unknown as number }), 16384);
+  assert.equal(maxTokensOf({}), 16_384);
+  assert.equal(maxTokensOf({ maxTokens: 0 }), 16_384);
+  assert.equal(maxTokensOf({ maxTokens: -1 }), 16_384);
+  assert.equal(maxTokensOf({ maxTokens: 'lots' as unknown as number }), 16_384);
   assert.equal(maxTokensOf({ maxTokens: 1024 }), 1024);
   assert.equal(maxTokensOf({ maxTokens: '2048' as unknown as number }), 2048, 'a number saved as text');
 });

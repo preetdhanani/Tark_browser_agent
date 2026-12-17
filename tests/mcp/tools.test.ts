@@ -102,9 +102,11 @@ test('the plan is a list of steps, and the steps can be marked done without send
   const tool = TOOL_MAP.get('update_plan')!;
   // plan or done, or both: the client refuses a call with neither (updatePlan in client.ts).
   assert.deepEqual(tool.inputSchema.required, ['reason']);
+  assert.ok(tool.inputSchema.properties.done.items);
   assert.equal(tool.inputSchema.properties.done.items.type, 'integer');
   assert.equal(tool.inputSchema.properties.done.items.minimum, 1);
   assert.equal(tool.inputSchema.properties.plan.type, 'array');
+  assert.ok(tool.inputSchema.properties.plan.items);
   assert.equal(tool.inputSchema.properties.plan.items.type, 'string');
 });
 
@@ -138,6 +140,7 @@ test('finish carries an optional table for quick comparison', () => {
   const table = tool.inputSchema.properties.table;
   assert.ok(table, 'finish has a table property');
   assert.equal(table.type, 'object');
+  assert.ok(table.description !== undefined);
   assert.equal(table.description.length, table.description.trim().length, 'the table description is not padded');
   // answer and outcome are required, table is not.
   assert.deepEqual(tool.inputSchema.required, ['answer', 'outcome']);
@@ -167,10 +170,10 @@ test('the old read and table tools are gone: read_page reads, finish.table shows
 test('take_screenshot is a tool the model can call, with only the step note', () => {
   const tool = TOOL_MAP.get('take_screenshot');
   assert.ok(tool, 'the screenshot tool exists');
-  assert.match(tool!.description, /picture of the visible page/i);
-  assert.deepEqual(tool!.inputSchema.required ?? [], ['reason'], 'nothing but the step note is required to look at the page');
-  assert.equal(tool!.inputSchema.properties.reason.type, 'string');
-  assert.equal(tool!.inputSchema.additionalProperties, false);
+  assert.match(tool.description, /picture of the visible page/i);
+  assert.deepEqual(tool.inputSchema.required ?? [], ['reason'], 'nothing but the step note is required to look at the page');
+  assert.equal(tool.inputSchema.properties.reason.type, 'string');
+  assert.equal(tool.inputSchema.additionalProperties, false);
 });
 
 test('click takes an element id OR a coordinate, and the rule is enforced by the server', () => {
@@ -202,9 +205,11 @@ test('every tool but finish asks for the step note, so the model keeps its own t
 test('save_data takes a list of records, and finish can name a file of them', () => {
   const save = TOOL_MAP.get('save_data')!;
   assert.deepEqual(save.inputSchema.required, ['records', 'reason']);
+  assert.ok(save.inputSchema.properties.records.items);
   assert.equal(save.inputSchema.properties.records.items.type, 'object');
   const finish = TOOL_MAP.get('finish')!;
   assert.equal(finish.inputSchema.properties.records_file.type, 'string');
+  assert.ok(finish.inputSchema.properties.files.items);
   assert.deepEqual(finish.inputSchema.properties.files.items.required, ['name', 'content']);
 });
 

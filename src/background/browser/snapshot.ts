@@ -1,5 +1,5 @@
 
-import { describeRestrictedUrl, lastRuntimeError } from './tabs.ts';
+import { describeRestrictedUrl, getTab, lastRuntimeError } from './tabs.ts';
 import { TOP_FRAME } from './frames.ts';
 import { CONTENT_SCRIPT_FILES } from './contentFiles.ts';
 import { Logger } from '../../shared/logger.ts';
@@ -22,23 +22,58 @@ export interface SnapshotDeps {
   timeoutMs?: number;
 }
 
-export interface SnapshotResult {
+export interface SnapshotElementInfo {
+  role?: string;
+  label?: string;
+  tag?: string;
+  text?: string;
+  formKind?: string;
+  fieldKind?: string;
+  hrefDomain?: string;
+  gateLabel?: string;
+  submitControl?: boolean;
+  formActionHost?: string;
+  formMethod?: 'get';
+}
+
+export interface SnapshotData {
   url?: string;
   title?: string;
+  domain?: string;
   elementsText?: string;
   pageText?: string;
-  refs?: number[];
-  shownRefs?: number[];
-  elementInfo?: Record<number, any>;
+  refs?: Array<number>;
+  shownRefs?: Array<number>;
+  elementInfo?: Record<number, SnapshotElementInfo>;
   elementCount?: number;
+  omittedCount?: number;
   scrollState?: {
     scrollY?: number;
     pageHeight?: number;
     viewportHeight?: number;
   };
+  docId?: string;
+}
+
+export interface SnapshotResult extends SnapshotData {
   docId: string;
-  data?: any;
-  [key: string]: any;
+  data?: SnapshotData;
+}
+
+interface SnapshotMessageResponse extends SnapshotData {
+  success?: boolean;
+  error?: string;
+  data?: SnapshotData;
+}
+
+function toSnapshotResult(resp: SnapshotMessageResponse): SnapshotResult {
+  const data: SnapshotData = resp.data ?? resp;
+  const docId = resp.docId ?? data.docId ?? 'doc-1';
+  return {
+    ...data,
+    data,
+    docId,
+  };
 }
 
 export class SnapshotError extends Error {
@@ -60,24 +95,11 @@ export async function takeSnapshot(
     throw new SnapshotError('No target tab was selected for this task.');
   }
 
-  let tab: chrome.tabs.Tab | null = null;
-  if (typeof chrome !== 'undefined' && chrome.tabs?.get) {
-    try {
-      tab = await new Promise<chrome.tabs.Tab | null>((resolve) => {
-        const maybePromise: any = chrome.tabs.get(tabId, (t) => {
-          const rErr = lastRuntimeError();
-          if (rErr || !t) resolve(null);
-          else resolve(t);
-        });
-        if (maybePromise && typeof maybePromise.then === 'function') {
-          maybePromise.then((t: any) => resolve(t ?? null), () => resolve(null));
-        }
-      });
-    } catch {
-      tab = null;
-    }
+  let tab: { url?: string; title?: string } | null = null;
+  if (typeof chrome !== 'undefined' && typeof chrome.tabs?.get === 'function') {
+    tab = await getTab(tabId);
   } else {
-    tab = { id: tabId, url: 'https://example.com', title: 'Example' } as chrome.tabs.Tab;
+    tab = { url: 'https://example.com', title: 'Example' };
   }
 
   if (!tab) {
@@ -102,14 +124,15 @@ export async function takeSnapshot(
     await deps.clearBadges(tabId).catch(() => {});
   }
 
-  const sendSnapshotMessage = (tId: number): Promise<any> => {
+  const sendSnapshotMessage = (tId: number): Promise<SnapshotMessageResponse> => {
     return new Promise((resolve, reject) => {
       if (typeof chrome === 'undefined' || !chrome.tabs?.sendMessage) {
-        return resolve({
+        resolve({
           success: true,
           data: { url: tab?.url || '', title: tab?.title || '', elementsText: '', refs: [] },
           docId: 'doc-1',
         });
+        return;
       }
       chrome.tabs.sendMessage(
         tId,
@@ -121,7 +144,7 @@ export async function takeSnapshot(
           },
         },
         TOP_FRAME,
-        (resp) => {
+        (resp: SnapshotMessageResponse | undefined) => {
           const err = lastRuntimeError();
           if (err) {
             reject(new Error(err));
@@ -137,30 +160,34 @@ export async function takeSnapshot(
     });
   };
 
-  const sendWithTimeout = () => raceTimeout<any>(
-    deps.timeoutMs ?? SNAPSHOT_TIMEOUT_MS,
-    deps.signal,
-    (finish, fail) => {
-      sendSnapshotMessage(tabId).then(finish, (err) => fail(err instanceof Error ? err : new Error(String(err))));
-    },
-    () => new SnapshotError('Timed out reading page snapshot')
-  ).catch((err) => {
-    if (deps.signal?.aborted) throw new SnapshotError('Snapshot aborted');
-    throw err;
-  });
+  const sendWithTimeout = async () => {
+    try {
+      return await raceTimeout<SnapshotMessageResponse>(
+        deps.timeoutMs ?? SNAPSHOT_TIMEOUT_MS,
+        deps.signal,
+        (finish, fail) => {
+          void (async () => {
+            try {
+              finish(await sendSnapshotMessage(tabId));
+            } catch (error) {
+              fail(error instanceof Error ? error : new Error(String(error)));
+            }
+          })();
+        },
+        () => new SnapshotError('Timed out reading page snapshot')
+      );
+    } catch (error) {
+      if (deps.signal?.aborted) throw new SnapshotError('Snapshot aborted');
+      throw error;
+    }
+  };
 
   try {
     const resp = await sendWithTimeout();
-    const data = resp?.data ?? resp;
-    const docId = resp?.docId ?? data?.docId ?? 'doc-1';
-    return {
-      ...data,
-      data,
-      docId,
-    };
-  } catch (primaryErr: any) {
-    if (primaryErr instanceof SnapshotError) {
-      throw primaryErr;
+    return toSnapshotResult(resp);
+  } catch (error) {
+    if (error instanceof SnapshotError) {
+      throw error;
     }
     if (deps.signal?.aborted) {
       throw new SnapshotError('Snapshot aborted');
@@ -169,10 +196,24 @@ export async function takeSnapshot(
 
     try {
       if (typeof chrome !== 'undefined' && chrome.scripting?.executeScript) {
-        await chrome.scripting.executeScript({
-          target: { tabId },
-          files: [...CONTENT_SCRIPT_FILES],
-        });
+        await raceTimeout<void>(
+          deps.timeoutMs ?? SNAPSHOT_TIMEOUT_MS,
+          deps.signal,
+          (finish, fail) => {
+            void (async () => {
+              try {
+                await Promise.resolve(chrome.scripting.executeScript({
+                  target: { tabId },
+                  files: [...CONTENT_SCRIPT_FILES],
+                }));
+                finish(undefined);
+              } catch (error_) {
+                fail(error_ instanceof Error ? error_ : new Error(String(error_)));
+              }
+            })();
+          },
+          () => new SnapshotError('Timed out injecting page scripts')
+        );
       }
 
       for (let attempt = 0; attempt < POST_INJECT_MAX_ATTEMPTS; attempt++) {
@@ -191,33 +232,30 @@ export async function takeSnapshot(
         }
         try {
           const retryResp = await sendWithTimeout();
-          const data = retryResp?.data ?? retryResp;
-          const docId = retryResp?.docId ?? data?.docId ?? 'doc-1';
-          return {
-            ...data,
-            data,
-            docId,
-          };
-        } catch (retryErr) {
-          if (retryErr instanceof SnapshotError) {
-            throw retryErr;
+          return toSnapshotResult(retryResp);
+        } catch (retryError) {
+          if (retryError instanceof SnapshotError) {
+            throw retryError;
           }
           if (attempt === POST_INJECT_MAX_ATTEMPTS - 1) {
-            throw retryErr;
+            throw retryError;
           }
         }
       }
       throw new SnapshotError(`Could not read the page at ${tab.url} - no response from content script.`);
-    } catch (injectErr) {
-      if (injectErr instanceof SnapshotError) {
-        throw injectErr;
+    } catch (error) {
+      if (deps.signal?.aborted) {
+        throw new SnapshotError('Snapshot aborted');
       }
-      const msg = injectErr instanceof Error ? injectErr.message : String(injectErr);
+      if (error instanceof SnapshotError) {
+        throw error;
+      }
+      const msg = error instanceof Error ? error.message : String(error);
       if (/showing error page|No tab with id|Cannot access contents of url|Cannot access a chrome|The extensions gallery cannot be scripted|The tab was closed|was removed/i.test(msg)) {
         Logger.warn('Browser', `[INJECT_SKIPPED] Could not inject page scripts into tab [${tabId}] (${tab.url}): ${msg}`);
         throw new SnapshotError(`Could not read ${tab.url}: the tab is showing a browser error page or is no longer accessible (${msg}).`);
       }
-      Logger.error('Browser', `[INJECT_FAILED] Could not inject page scripts into tab [${tabId}] (${tab.url})`, injectErr);
+      Logger.error('Browser', `[INJECT_FAILED] Could not inject page scripts into tab [${tabId}] (${tab.url})`, error);
       throw new SnapshotError(
         `Could not read the page at ${tab.url} - ${msg}. Reload that tab (Cmd+R) and start the task again.`
       );

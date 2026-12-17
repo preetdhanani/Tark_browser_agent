@@ -22,7 +22,7 @@ interface Node {
   type?: string;
   attrs: Record<string, string>;
   style: Record<string, string>;
-  children: Node[];
+  children: Array<Node>;
   rect: Rect;
   shadowRoot?: Root | null;
   contentDocument?: Root | null;
@@ -41,11 +41,11 @@ interface Node {
 
 interface Root {
   /** Every element of this root, in tree order (not the content of nested shadow roots). */
-  all: Node[];
+  all: Array<Node>;
   body?: Node;
   documentElement?: Node;
   defaultView?: { getComputedStyle(el: Node): { paddingLeft: string; paddingTop: string } };
-  querySelectorAll(selector: string): Node[];
+  querySelectorAll(selector: string): Array<Node>;
   createElement?(tag: string): Node;
   getElementById?(id: string): Node | null;
 }
@@ -89,18 +89,14 @@ function el(tag: string, opts: Partial<Node> = {}): Node {
   };
 }
 
-function query(all: Node[], selector: string): Node[] {
+function query(all: Array<Node>, selector: string): Array<Node> {
   if (selector === '*') return all;
-  const tags = selector.split(',').map((s) => s.trim().toUpperCase());
-  return all.filter((n) => tags.includes(n.tagName));
-}
-
-function shadow(all: Node[]): Root {
-  return { all, querySelectorAll: (s) => query(all, s) };
+  const tags = new Set(selector.split(',').map((s) => s.trim().toUpperCase()));
+  return all.filter((n) => tags.has(n.tagName));
 }
 
 /** A document; frames read their padding through defaultView.getComputedStyle. */
-function doc(all: Node[]): Root & { layer(): Node | undefined } {
+function doc(all: Array<Node>): Root & { layer(): Node | undefined } {
   const body = el('body');
   const byId = new Map<string, Node>();
   body.appendChild = (child: Node) => {
@@ -124,8 +120,13 @@ function doc(all: Node[]): Root & { layer(): Node | undefined } {
 
 
 
+interface WindowTree {
+  top: any;
+  at: (...path: Array<number>) => any;
+}
+
 /** A window tree: a top window with child windows, each with its own children (like window.frames). */
-function windows(shape: number[][]): { top: any; at: (...path: number[]) => any } {
+function windows(shape: Array<Array<number>>): WindowTree {
   const make = (parent: any) => {
     const w: any = { parent, length: 0 };
     w.top = parent ? parent.top : w;
@@ -144,7 +145,7 @@ function windows(shape: number[][]): { top: any; at: (...path: number[]) => any 
     const child = add(top);
     for (let k = 0; k < kids.length; k++) add(child);
   });
-  return { top, at: (...path: number[]) => path.reduce((w, i) => w[i], top) };
+  return { top, at: (...path: Array<number>) => path.reduce((w, i) => w[i], top) };
 }
 
 const covers = (layer: unknown) => ((layer as Node | null)?.children ?? []).map((c) => c.getAttribute('data-mask'));
@@ -207,7 +208,7 @@ test('masksStillHold: true right after the covers went up, false when no mask wa
 });
 
 test('masksStillHold: a password field that appeared after the walk throws the picture away', () => {
-  const all: Node[] = [];
+  const all: Array<Node> = [];
   const d = doc(all);
   maskSensitiveFields(d as any);
   assert.equal(masksStillHold(d as any), true, 'nothing to cover is a holding mask');
@@ -216,7 +217,7 @@ test('masksStillHold: a password field that appeared after the walk throws the p
 });
 
 test('masksStillHold: an iframe that appeared after the walk throws the picture away', () => {
-  const all: Node[] = [];
+  const all: Array<Node> = [];
   const d = doc(all);
   maskSensitiveFields(d as any);
   all.push(el('iframe', { contentDocument: null }));

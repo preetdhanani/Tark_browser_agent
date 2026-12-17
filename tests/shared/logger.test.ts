@@ -1,23 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { isJsonObject } from '../../src/shared/json.ts';
+import type { JsonObject } from '../../src/shared/json.ts';
 import type { LogEntry } from '../../src/shared/logger.ts';
 
-const mockLogsData: Record<string, unknown> = {};
+const mockLogsData: JsonObject = {};
 // Only storage.local get and set exist here, so the mock is not a full chrome namespace.
 globalThis.chrome = {
   storage: {
     local: {
-      get: (keys: string[], cb: (items: Record<string, unknown>) => void) => {
-        const result: Record<string, unknown> = {};
+      get: (keys: Array<string>, cb: (items: JsonObject) => void) => {
+        const result: JsonObject = {};
         keys.forEach(k => { result[k] = mockLogsData[k]; });
         cb(result);
       },
-      set: (items: Record<string, unknown>, cb?: () => void) => {
+      set: (items: JsonObject, cb?: () => void) => {
         Object.assign(mockLogsData, items);
         if (cb) cb();
       },
-      remove: (keys: string[], cb?: () => void) => {
+      remove: (keys: Array<string>, cb?: () => void) => {
         keys.forEach((key) => delete mockLogsData[key]);
         if (cb) cb();
       }
@@ -107,8 +109,10 @@ test('Logger - Developer Mode saves logs when enabled and removes them when disa
   Logger.clearLogs();
   Logger.setDeveloperMode(true);
   Logger.info('DeveloperMode', 'saved while enabled');
-  await new Promise((resolve) => setTimeout(resolve, 120));
-  assert.equal((mockLogsData.agent_logs_history as LogEntry[])[0].message, 'saved while enabled');
+  await new Promise<void>((resolve) => { setTimeout(resolve, 120); });
+  const savedLogs = mockLogsData.agent_logs_history;
+  assert.ok(Array.isArray(savedLogs) && isJsonObject(savedLogs[0]));
+  assert.equal(savedLogs[0].message, 'saved while enabled');
 
   Logger.setDeveloperMode(false);
   Logger.info('DeveloperMode', 'not saved while disabled');

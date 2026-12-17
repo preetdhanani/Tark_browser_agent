@@ -42,18 +42,19 @@ const { formatMarkdownText, hasMarkdownBlocks, hasMarkdownTable, legacyBullets, 
 function oldEscapeHtml(str) {
   if (!str) return '';
   return String(str)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll('\'', '&#39;');
 }
 
 function oldFormatMarkdownText(text) {
   if (!text) return '';
   let str = oldEscapeHtml(text);
   // The one change on purpose since: a `code` span is rendered (and never bolded), see inlineCode below.
-  str = str.split(/((?<!`)`[^`\n]+`(?!`))/).map((part, i) => (i % 2 ? `<code class="md-code">${part.slice(1, -1)}</code>` : part.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>'))).join('');
-  str = str.replace(/^[\s]*[-*]\s+(.*)$/gm, '• $1');
+  str = str.split(/((?<!`)`[^`\n]+`(?!`))/).map((part, i) => (i % 2 ? `<code class="md-code">${part.slice(1, -1)}</code>` : part.replaceAll(/\*\*(.*?)\*\*/g, '<strong>$1</strong>'))).join('');
+  str = str.replaceAll(/^[\s]*[-*]\s+(.*)$/gm, '• $1');
   return str;
 }
 
@@ -65,18 +66,18 @@ function oldFormatMarkdownText(text) {
 function mulberry32(seed) {
   let a = seed >>> 0;
   return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
+    a = (a + 0x6d_2b_79_f5) >>> 0;
     let t = a;
     t = Math.imul(t ^ (t >>> 15), t | 1);
     t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
   };
 }
 
 // The only tags and attributes the renderer may write. A value holds letters, digits, dash and space.
 // An <a> is allowed only with an http(s) href (richInline); a code box brings pre and button.
 const TAG = /<(\/?)(div|span|strong|code|table|thead|tbody|tr|th|td|ul|ol|li|pre|button|a)((?: (?:class|role|aria-level|aria-label|aria-hidden|aria-expanded|tabindex|scope|type|target|rel|data-lines|data-code-key)="[A-Za-z0-9 _-]*"| href="https?:\/\/[^"<>\s]*")*)>/g;
-const ENTITIES = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"' };
+const ENTITIES = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'" };
 
 /**
  * The strict check behind every safety test. All allowed tags are cut out; what is left is text,
@@ -86,27 +87,27 @@ const ENTITIES = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"' };
  */
 function assertSafeMarkup(html, label = '') {
   const stack = [];
-  html.replace(TAG, (whole, closing, name) => {
+  html.replaceAll(TAG, (whole, closing, name) => {
     if (closing) assert.equal(stack.pop(), name, `${label}: </${name}> closes the wrong tag in ${html.slice(0, 200)}`);
     else stack.push(name);
     return '';
   });
   assert.deepEqual(stack, [], `${label}: unclosed tags in ${html.slice(0, 200)}`);
-  const text = html.replace(TAG, '');
+  const text = html.replaceAll(TAG, '');
   assert.ok(!/[<>"]/.test(text), `${label}: a raw < > or quote in the text of ${html.slice(0, 300)}`);
   for (const match of text.matchAll(/&/g)) {
-    assert.ok(/^&(amp|lt|gt|quot);/.test(text.slice(match.index)), `${label}: a raw & at ${match.index} in ${text.slice(Math.max(0, match.index - 20), match.index + 20)}`);
+    assert.ok(/^&(amp|lt|gt|quot|#39);/.test(text.slice(match.index)), `${label}: a raw & at ${match.index} in ${text.slice(Math.max(0, match.index - 20), match.index + 20)}`);
   }
 }
 
 /** The text a reader sees: the tags cut out, the four entities turned back. */
 function visibleText(html) {
-  const decode = (text) => text.replace(TAG, '').replace(/&(amp|lt|gt|quot);/g, (entity) => ENTITIES[entity]);
+  const decode = (text) => text.replaceAll(TAG, '').replaceAll(/&(amp|lt|gt|quot|#39);/g, (entity) => ENTITIES[entity]);
   // The buttons of a code box (Copy, Show all) are the panel's words, not the model's. A markdown
   // link shows its label; its address is part of what the model wrote, so it is counted too.
   return decode(html
-    .replace(/<button [^>]*>[^<]*<\/button>/g, '')
-    .replace(/<a [^>]*href="([^"]*)"[^>]*>(.*?)<\/a>/g, (whole, href, label) => (decode(label) === decode(href) ? label : `${label} ${href}`)));
+    .replaceAll(/<button [^>]*>[^<]*<\/button>/g, '')
+    .replaceAll(/<a [^>]*href="([^"]*)"[^>]*>(.*?)<\/a>/g, (whole, href, label) => (decode(label) === decode(href) ? label : `${label} ${href}`)));
 }
 
 function alphanumerics(text) {
@@ -269,7 +270,7 @@ function generatedPlain(total) {
     '<b>html-looking</b>', 'a < b > c', '&amp; & "q"', '[l](javascript:x)', 'http://a.test/x?y=1&z=2',
     '---', '***', '* * *', '- - -', '-', '- ', ' ', '   ', 'end.', 'Größe für Lieferung', '🙂 emoji', '`code`'
   ];
-  const random = mulberry32(20260930);
+  const random = mulberry32(20_260_930);
   const out = [];
   let attempts = 0;
   while (out.length < total && attempts < total * 20) {
@@ -311,16 +312,16 @@ test('differential: the rewritten bullet scan is the old regex on random text, q
   const alphabet = [' ', ' ', '\n', '\n', '\r', '\r\n', '\t', '\u2028', '\u2029', '\u00a0', '\u3000', '\ufeff', '-', '-', '*', '*', 'a', 'b', '1', '•', '<', '$'];
   const random = mulberry32(7);
   const regex = /^[\s]*[-*]\s+(.*)$/gm;
-  for (let i = 0; i < 40000; i++) {
+  for (let i = 0; i < 40_000; i++) {
     const length = Math.floor(random() * 28);
     let text = '';
     for (let j = 0; j < length; j++) text += alphabet[Math.floor(random() * alphabet.length)];
-    assert.equal(legacyBullets(text), text.replace(regex, '• $1'), JSON.stringify(text));
+    assert.equal(legacyBullets(text), text.replaceAll(regex, '• $1'), JSON.stringify(text));
   }
 });
 
 test('differential: random text from markdown-looking pieces is the old output whenever it has no heading or table', () => {
-  const pieces = ['#', '# ', '##', ' ', '\t', '|', '\\|', '---', '|---|', ':-:', '- ', '* ', '• ', '1. ', '**', '*', '<', '>', '"', '&', 'a', 'word', '7', '\n', '\n', '\n', '\n\n', '\r\n', '[x](y)', '`'];
+  const pieces = ['#', '# ', '##', ' ', '\t', '|', String.raw`\|`, '---', '|---|', ':-:', '- ', '* ', '• ', '1. ', '**', '*', '<', '>', '"', '&', 'a', 'word', '7', '\n', '\n', '\n', '\n\n', '\r\n', '[x](y)', '`'];
   const random = mulberry32(99);
   let plain = 0;
   for (let i = 0; i < 6000; i++) {
@@ -335,7 +336,7 @@ test('differential: random text from markdown-looking pieces is the old output w
 });
 
 test('falsy and non-string input behaves as before', () => {
-  for (const value of [undefined, null, '', 0, false, NaN]) assert.equal(formatMarkdownText(value), oldFormatMarkdownText(value));
+  for (const value of [undefined, null, '', 0, false, Number.NaN]) assert.equal(formatMarkdownText(value), oldFormatMarkdownText(value));
   for (const value of [5, 12.5, true, ['a', 'b'], { toString: () => '- x **y**' }]) {
     assert.equal(formatMarkdownText(value), oldFormatMarkdownText(value));
   }
@@ -387,7 +388,7 @@ test('the incident answer: headings, lists that hang, and a real table', () => {
   assert.equal(count(html, '<table class="md-table">'), 1);
   assert.equal(count(html, '<tr>'), 3, 'the header row and two body rows');
   assert.ok(!html.includes('##') && !html.includes('|---'), 'no raw markdown left');
-  assert.ok(html.includes(`<span class="md-li-text"><strong>URL</strong>: <a class="md-link" href="${URL_A.replace(/&/g, '&amp;')}" target="_blank" rel="noopener noreferrer">${URL_A.replace(/&/g, '&amp;')}</a></span>`), 'the long URL is a link that opens in a new tab');
+  assert.ok(html.includes(`<span class="md-li-text"><strong>URL</strong>: <a class="md-link" href="${URL_A.replaceAll('&', '&amp;')}" target="_blank" rel="noopener noreferrer">${URL_A.replaceAll('&', '&amp;')}</a></span>`), 'the long URL is a link that opens in a new tab');
   // A short cell is kept on one line (md-nw); the long delivery text wraps at its spaces.
   assert.ok(html.includes('<td class="md-nw">shop-a.test</td><td class="md-nw">1.389,00 EUR</td><td class="md-nw">6,90 EUR</td><td>Lieferung in 3-4 Werktagen</td>'));
   assert.ok(html.includes('<th class="md-nw" scope="col">Shipping</th>'));
@@ -430,12 +431,12 @@ test('an escaped pipe stays in its cell; an unescaped one splits, also inside ba
   const html = formatMarkdownText('| a \\| b | c |\n|---|---|\n| x \\| y | z |');
   assert.ok(html.includes('<th class="md-nw" scope="col">a | b</th><th class="md-nw" scope="col">c</th>'));
   assert.ok(html.includes('<td class="md-nw">x | y</td><td class="md-nw">z</td>'));
-  assert.deepEqual(splitTableRow('| a \\| b | c |'), ['a | b', 'c']);
+  assert.deepEqual(splitTableRow(String.raw`| a \| b | c |`), ['a | b', 'c']);
   assert.deepEqual(splitTableRow('a|b|c'), ['a', 'b', 'c']);
   assert.deepEqual(splitTableRow('| a || c |'), ['a', '', 'c']);
-  assert.deepEqual(splitTableRow('| a | b \\|'), ['a', 'b |'], 'an escaped last pipe is content, not the closing pipe');
-  assert.deepEqual(splitTableRow('\\|\\|'), ['||']);
-  assert.deepEqual(splitTableRow('a\\||b'), ['a|', 'b']);
+  assert.deepEqual(splitTableRow(String.raw`| a | b \|`), ['a', 'b |'], 'an escaped last pipe is content, not the closing pipe');
+  assert.deepEqual(splitTableRow(String.raw`\|\|`), ['||']);
+  assert.deepEqual(splitTableRow(String.raw`a\||b`), ['a|', 'b']);
   assert.deepEqual(splitTableRow('|'), ['']);
   // GitHub splits at a pipe inside a code span as well: a model that wants the pipe has to escape it.
   const code = formatMarkdownText('| cmd | note |\n|---|---|\n| `a|b` | ok |');
@@ -738,7 +739,7 @@ test('JSON is coloured: keys, strings, numbers and literals in spans, each escap
   const html = formatMarkdownText('```json\n{"name": "<a> & \\"b\\"", "n": -1.5e3, "ok": true, "none": null, "list": [1, "x"]}\n```');
   assertSafeMarkup(html);
   assert.ok(html.includes('<span class="tok-key">&quot;name&quot;</span>:'));
-  assert.ok(html.includes('<span class="tok-str">&quot;&lt;a&gt; &amp; \\&quot;b\\&quot;&quot;</span>'));
+  assert.ok(html.includes(String.raw`<span class="tok-str">&quot;&lt;a&gt; &amp; \&quot;b\&quot;&quot;</span>`));
   assert.ok(html.includes('<span class="tok-num">-1.5e3</span>'));
   assert.ok(html.includes('<span class="tok-lit">true</span>') && html.includes('<span class="tok-lit">null</span>'));
   // No language, but it parses: coloured too. A language that is not JSON: never.
@@ -767,7 +768,7 @@ test('a code box longer than 15 lines folds; unfolding is remembered across rend
 });
 
 test('a 1 MB JSON fence renders fast, and the second render comes from the cache', () => {
-  const data = JSON.stringify(Array.from({ length: 12000 }, (_, i) => ({ name: `Certificate ${i}`, issued: 'Oct 2026', url: `https://a.test/c/${i}`, n: i, ok: i % 2 === 0 })), null, 2);
+  const data = JSON.stringify(Array.from({ length: 12_000 }, (_, i) => ({ name: `Certificate ${i}`, issued: 'Oct 2026', url: `https://a.test/c/${i}`, n: i, ok: i % 2 === 0 })), null, 2);
   assert.ok(data.length > 1_000_000);
   const text = `\`\`\`json\n${data}\n\`\`\``;
   const first = timed(() => formatMarkdownText(text));
@@ -780,7 +781,7 @@ test('a 1 MB JSON fence renders fast, and the second render comes from the cache
 test('unbalanced and odd markdown neither throws nor breaks the markup', () => {
   const odd = [
     '# ', '#', '##', '|', '||', '|||', '| | |\n|-|-|', '|\n|-|', '| a\n|---', 'a |\n--|', '| a |\n|---|\n|', '| a |\n|---|\n\\|',
-    '**', '****', '** **', '**a', 'a**', '**a** **b', '\\', '\\\\|', '\\|\\|\\|', ':--:', '|:-:|\n|:-:|', '- ', '* ', '1.', '1. ', '1.\n2.',
+    '**', '****', '** **', '**a', 'a**', '**a** **b', '\\', String.raw`\\|`, String.raw`\|\|\|`, ':--:', '|:-:|\n|:-:|', '- ', '* ', '1.', '1. ', '1.\n2.',
     '# **unclosed', '# a | b\n|-|-|', '# t\n- **x', '# t\n|a|\n|-|\n|**b|', '`', '```', '# t\n```\n# in fence\n```', '\u0000', '\ud800', '\udc00x',
     '# ' + '#'.repeat(100), '#'.repeat(7) + ' x\n# y', '\r', '\r\r\n\n# t\r', '\u2028# t', '# t\u2028- a\u2029- b'
   ];
@@ -792,7 +793,7 @@ test('unbalanced and odd markdown neither throws nor breaks the markup', () => {
 });
 
 test('extremely long cells, headings and items keep the markup valid', () => {
-  const big = 'x'.repeat(200000);
+  const big = 'x'.repeat(200_000);
   for (const text of [
     `# ${big}`, `# t\n- ${big}`, `| a |\n|---|\n| ${big} |`, `| ${big} |\n|---|\n| 1 |`, `# t\n${big}`,
     `| a | b |\n|---|---|\n| ${big} | ${big} |`
@@ -805,14 +806,14 @@ test('extremely long cells, headings and items keep the markup valid', () => {
 
 // Random documents built from markdown pieces and attack pieces: the two properties that matter most, on all of them.
 const FUZZ_PIECES = [
-  '#', '##', '###', '# ', '## ', ' ', '  ', '\t', '|', '|', '|', '\\|', '\\', '---', '-', '|---|---|', ':--:', '--:', '- ', '* ', '• ', '1. ', '2) ', '**', '*',
+  '#', '##', '###', '# ', '## ', ' ', '  ', '\t', '|', '|', '|', String.raw`\|`, '\\', '---', '-', '|---|---|', ':--:', '--:', '- ', '* ', '• ', '1. ', '2) ', '**', '*',
   '<', '>', '"', "'", '&', '&lt;', '&amp;', '`', 'a', 'B', '7', 'word', 'prices', '<script>alert(1)</script>', '<img src=x onerror=alert(1)>',
   'javascript:alert(1)', '[x](javascript:alert(1))', 'http://a.test/x?y=1&z=2', '\n', '\n', '\n', '\n\n', '\r\n', '\u2028', '\u00a0',
   '| a | b |\n|---|---|\n| 1 | 2 |\n', '| a |\n|:-:|\n', 'x | y\n--|--\n1 | 2\n', '## Title\n', '- item\n  more\n'
 ];
 
 test('fuzz: 8000 random documents are safe, lose nothing, and are the old output when they have no heading or table', () => {
-  const random = mulberry32(31337);
+  const random = mulberry32(31_337);
   let blocks = 0;
   let plain = 0;
   for (let i = 0; i < 8000; i++) {
@@ -851,24 +852,24 @@ test('a 500-row table renders fast, and so does a 5000-row one', () => {
 
 test('a line of 50 000 characters renders fast, whatever it is made of, alone and inside a document with blocks', () => {
   const shapes = {
-    letters: 'a'.repeat(50000),
-    words: 'word '.repeat(10000),
+    letters: 'a'.repeat(50_000),
+    words: 'word '.repeat(10_000),
     bold: '**x** '.repeat(8000),
-    openBold: '**a '.repeat(12500),
-    stars: '*'.repeat(50000),
-    spaces: `${' '.repeat(50000)}x`,
-    pipes: '|'.repeat(50000),
-    pipeCells: '| a '.repeat(12500),
-    escapedPipes: '\\|'.repeat(25000),
-    hashes: '#'.repeat(50000),
-    hashWords: `# ${'x '.repeat(25000)}`,
-    hashTail: `# a${' '.repeat(25000)}b${'#'.repeat(25000)}`,
-    dashes: '-'.repeat(50000),
-    dashSpace: '- '.repeat(25000),
-    numbers: '1. '.repeat(16000),
-    colons: ':-'.repeat(25000),
-    tags: '<b>'.repeat(16000),
-    ampersands: '&'.repeat(50000)
+    openBold: '**a '.repeat(12_500),
+    stars: '*'.repeat(50_000),
+    spaces: `${' '.repeat(50_000)}x`,
+    pipes: '|'.repeat(50_000),
+    pipeCells: '| a '.repeat(12_500),
+    escapedPipes: String.raw`\|`.repeat(25_000),
+    hashes: '#'.repeat(50_000),
+    hashWords: `# ${'x '.repeat(25_000)}`,
+    hashTail: `# a${' '.repeat(25_000)}b${'#'.repeat(25_000)}`,
+    dashes: '-'.repeat(50_000),
+    dashSpace: '- '.repeat(25_000),
+    numbers: '1. '.repeat(16_000),
+    colons: ':-'.repeat(25_000),
+    tags: '<b>'.repeat(16_000),
+    ampersands: '&'.repeat(50_000)
   };
   for (const [name, line] of Object.entries(shapes)) {
     for (const [where, wrap] of [
@@ -891,12 +892,12 @@ test('the legacy path is fast on long runs of blank lines (the old regex took al
   // Each expected output is what the old regex makes of it, worked out by hand: a run of blank lines is kept,
   // and a bullet after it eats the blank lines in front of it (the quirk the rewrite keeps).
   const cases = [
-    ['\n'.repeat(50000), '\n'.repeat(50000)],
-    [' \n'.repeat(25000), ' \n'.repeat(25000)],
-    ['\r\n'.repeat(25000), '\r\n'.repeat(25000)],
-    [`${'\n'.repeat(50000)}- x`, '• x'],
-    [`- a${'\n'.repeat(50000)}- b`, '• a\n• b'],
-    [`${'\t\n'.repeat(25000)}* z`, '• z']
+    ['\n'.repeat(50_000), '\n'.repeat(50_000)],
+    [' \n'.repeat(25_000), ' \n'.repeat(25_000)],
+    ['\r\n'.repeat(25_000), '\r\n'.repeat(25_000)],
+    [`${'\n'.repeat(50_000)}- x`, '• x'],
+    [`- a${'\n'.repeat(50_000)}- b`, '• a\n• b'],
+    [`${'\t\n'.repeat(25_000)}* z`, '• z']
   ];
   for (const [text, expected] of cases) {
     const run = timed(() => formatMarkdownText(text));
@@ -910,12 +911,12 @@ test('the legacy path is fast on long runs of blank lines (the old regex took al
 });
 
 test('a document with 20 000 short lines, and one with 20 000 list items, render fast', () => {
-  const lines = timed(() => formatMarkdownText(`# t\n${Array.from({ length: 20000 }, (_, i) => `line ${i}`).join('\n')}`));
+  const lines = timed(() => formatMarkdownText(`# t\n${Array.from({ length: 20_000 }, (_, i) => `line ${i}`).join('\n')}`));
   assert.ok(lines.ms < FAST_MS, `${lines.ms.toFixed(1)} ms`);
-  const items = timed(() => formatMarkdownText(`# t\n${Array.from({ length: 20000 }, (_, i) => `- item **${i}**`).join('\n')}`));
-  assert.equal(count(items.result, '<li '), 20000);
+  const items = timed(() => formatMarkdownText(`# t\n${Array.from({ length: 20_000 }, (_, i) => `- item **${i}**`).join('\n')}`));
+  assert.equal(count(items.result, '<li '), 20_000);
   assert.ok(items.ms < FAST_MS, `${items.ms.toFixed(1)} ms`);
-  const plain = timed(() => formatMarkdownText(Array.from({ length: 20000 }, (_, i) => `- item **${i}**`).join('\n')));
+  const plain = timed(() => formatMarkdownText(Array.from({ length: 20_000 }, (_, i) => `- item **${i}**`).join('\n')));
   assert.ok(plain.ms < FAST_MS, `${plain.ms.toFixed(1)} ms`);
 });
 
@@ -930,7 +931,7 @@ assert.ok(markdownStylesStart >= 0 && markdownStylesEnd > markdownStylesStart, '
 const MD_CSS = CSS.slice(markdownStylesStart, markdownStylesEnd);
 
 function ruleOf(selector) {
-  const match = MD_CSS.replace(/\/\*[^]*?\*\//g, '').match(new RegExp(`(?:^|\\})\\s*${selector.replace(/[.*+?^${}()|[\]\\>]/g, '\\$&')}\\s*\\{([^}]*)\\}`));
+  const match = MD_CSS.replaceAll(/\/\*[^]*?\*\//g, '').match(new RegExp(`(?:^|\\})\\s*${selector.replaceAll(/[.*+?^${}()|[\]\\>]/g, String.raw`\$&`)}\\s*\\{([^}]*)\\}`));
   assert.ok(match, `no rule for ${selector}`);
   return match[1];
 }
@@ -983,7 +984,7 @@ test('a list hangs: the bullet is its own column and the text column is what wra
 });
 
 test('headings are modest: nothing above 14px, and the sizes do not grow from level 4 on', () => {
-  const size = (level) => parseFloat(MD_CSS.match(new RegExp(`\\.md-h${level}(?:, \\.md-h\\d)* \\{ font-size: ([\\d.]+)px; \\}`))[1]);
+  const size = (level) => Number.parseFloat(MD_CSS.match(new RegExp(`\\.md-h${level}(?:, \\.md-h\\d)* \\{ font-size: ([\\d.]+)px; \\}`))[1]);
   const sizes = [1, 2, 3, 4].map(size);
   assert.deepEqual(sizes, [14, 13, 12.5, 12]);
   assert.ok(Math.max(...sizes) <= 14);

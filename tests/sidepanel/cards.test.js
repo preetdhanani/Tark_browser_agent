@@ -92,7 +92,7 @@ test('cards: an execute_js card shows the full code, escaped, in a scrollable mo
   assert.ok(html.includes('Run script on this page'), 'own title');
   assert.ok(!html.includes('Personal Data Entry'), 'not the form title');
   assert.ok(html.includes('<pre class="confirm-code"><code>'), 'code block');
-  const escaped = code.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  const escaped = code.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll('\'', '&#39;');
   assert.ok(html.includes(escaped), 'the whole code, escaped');
   assert.ok(!html.includes('<img src=x'), 'no raw markup from the code');
   assert.ok(!html.includes('</pre><b>'), 'the code cannot close its block');
@@ -121,7 +121,7 @@ test('cards: a type card shows the full typed text, the element label, and where
     reason: 'Typing personal data into an address input field.',
     detail: { verb: 'type', typedText: text, formActionHost: 'forms.other-site.test' },
   });
-  assert.ok(html.includes(text.replace(/</g, '&lt;').replace(/>/g, '&gt;')), 'the full typed text, escaped');
+  assert.ok(html.includes(text.replaceAll('<', '&lt;').replaceAll('>', '&gt;')), 'the full typed text, escaped');
   assert.ok(!html.includes('<b>not bold</b>'), 'typed text is not markup');
   assert.ok(html.includes('Address'), 'element label');
   assert.ok(html.includes('forms.other-site.test'), 'form action host');

@@ -109,7 +109,7 @@ test('simplify-duplicate-log-restore: logsRestored() only resolves after the sto
   let resolved = false;
   Logger.logsRestored().then(() => { resolved = true; });
 
-  await new Promise((r) => setTimeout(r, 20));
+  await new Promise((r) => { setTimeout(r, 20); });
   assert.equal(resolved, false,
     'logsRestored() must still be pending while the storage read is in flight');
 

@@ -1,33 +1,32 @@
 
+import type { JsonObject, JsonValue } from '../../shared/json.ts';
 import type { EndReason, HistoryEntry } from '../types.ts';
 
 export interface ToolCallInput {
   name: string;
-  args: Record<string, any>;
+  args: JsonObject;
 }
 
-export function mapToolToAction(name: string, args: Record<string, any> | null): Record<string, unknown> | null {
+export function mapToolToAction(name: string, args: JsonObject | null): JsonObject | null {
   const a = args || {};
   switch (name) {
-    case 'read_page':
-      return {
-        action: 'read_page',
-        ...(Number.isInteger(a.part) && a.part > 1 ? { part: a.part } : {}),
-        ...(a.element_id !== undefined && a.element_id !== null ? { element_id: a.element_id } : {})
-      };
+    case 'read_page': {
+      const out: JsonObject = { action: 'read_page' };
+      if (typeof a.part === 'number' && Number.isInteger(a.part) && a.part > 1) out.part = a.part;
+      if (a.element_id !== undefined && a.element_id !== null) out.element_id = a.element_id;
+      return out;
+    }
     case 'get_page_elements':
       return { action: 'get_page_elements' };
     case 'find':
       return { action: 'find_elements', query: a.query };
     case 'click': {
-      const base = a.x !== undefined && a.y !== undefined
+      const out: JsonObject = a.x !== undefined && a.y !== undefined
         ? { action: 'click', x: a.x, y: a.y }
         : { action: 'click', element_id: a.element_id };
-      return {
-        ...base,
-        ...(a.button === 'right' ? { button: 'right' } : {}),
-        ...(a.click_count === 2 || a.click_count === 3 ? { click_count: a.click_count } : {})
-      };
+      if (a.button === 'right') out.button = 'right';
+      if (a.click_count === 2 || a.click_count === 3) out.click_count = a.click_count;
+      return out;
     }
     case 'hover':
       return a.x !== undefined && a.y !== undefined
@@ -36,24 +35,26 @@ export function mapToolToAction(name: string, args: Record<string, any> | null):
     case 'take_screenshot':
       return { action: 'take_screenshot' };
     case 'type': {
-      const modePart = a.mode === 'append' || a.mode === 'insert' ? { mode: a.mode } : {};
-      return a.element_id !== undefined && a.element_id !== null
-        ? { action: 'type', element_id: a.element_id, text: a.text, ...modePart }
-        : { action: 'type', text: a.text, ...modePart };
+      const out: JsonObject = a.element_id !== undefined && a.element_id !== null
+        ? { action: 'type', element_id: a.element_id, text: a.text }
+        : { action: 'type', text: a.text };
+      if (a.mode === 'append' || a.mode === 'insert') out.mode = a.mode;
+      return out;
     }
     case 'press_key':
       return Array.isArray(a.modifiers) && a.modifiers.length
         ? { action: 'press_key', key: a.key, modifiers: a.modifiers }
         : { action: 'press_key', key: a.key };
     case 'scroll': {
-      const pagesPart = (a.direction === 'up' || a.direction === 'down') && Number.isInteger(a.pages) && a.pages > 1
-        ? { pages: Math.min(5, a.pages) }
-        : {};
-      return a.element_id !== undefined && a.element_id !== null
-        ? { action: 'scroll', direction: a.direction, element_id: a.element_id, ...pagesPart }
+      const out: JsonObject = a.element_id !== undefined && a.element_id !== null
+        ? { action: 'scroll', direction: a.direction, element_id: a.element_id }
         : a.x !== undefined && a.y !== undefined
-          ? { action: 'scroll', direction: a.direction, x: a.x, y: a.y, ...pagesPart }
-          : { action: 'scroll', direction: a.direction, ...pagesPart };
+          ? { action: 'scroll', direction: a.direction, x: a.x, y: a.y }
+          : { action: 'scroll', direction: a.direction };
+      if ((a.direction === 'up' || a.direction === 'down') && typeof a.pages === 'number' && Number.isInteger(a.pages) && a.pages > 1) {
+        out.pages = Math.min(5, a.pages);
+      }
+      return out;
     }
     case 'navigate':
       return { action: 'navigate', url: a.url };
@@ -69,13 +70,12 @@ export function mapToolToAction(name: string, args: Record<string, any> | null):
         : { action: 'close_tab' };
     case 'web_search':
       return { action: 'web_search', query: a.query };
-    case 'fetch_url':
-      return {
-        action: 'fetch_url',
-        url: a.url,
-        ...(Number.isInteger(a.part) && a.part > 1 ? { part: a.part } : {}),
-        ...(typeof a.query === 'string' && a.query.trim() ? { query: a.query } : {})
-      };
+    case 'fetch_url': {
+      const out: JsonObject = { action: 'fetch_url', url: a.url };
+      if (typeof a.part === 'number' && Number.isInteger(a.part) && a.part > 1) out.part = a.part;
+      if (typeof a.query === 'string' && a.query.trim()) out.query = a.query;
+      return out;
+    }
     case 'wait':
       return { action: 'wait', amount: a.amount };
     case 'go_back':
@@ -117,7 +117,7 @@ export function userGoalEntry(
 export function agentResponseEntry(
   step: number,
   thought: string,
-  action: Record<string, unknown> | null,
+  action: JsonObject | null,
   rawResponse: string,
   reasoning = ''
 ): HistoryEntry {
@@ -126,13 +126,16 @@ export function agentResponseEntry(
     : { type: 'agent_response', step, thought, action, rawResponse };
 }
 
-export function executionResultEntry(step: number, success: boolean, message: string, table?: any, label?: string): HistoryEntry {
-  const entry: any = success
+function makeExecutionResult(step: number, success: boolean, message: string, label?: string): Extract<HistoryEntry, { type: 'execution_result' }> {
+  const entry: Extract<HistoryEntry, { type: 'execution_result' }> = success
     ? { type: 'execution_result', step, success: true, message }
     : { type: 'execution_result', step, success: false, error: message };
-  if (table) entry.table = table;
   if (label) entry.label = label;
   return entry;
+}
+
+export function executionResultEntry(step: number, success: boolean, message: string, _table?: JsonValue, label?: string): HistoryEntry {
+  return makeExecutionResult(step, success, message, label);
 }
 
 export function elementRowLabel(line: string): string {
@@ -148,9 +151,12 @@ export function screenshotResultEntry(
   message: string,
   image?: { imageId: string; imageWidth: number; imageHeight: number }
 ): HistoryEntry {
-  const base = executionResultEntry(step, success, message);
-  if (!image) return base;
-  return { ...base, imageId: image.imageId, imageWidth: image.imageWidth, imageHeight: image.imageHeight } as HistoryEntry;
+  const entry = makeExecutionResult(step, success, message);
+  if (!image) return entry;
+  entry.imageId = image.imageId;
+  entry.imageWidth = image.imageWidth;
+  entry.imageHeight = image.imageHeight;
+  return entry;
 }
 
 export function errorEntry(content: string): HistoryEntry {
@@ -164,10 +170,10 @@ export function partialResultEntry(answer: string, reason: EndReason): HistoryEn
 }
 
 export type FinishOutcome = 'done' | 'partial' | 'blocked';
-export const FINISH_OUTCOMES: readonly FinishOutcome[] = ['done', 'partial', 'blocked'];
+export const FINISH_OUTCOMES: ReadonlyArray<FinishOutcome> = ['done', 'partial', 'blocked'];
 
-export function finishOutcomeOf(value: unknown): FinishOutcome | undefined {
-  return (FINISH_OUTCOMES as readonly unknown[]).includes(value) ? (value as FinishOutcome) : undefined;
+export function finishOutcomeOf(value: JsonValue | undefined): FinishOutcome | undefined {
+  return value === 'done' || value === 'partial' || value === 'blocked' ? value : undefined;
 }
 
 export interface FinishFile {
@@ -176,8 +182,8 @@ export interface FinishFile {
   content: string;
 }
 
-export function finishEntry(answer: string, evidence = '', table?: any, outcome?: FinishOutcome, files?: FinishFile[]): HistoryEntry {
-  const entry: any = evidence ? { type: 'finish', answer, evidence } : { type: 'finish', answer };
+export function finishEntry(answer: string, evidence = '', table?: JsonValue, outcome?: FinishOutcome, files?: Array<FinishFile>): HistoryEntry {
+  const entry: Extract<HistoryEntry, { type: 'finish' }> = evidence ? { type: 'finish', answer, evidence } : { type: 'finish', answer };
   if (table) entry.table = table;
   if (outcome) entry.outcome = outcome;
   if (files && files.length) entry.files = files.map((f) => ({ name: f.name, mime: f.mime, content: f.content }));

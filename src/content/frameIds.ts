@@ -3,12 +3,11 @@ import type { FrameShown } from './screenshotPrivacy.ts';
 
 const MAX_DEPTH = 32;
 
-// Content scripts have no frame-ID lookup API; window identity works across frame origins.
-export function framePathOf(win: Window | null | undefined): number[] | null {
+export function framePathOf(win: Window | null | undefined): Array<number> | null {
   if (!win) return null;
-  const path: number[] = [];
+  const path: Array<number> = [];
   try {
-    let w: any = win;
+    let w: Window = win;
     for (let depth = 0; w !== w.top; depth++) {
       if (depth >= MAX_DEPTH) return null;
       const parent = w.parent;
@@ -23,21 +22,21 @@ export function framePathOf(win: Window | null | undefined): number[] | null {
       path.unshift(index);
       w = parent;
     }
-  } catch (_) {
+  } catch {
     return null;
   }
   return path;
 }
 
-export function pathKey(path: number[]): string {
+export function pathKey(path: Array<number>): string {
   return path.join('.');
 }
 
 export function framePathKeyOf(frame: HTMLIFrameElement): string | null {
-  let view: Window | null = null;
+  let view: Window | null;
   try {
     view = frame.contentWindow;
-  } catch (_) {
+  } catch {
     view = null;
   }
   const path = framePathOf(view);

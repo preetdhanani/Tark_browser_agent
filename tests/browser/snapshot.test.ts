@@ -4,7 +4,7 @@ import { takeSnapshot, SnapshotError } from '../../src/background/browser/snapsh
 
 test('takeSnapshot - throws tab_gone on invalid or missing tabId', async () => {
   await assert.rejects(
-    async () => takeSnapshot(0 as any, {}, { isTabInScope: async () => true }),
+    async () => takeSnapshot(0, {}, { isTabInScope: async () => true }),
     (err: any) => err instanceof SnapshotError && /No target tab/.test(err.message)
   );
 });
@@ -76,7 +76,7 @@ test('takeSnapshot - captures snapshot successfully on first attempt', async () 
 test('takeSnapshot - performs injection fallback when primary attempt fails', async () => {
   const prevChrome = (globalThis as any).chrome;
   let attempts = 0;
-  const injectedFiles: string[][] = [];
+  const injectedFiles: Array<Array<string>> = [];
 
   (globalThis as any).chrome = {
     tabs: {
@@ -138,7 +138,7 @@ test('takeSnapshot - respects timeoutMs and AbortSignal cancellation and polls p
     );
 
     let sendCalls = 0;
-    const sleeps: number[] = [];
+    const sleeps: Array<number> = [];
     (globalThis as any).chrome = {
       tabs: {
         get: (id: number, cb: (tab: any) => void) => cb({ id, url: 'https://example.com', title: 'Example' }),

@@ -4,7 +4,7 @@ import { ActionExecutor } from '../../src/content/actionExecutor.ts';
 
 function createFakeDOM() {
   const elements = new Map<string, any>();
-  const appendedToBody: any[] = [];
+  const appendedToBody: Array<any> = [];
 
   const body: any = {
     appendChild: (el: any) => {
@@ -45,11 +45,6 @@ function createFakeDOM() {
     scrollY: 0,
     scrollX: 0
   };
-
-  class FakeMouseEvent {
-    type: string;
-    constructor(type: string) { this.type = type; }
-  }
 
   const executor = new ActionExecutor(document, window);
 
@@ -129,7 +124,7 @@ test('highlighting the same element twice restores the pre-highlight style, not 
 
   // After the timer, the element must be back to its ORIGINAL style - the
   // second call must not have captured the orange ring as the original.
-  await new Promise((resolve) => setTimeout(resolve, 1250));
+  await new Promise<void>((resolve) => { setTimeout(resolve, 1250); });
   assert.equal(el.style.outline, '1px solid blue');
   assert.equal(el.style.outlineOffset, '0px');
   assert.equal(el.style.transition, 'opacity 1s');

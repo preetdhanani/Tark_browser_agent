@@ -9,6 +9,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { isAllowedWarning, passes, ROOT, warningRecorder } from '../vite.config.mjs';
+import { checkWorkerSizeBudget, SW_MAX_BYTES } from '../scripts/sizeBudget.mjs';
 
 const PLUGIN = 'rolldown:vite-resolve';
 const SEE = 'See https://vite.dev/guide/troubleshooting.html#module-externalized-for-browser-compatibility for more details.';
@@ -69,5 +70,34 @@ test('every pass has its own recorder, and its config uses that recorder', () =>
   const all = passes();
   assert.ok(all.length >= 3);
   assert.equal(new Set(all.map((pass) => pass.warnings)).size, all.length);
-  for (const pass of all) assert.equal(pass.config.build.rolldownOptions.onLog, pass.warnings.onLog, `${pass.kind} ${pass.entry}`);
+  for (const pass of all) {
+    assert.equal(
+      Object.getOwnPropertyDescriptor(pass.config.build.rolldownOptions, 'onLog')?.value,
+      Object.getOwnPropertyDescriptor(pass.warnings, 'onLog')?.value,
+      `${pass.kind} ${pass.entry}`
+    );
+  }
+});
+
+test('a worker under the size budget passes', () => {
+  const result = checkWorkerSizeBudget(872_000);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.problems, []);
+  assert.match(result.detail, /851\.6 KB/);
+});
+
+test('a worker over the size budget fails with a clear budget problem', () => {
+  const result = checkWorkerSizeBudget(SW_MAX_BYTES + 100_000);
+  assert.equal(result.ok, false);
+  assert.equal(result.problems.length, 1);
+  assert.match(result.problems[0], /^background\/sw\.js is 1171\.9 KB, above the 1074\.2 KB worker size budget$/);
+});
+
+test('a missing or empty worker size fails cleanly', () => {
+  for (const size of [0, undefined, Number.NaN, Number.POSITIVE_INFINITY]) {
+    const result = checkWorkerSizeBudget(size);
+    assert.equal(result.ok, false);
+    assert.equal(result.detail, 'missing worker');
+    assert.deepEqual(result.problems, ['background/sw.js is missing or empty']);
+  }
 });

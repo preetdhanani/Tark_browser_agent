@@ -15,7 +15,7 @@ import type { PageSpec } from '../helpers/fakeDom.ts';
 
 const CHECKOUT_URL = 'https://shop.test/checkout';
 
-function checkoutPages(): PageSpec[] {
+function checkoutPages(): Array<PageSpec> {
   return [
     {
       url: CHECKOUT_URL,
@@ -60,7 +60,7 @@ test('the gate holds a high-risk submit click until the user approves it, then t
   // The click really dispatched: the fake page records the executed action.
   const click = rig.site?.actions.find((a) => a.payload?.action === 'click');
   assert.ok(click, 'the approved click ran on the page');
-  const finishRow = (done['history'] as any[]).find((row) => row.type === 'finish');
+  const finishRow = (done['history'] as Array<any>).find((row) => row.type === 'finish');
   assert.match(String(finishRow?.answer || ''), /approval/);
   rig.assertClean();
 });
@@ -82,7 +82,7 @@ test('a rejected confirmation refuses the action and the run ends without it', a
 
   const click = rig.site?.actions.find((a) => a.payload?.action === 'click');
   assert.equal(click, undefined, 'the declined click never dispatched');
-  const finishRow = (done['history'] as any[]).find((row) => row.type === 'finish');
+  const finishRow = (done['history'] as Array<any>).find((row) => row.type === 'finish');
   assert.match(String(finishRow?.answer || ''), /declined/i);
   rig.assertClean();
 });
@@ -111,16 +111,16 @@ test('a decline hands the run back to running, and a second gated action raises 
     'after the decline the run is running again while the later steps execute, not stuck in paused'
   );
 
-  const second = await rig.waitForStatus(100, 'paused', { maxPolls: 20000 });
+  const second = await rig.waitForStatus(100, 'paused', { maxPolls: 20_000 });
   const secondCard = second['pendingConfirm'];
   assert.ok(secondCard, 'the second gated action raises a new card instead of being refused silently');
   assert.notEqual(secondCard.id, firstCard.id, 'the new card is bound to its own action');
 
   await rig.send({ action: 'CONFIRM_ACTION', tabId: 100, payload: { decision: 'approve' } });
-  const done = await rig.waitForStatus(100, 'idle', { maxPolls: 20000 });
+  const done = await rig.waitForStatus(100, 'idle', { maxPolls: 20_000 });
   const clicks = (rig.site?.actions ?? []).filter((a) => a.payload?.action === 'click');
   assert.equal(clicks.length, 1, 'only the approved click dispatched');
-  const finishRow = (done['history'] as any[]).find((row) => row.type === 'finish');
+  const finishRow = (done['history'] as Array<any>).find((row) => row.type === 'finish');
   assert.ok(finishRow, 'the run finished after the second approval');
   rig.assertClean();
 });
@@ -141,14 +141,14 @@ test('an approve with remember:site lets the next gated action on the same origi
   const approved = await rig.send({ action: 'CONFIRM_ACTION', tabId: 100, payload: { decision: 'approve', remember: 'site' } });
   assert.equal(approved?.success, true);
 
-  const done = await rig.waitForStatus(100, 'idle', { maxPolls: 100000 });
+  const done = await rig.waitForStatus(100, 'idle', { maxPolls: 100_000 });
   // One card in the whole run: the decision broadcast itself still shows the card it decided
   // (the row and the status change in one sweep), so the cards are told apart by their ids.
   const cardIds = new Set(panel.states().map((s) => s['pendingConfirm']?.id).filter(Boolean));
   assert.equal(cardIds.size, 1, 'no second card is raised for the remembered origin');
   const clicks = (rig.site?.actions ?? []).filter((a) => a.payload?.action === 'click');
   assert.equal(clicks.length, 2, 'both gated clicks dispatched under the one approval');
-  const review = (done['history'] as any[]).find((row) => row.type === 'confirm_review');
+  const review = (done['history'] as Array<any>).find((row) => row.type === 'confirm_review');
   assert.deepEqual(
     { decision: review?.decision, remembered: review?.remembered },
     { decision: 'approved', remembered: true },

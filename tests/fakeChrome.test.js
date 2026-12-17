@@ -230,14 +230,15 @@ test('the proxy does not throw for await, JSON.stringify, util.inspect, string c
   const fc = fakeChrome({ tabs: true, storage: true, runtime: true, alarms: true });
   const { chrome } = fc;
   // await: `then` is not there, so the object is not treated as a promise
-  assert.equal(await chrome, chrome);
-  assert.equal(await chrome.tabs, chrome.tabs);
+  assert.equal(await Promise.resolve(chrome), chrome);
+  assert.equal(await Promise.resolve(chrome.tabs), chrome.tabs);
   assert.equal(await Promise.resolve(chrome.storage.session), chrome.storage.session);
   // JSON.stringify: toJSON is not there, functions are skipped
   assert.doesNotThrow(() => JSON.stringify(chrome));
-  const json = JSON.parse(JSON.stringify(chrome));
+  const serialized = JSON.stringify(chrome);
+  const json = JSON.parse(serialized);
   assert.equal(json.tabs.TAB_ID_NONE, -1);
-  assert.equal(json.storage.local.QUOTA_BYTES, 10485760);
+  assert.equal(json.storage.local.QUOTA_BYTES, 10_485_760);
   // util.inspect / console.log / %o: a short description, no dump, no throw
   assert.match(util.inspect(chrome), /^FakeChrome chrome \{ runtime, tabs, alarms, storage \}$/);
   assert.match(util.inspect(chrome.tabs), /^FakeChrome chrome\.tabs \{/);
@@ -302,11 +303,12 @@ test('calls: callsTo() filters by API, resetCalls() empties the same array', asy
 
 test('calls: the recorded args are copies made at call time; functions are kept as they are', async () => {
   const fc = fakeChrome({ scripting: { executeScript: [null] }, tabs: { list: [{ id: 1 }] } });
-  const options = { target: { tabId: 1 }, func: function marker() {}, args: [{ deep: 1 }] };
+  function marker() {}
+  const options = { target: { tabId: 1 }, func: marker, args: [{ deep: 1 }] };
   await fc.chrome.scripting.executeScript(options);
   options.args[0].deep = 999;
   assert.equal(fc.calls[0].args[0].args[0].deep, 1);
-  assert.equal(fc.calls[0].args[0].func, options.func);
+  assert.equal(fc.calls[0].args[0].func, marker);
 });
 
 test('calls: addListener and removeListener are calls too', () => {
@@ -357,15 +359,15 @@ test('call styles: the same answer as a promise or in a callback, and the callba
     [c.action.getBadgeText, [{}]],
     [c.declarativeNetRequest.getSessionRules, []],
     [c.declarativeNetRequest.getDynamicRules, []],
-    [c.storage.local.get, [null]],
-    [c.storage.session.getKeys, []],
+    [(...a) => c.storage.local.get(...a), [null]],
+    [(...a) => c.storage.session.getKeys(...a), []],
     [c.runtime.getPlatformInfo, []],
   ];
   for (const [fn, args] of cases) {
     const promise = fn(...args);
     assert.ok(promise instanceof Promise, `${fn.name || 'call'} returns a promise without a callback`);
     const viaPromise = await promise;
-    const seen = await new Promise((resolve) => assert.equal(fn(...args, (value) => resolve(value)), undefined));
+    const seen = await new Promise((resolve) => { assert.equal(fn(...args, (value) => resolve(value)), undefined); });
     assert.deepEqual(seen, viaPromise);
   }
 });
@@ -379,18 +381,18 @@ test('call styles: an API with no result calls its callback with no arguments at
     declarativeNetRequest: true,
   });
   const c = fc.chrome;
-  const callbackArgs = (fn, ...args) => new Promise((resolve) => fn(...args, (...seen) => resolve(seen)));
+  const callbackArgs = (fn, args) => new Promise((resolve) => { fn(...args, (...seen) => resolve(seen)); });
   const cases = [
-    ['storage.local.set', c.storage.local.set, [{ a: 1 }]],
-    ['storage.local.remove', c.storage.local.remove, ['a']],
-    ['storage.session.clear', c.storage.session.clear, []],
-    ['tabs.remove', c.tabs.remove, [2]],
-    ['sidePanel.setOptions', c.sidePanel.setOptions, [{ enabled: true }]],
-    ['action.setBadgeText', c.action.setBadgeText, [{ text: 'ON' }]],
-    ['declarativeNetRequest.updateSessionRules', c.declarativeNetRequest.updateSessionRules, [{ addRules: [] }]],
+    { name: 'storage.local.set', fn: (...a) => c.storage.local.set(...a), args: [{ a: 1 }] },
+    { name: 'storage.local.remove', fn: (...a) => c.storage.local.remove(...a), args: ['a'] },
+    { name: 'storage.session.clear', fn: (...a) => c.storage.session.clear(...a), args: [] },
+    { name: 'tabs.remove', fn: c.tabs.remove, args: [2] },
+    { name: 'sidePanel.setOptions', fn: c.sidePanel.setOptions, args: [{ enabled: true }] },
+    { name: 'action.setBadgeText', fn: c.action.setBadgeText, args: [{ text: 'ON' }] },
+    { name: 'declarativeNetRequest.updateSessionRules', fn: c.declarativeNetRequest.updateSessionRules, args: [{ addRules: [] }] },
   ];
-  for (const [name, fn, args] of cases) {
-    assert.deepEqual(await callbackArgs(fn, ...args), [], `${name}: the callback gets zero arguments`);
+  for (const { name, fn, args } of cases) {
+    assert.deepEqual(await callbackArgs(fn, args), [], `${name}: the callback gets zero arguments`);
   }
   // Chrome runs a callback with no arguments for these. Code that checks arguments.length, or that
   // takes (result) and tests `=== undefined`, sees a difference between [] and [undefined].
@@ -403,12 +405,12 @@ test('lastError: a failing call rejects, or sets runtime.lastError only while it
   assert.equal(chrome.runtime.lastError, undefined, 'the promise style never sets lastError');
 
   const seen = [];
-  await new Promise((resolve) =>
+  await new Promise((resolve) => {
     chrome.tabs.get(404, (...args) => {
       seen.push({ args, message: chrome.runtime.lastError?.message });
       resolve();
-    })
-  );
+    });
+  });
   assert.deepEqual(seen, [{ args: [], message: 'No tab with id: 404.' }]);
   assert.equal(chrome.runtime.lastError, undefined, 'and it is gone again after the callback');
   assert.deepEqual(fc.uncheckedLastErrors, []);
@@ -584,7 +586,7 @@ test('tabs.create: background tab, other window, index, opener, and a bare creat
 
 test('tabs.create: the callback style gets the tab', async () => {
   const fc = fakeChrome({ tabs: true });
-  const { args } = await new Promise((resolve) => fc.chrome.tabs.create({ url: 'https://x.test/' }, (...a) => resolve({ args: a })));
+  const { args } = await new Promise((resolve) => { fc.chrome.tabs.create({ url: 'https://x.test/' }, (...a) => resolve({ args: a })); });
   assert.equal(args[0].pendingUrl, 'https://x.test/');
 });
 
@@ -790,7 +792,7 @@ test('dom: the callback style, options, and a message that has crossed JSON', as
     dom: { 1: { EXECUTE_ACTION: (message, sender) => { seen.push({ message, sender }); return { success: true }; } } },
   });
   const message = { action: 'EXECUTE_ACTION', payload: { keep: 1, drop: undefined, when: new Date(0) } };
-  const { args } = await new Promise((resolve) => fc.chrome.tabs.sendMessage(1, message, { frameId: 0 }, (...a) => resolve({ args: a })));
+  const { args } = await new Promise((resolve) => { fc.chrome.tabs.sendMessage(1, message, { frameId: 0 }, (...a) => resolve({ args: a })); });
   assert.deepEqual(args, [{ success: true }]);
   assert.deepEqual(seen[0].message, { action: 'EXECUTE_ACTION', payload: { keep: 1, when: '1970-01-01T00:00:00.000Z' } });
   assert.equal(seen[0].sender.id, fc.chrome.runtime.id);
@@ -818,7 +820,7 @@ test('dom: a tab without a content script fails like Chrome, and so does a tab t
 
 test('dom: through the callback style the failure is lastError', async () => {
   const fc = fakeChrome({ tabs: { list: [{ id: 2 }] }, dom: true });
-  const seen = await new Promise((resolve) => fc.chrome.tabs.sendMessage(2, { action: 'PING' }, (...args) => resolve({ args, message: fc.chrome.runtime.lastError?.message })));
+  const seen = await new Promise((resolve) => { fc.chrome.tabs.sendMessage(2, { action: 'PING' }, (...args) => resolve({ args, message: fc.chrome.runtime.lastError?.message })); });
   assert.deepEqual(seen, { args: [], message: NO_RECEIVER });
 });
 
@@ -1013,11 +1015,11 @@ test('storage: `true` gives a private store, and options configure it (a small q
   const fc = fakeChrome({ storage: { session: { quotaBytes: 30 } } });
   assert.equal(fc.chrome.storage.session.QUOTA_BYTES, 30);
   await assert.rejects(fc.chrome.storage.session.set({ big: 'x'.repeat(50) }), { message: 'Session storage quota bytes exceeded. Values were not stored.' });
-  const seen = await new Promise((resolve) => fc.chrome.storage.session.set({ big: 'x'.repeat(50) }, (...args) => resolve({ args, message: fc.chrome.runtime.lastError?.message })));
+  const seen = await new Promise((resolve) => { fc.chrome.storage.session.set({ big: 'x'.repeat(50) }, (...args) => resolve({ args, message: fc.chrome.runtime.lastError?.message })); });
   assert.deepEqual(seen, { args: [], message: 'Session storage quota bytes exceeded. Values were not stored.' });
   assert.equal(fc.storage.session.bytesInUse(), 0);
-  assert.equal(fakeChrome({ storage: true }).storage.session.quotaBytes, 10485760);
-  assert.equal(fakeChrome({ storage: true }).chrome.storage.local.QUOTA_BYTES, 10485760);
+  assert.equal(fakeChrome({ storage: true }).storage.session.quotaBytes, 10_485_760);
+  assert.equal(fakeChrome({ storage: true }).chrome.storage.local.QUOTA_BYTES, 10_485_760);
 });
 
 test('storage: sync and managed are not there, and other members of an area say what fakeStorageSession implements', () => {
@@ -1072,7 +1074,7 @@ test('runtime: id, getURL, getManifest and getPlatformInfo', async () => {
 test('runtime.sendMessage from the code under test: no receiving end by default, or a scripted answer', async () => {
   const fc = fakeChrome({ runtime: true });
   await assert.rejects(fc.chrome.runtime.sendMessage({ type: 'STATE_UPDATE' }), { message: NO_RECEIVER });
-  const seen = await new Promise((resolve) => fc.chrome.runtime.sendMessage({ type: 'STATE_UPDATE' }, (...args) => resolve({ args, message: fc.chrome.runtime.lastError?.message })));
+  const seen = await new Promise((resolve) => { fc.chrome.runtime.sendMessage({ type: 'STATE_UPDATE' }, (...args) => resolve({ args, message: fc.chrome.runtime.lastError?.message })); });
   assert.deepEqual(seen, { args: [], message: NO_RECEIVER });
 
   const scripted = fakeChrome({ runtime: { sendMessage: (message) => ({ got: message.type }) } });
@@ -1244,7 +1246,7 @@ test('scripting.executeScript: a function sees the injection, an Error fails the
   assert.deepEqual(ok[0].result, { via: 'func' });
   assert.deepEqual(seen[0].args, ['a']);
   await assert.rejects(fc.chrome.scripting.executeScript({ target: { tabId: 1 }, files: ['content/content.js'] }), { message: 'Cannot access a chrome:// URL' });
-  const viaCallback = await new Promise((resolve) => fc.chrome.scripting.executeScript({ target: { tabId: 1 }, files: ['x.js'] }, (...args) => resolve({ args, message: fc.chrome.runtime.lastError?.message })));
+  const viaCallback = await new Promise((resolve) => { fc.chrome.scripting.executeScript({ target: { tabId: 1 }, files: ['x.js'] }, (...args) => resolve({ args, message: fc.chrome.runtime.lastError?.message })); });
   assert.deepEqual(viaCallback, { args: [], message: 'Cannot access a chrome:// URL' });
 });
 
@@ -1457,7 +1459,7 @@ test('declarativeNetRequest: dynamic and session rules, add and remove in one ca
 // ---------------------------------------------------------------------------------------------
 
 test('action: setBadgeText is recorded and readable per tab over a default; onClicked fires with the active tab', async () => {
-  const fc = twoWindows();
+  twoWindows();
   const fcAction = fakeChrome({ tabs: { list: [{ id: 1, url: 'https://a.test/' }] }, action: true });
   const { action } = fcAction.chrome;
   await action.setBadgeText({ text: 'ON' });
@@ -1532,7 +1534,7 @@ test('kill(): what the worker had queued never runs, further chrome.* calls thro
   fc.chrome.storage.local.set({ k: 'v' }).then(() => resolved++);
   fc.chrome.tabs.update(1, { url: 'https://x.test/' }, () => resolved++);
   fc.kill();
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  await new Promise((resolve) => { setTimeout(resolve, 50); });
   assert.equal(resolved, 0, 'no callback and no promise of the dead worker fires');
   assert.deepEqual(heard, [], 'no event either');
   assert.deepEqual(store.snapshot().local, { k: 'v' }, 'the storage write was applied at call time');

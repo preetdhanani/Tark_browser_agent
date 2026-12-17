@@ -10,21 +10,26 @@ import assert from 'node:assert/strict';
 import { fetchAvailableModels, getFallbackModels } from '../../src/background/llm/models.ts';
 import { jsonResponse, spyFetch } from '../helpers/llmWire.ts';
 
-interface CacheEntry { timestamp: number; models: string[] }
-let store: { models_cache?: Record<string, CacheEntry> };
+interface CacheEntry { timestamp: number; models: Array<string> }
+interface ModelsStore { models_cache?: Record<string, CacheEntry> }
+let store: ModelsStore;
 
 // Storage reads chrome.storage.local with callbacks, and only this key matters here.
-(globalThis as Record<string, unknown>).chrome = {
-  storage: {
-    local: {
-      get: (_keys: string[], callback: (result: typeof store) => void) => callback(structuredClone(store)),
-      set: (items: typeof store, callback?: () => void) => { Object.assign(store, structuredClone(items)); callback?.(); }
+Object.defineProperty(globalThis, 'chrome', {
+  value: {
+    storage: {
+      local: {
+        get: (_keys: Array<string>, callback: (result: ModelsStore) => void) => callback(structuredClone(store)),
+        set: (items: ModelsStore, callback?: () => void) => { Object.assign(store, structuredClone(items)); callback?.(); }
+      }
     }
-  }
-};
+  },
+  configurable: true,
+  writable: true
+});
 beforeEach(() => { store = {}; });
 
-const HOUR = 3600000;
+const HOUR = 3_600_000;
 
 test('a list from the provider is sorted, cached under provider_baseUrl_last6key, and served from the cache after that', async (t) => {
   const sent = spyFetch(t, () => jsonResponse({ data: [{ id: 'z-model' }, { id: 'a-model' }] }));
@@ -56,7 +61,7 @@ test('an entry older than an hour is not used', async (t) => {
   assert.deepEqual(await fetchAvailableModels(settings), ['fresh']);
   assert.equal(sent.length, 1);
 
-  store.models_cache = { openrouter_default_abcdef: { timestamp: Date.now() - HOUR + 60000, models: ['cached'] } };
+  store.models_cache = { openrouter_default_abcdef: { timestamp: Date.now() - HOUR + 60_000, models: ['cached'] } };
   assert.deepEqual(await fetchAvailableModels(settings), ['cached'], 'a fresh entry is used');
   assert.equal(sent.length, 1);
 });
@@ -281,5 +286,28 @@ test('models: getFallbackModels returns curated list for agent_router', () => {
   const models = getFallbackModels('agent_router');
   assert.ok(models.length > 0);
   assert.ok(models.some((m) => m.includes('claude') || m.includes('gpt')));
+});
+
+test('models: fetchAvailableModels refuses plain HTTP with an API key on non-loopback hosts', async (t) => {
+  const { InsecureTransportError } = await import('../../src/background/llm/factory.ts');
+  const sent = spyFetch(t, () => jsonResponse({ data: [{ id: 'm1' }] }));
+  for (const provider of ['openai', 'openai_compatible', 'nvidia', 'agent_router']) {
+    await assert.rejects(
+      () => fetchAvailableModels({ provider, baseUrl: 'http://remote.example/v1', apiKey: 'sk-secret' }, true),
+      InsecureTransportError,
+      `${provider} must refuse plain HTTP with key`
+    );
+  }
+  assert.equal(sent.length, 0, 'no network request sent for insecure transport');
+
+  assert.deepEqual(
+    await fetchAvailableModels({ provider: 'openai_compatible', baseUrl: 'http://127.0.0.1:8080/v1', apiKey: 'sk-local' }, true),
+    ['m1']
+  );
+  assert.deepEqual(
+    await fetchAvailableModels({ provider: 'openai_compatible', baseUrl: 'https://remote.example/v1', apiKey: 'sk-tls' }, true),
+    ['m1']
+  );
+  assert.equal(sent.length, 2);
 });
 

@@ -28,5 +28,7 @@ export function lastStateUpdate(port) {
 
 /** Drive a captured chrome.runtime.onMessage listener like a real sendMessage round trip. */
 export function sendMessage(listeners, msg) {
-  return new Promise((resolve) => listeners.onMessage(msg, {}, resolve));
+  return new Promise((resolve) => {
+    listeners.onMessage(msg, {}, resolve);
+  });
 }

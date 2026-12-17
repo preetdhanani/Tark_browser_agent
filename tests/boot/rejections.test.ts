@@ -30,7 +30,7 @@ test('recognises the errors that the SDK throws from its stream reader, built fr
 });
 
 test('does not recognise other errors of the SDK, look-alikes, or things that are not errors', () => {
-  const others: unknown[] = [
+  const others: Array<unknown> = [
     new GoogleGenerativeAIError('Error parsing JSON response: "{"'),
     new GoogleGenerativeAIError('Error reading from the stream, and then some'),
     new GoogleGenerativeAIError('error reading from the stream'),
@@ -47,7 +47,7 @@ test('does not recognise other errors of the SDK, look-alikes, or things that ar
 
 // The real thing: Gemini through generateCompletion against a local server that sends the first piece of the stream and
 // then stalls. The child process collects what the runtime reports as unhandled, and prints it with the call's outcome.
-function unhandledAfter(how: 'pause' | 'cut'): { reasons: string[]; callError: string } {
+function unhandledAfter(how: 'pause' | 'cut'): { reasons: Array<string>; callError: string } {
   const script = `
     import { generateCompletion } from ${url('src/background/llm/index.ts')};
     import { redirectFetch, startSlowServer } from ${url('tests/helpers/slowServer.ts')};
@@ -94,7 +94,7 @@ for (const how of ['pause', 'cut'] as const) {
 
 // A 200 that is not an event stream (a proxy's page, a JSON object): the SDK fails the call with "Failed to parse stream"
 // and its second branch of the stream rejects with the same text, which nobody awaits.
-function unhandledAfterBadBody(body: string, contentType: string): { reasons: string[]; callError: string } {
+function unhandledAfterBadBody(body: string, contentType: string): { reasons: Array<string>; callError: string } {
   const script = `
     import { generateCompletion } from ${url('src/background/llm/index.ts')};
     import { installFetch } from ${url('tests/helpers/llmWire.ts')};

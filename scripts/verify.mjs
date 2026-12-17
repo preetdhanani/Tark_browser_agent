@@ -4,10 +4,9 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-export const STEPS = ['check', 'typecheck', 'quality', 'build', 'evalscan', 'zip', 'test', 'check:tests'];
+const ROOT = path.resolve(import.meta.dirname, '..');
+export const STEPS = ['check', 'typecheck', 'lint', 'quality', 'build', 'evalscan', 'zip', 'test', 'check:tests'];
 
 function run(script, quiet) {
   const started = Date.now();
@@ -41,6 +40,6 @@ export function main(argv = process.argv.slice(2)) {
 const isMain = Boolean(
   process.argv[1] &&
   fs.existsSync(process.argv[1]) &&
-  fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))
+  fs.realpathSync(process.argv[1]) === fs.realpathSync(import.meta.filename)
 );
 if (isMain) main();

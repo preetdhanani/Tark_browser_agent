@@ -14,23 +14,26 @@ import assert from 'node:assert/strict';
 import { fakeChrome } from '../helpers/fakeChrome.ts';
 import { CDPManager } from '../../src/background/browser/cdp.ts';
 import { InputDispatcher, SecurityRefusalError } from '../../src/background/browser/input.ts';
+import type { JsonObject } from '../../src/shared/json.ts';
 
 const PAGE_URL = 'https://shop.test/checkout';
 
 interface Rig {
   dispatcher: InputDispatcher;
-  cdpCommands: any[];
-  sent: any[];
+  cdpCommands: Array<any>;
+  sent: Array<any>;
   setTabUrl: (url: string) => void;
 }
 
-function rig(t: any, opts: {
-  resolve?: Record<string, any>;
-  verify?: Record<string, any>;
-  baselineFocus?: Record<string, any>;
-} = {}): Rig {
-  const cdpCommands: any[] = [];
-  const sent: any[] = [];
+interface RigOptions {
+  resolve?: Record<string, JsonObject>;
+  verify?: { default?: JsonObject | ((msg: any) => JsonObject) };
+  baselineFocus?: JsonObject;
+}
+
+function rig(t: any, opts: RigOptions = {}): Rig {
+  const cdpCommands: Array<any> = [];
+  const sent: Array<any> = [];
   let tabUrl = PAGE_URL;
   const fc = fakeChrome({
     tabs: { list: [{ id: 101, url: PAGE_URL, title: 'Checkout', windowId: 1 }] },
@@ -353,4 +356,107 @@ test('W2-B6: an existing tab with no URL yet keeps the loading wording', async (
   assert.equal(res.success, false);
   assert.match(res.error ?? '', /not finished loading/);
   assert.doesNotMatch(res.error ?? '', /no longer exists/);
+});
+
+test('click risk binding: refuses when benign target swaps to submit/masked-form/cross-origin/high-risk before press', async (t) => {
+  const approvedClick = { what: 'button "Continue"', isSubmitControl: false, formActionHost: '', formHasMaskedField: false };
+
+  {
+    const r = rig(t, {
+      resolve: { 5: { text: 'Continue' } },
+      verify: { default: { success: true, what: 'button "Continue"', isSubmitControl: true, withinTarget: true } }
+    });
+    const res = await r.dispatcher.dispatchAction(101, { action: 'click', element_id: 5, approvedClick }, { docId: 'doc-1' });
+    assert.equal(res.success, false);
+    assert.equal(res.securityRefusal, true);
+    assert.equal(r.cdpCommands.filter((c) => c.type === 'mousePressed').length, 0);
+  }
+
+  {
+    const r = rig(t, {
+      resolve: { 5: { text: 'Continue' } },
+      verify: { default: { success: true, what: 'button "Pay now"', isSubmitControl: false, withinTarget: true } }
+    });
+    const res = await r.dispatcher.dispatchAction(101, { action: 'click', element_id: 5, approvedClick }, { docId: 'doc-1' });
+    assert.equal(res.success, false);
+    assert.equal(res.securityRefusal, true);
+    assert.equal(r.cdpCommands.filter((c) => c.type === 'mousePressed').length, 0);
+  }
+
+  {
+    const r = rig(t, {
+      resolve: { 5: { text: 'Coupon' } },
+      verify: { default: { success: true, what: 'input#coupon', isSubmitControl: false, formSubmitLabel: 'Pay now', formHasMaskedField: true, withinTarget: true } }
+    });
+    const res = await r.dispatcher.dispatchAction(101, {
+      action: 'click',
+      element_id: 5,
+      approvedClick: { what: 'textbox "Coupon"', isSubmitControl: false, formActionHost: '', formHasMaskedField: true, formSubmitLabel: 'Pay now' }
+    }, { docId: 'doc-1' });
+    assert.equal(res.success, true, 'non-submit field inside checkout form must not false-refuse');
+  }
+
+  {
+    const r = rig(t, {
+      resolve: { 5: { text: 'Pay now' } },
+      verify: { default: { success: true, what: 'button#pay "Pay now"', isSubmitControl: true, formHasMaskedField: true, formTarget: { formActionHost: 'pay.test' }, withinTarget: true } }
+    });
+    const res = await r.dispatcher.dispatchAction(101, {
+      action: 'click',
+      element_id: 5,
+      approvedClick: { what: 'button "Pay now"', isSubmitControl: true, formActionHost: 'pay.test', formHasMaskedField: true, formSubmitLabel: 'Pay now' }
+    }, { docId: 'doc-1' });
+    assert.equal(res.success, true, 'approved high-risk submit click must succeed across label formatting differences');
+  }
+});
+
+test('click risk binding: checks final inner frame target rather than intermediate iframe wrapper', async (t) => {
+  const cdpCommands: Array<any> = [];
+  const fc = fakeChrome({
+    tabs: { list: [{ id: 101, url: PAGE_URL, windowId: 1 }] },
+    debugger: {
+      commands: {
+        'Emulation.setFocusEmulationEnabled': {},
+        'Input.dispatchMouseEvent': (params: any) => { cdpCommands.push(params); return {}; }
+      }
+    },
+    scripting: { executeScript: [{ result: 800 }] },
+    dom: {
+      101: {
+        SHOW_CLICK_ANIMATION: () => ({ success: true }),
+        VERIFY_CLICK_POINT: () => ({
+          success: true,
+          what: 'iframe "Checkout" (pay.example)',
+          frame: { path: '0', point: { x: 20, y: 20 } }
+        })
+      }
+    }
+  });
+  const restore = fc.install();
+  t.after(() => { restore(); });
+
+  const framePort = {
+    inAllFrames: async () => [{ frameId: 55, documentId: 'd55', result: { depth: 1, path: '0', agent: true, href: 'https://pay.example/widget' } }],
+    injectAgent: async () => {},
+    send: async () => ({ success: true, what: 'button "Continue"' })
+  };
+  const dispatcher = new InputDispatcher(new CDPManager(), { frames: framePort });
+  await dispatcher.clickCoordinates(101, 200, 200, undefined, async () => {}, undefined, {
+    approvedClick: { what: 'button "Continue"', isSubmitControl: false, formActionHost: '', formHasMaskedField: false }
+  });
+  assert.equal(cdpCommands.filter((c) => c.type === 'mousePressed').length, 1);
+});
+
+test('modifier Enter on a risky form or embedded frame refuses like plain Enter', async (t) => {
+  const r1 = rig(t, { baselineFocus: { label: 'textbox "Username"', editable: true, isSubmitControl: false, formHasMaskedField: true, tag: 'input', inputType: 'text' } });
+  const res1 = await r1.dispatcher.dispatchAction(101, { action: 'press_key', key: 'Enter', modifiers: ['ctrl'] }, {});
+  assert.equal(res1.success, false);
+  assert.equal(res1.securityRefusal, true);
+  assert.equal(r1.cdpCommands.length, 0);
+
+  const r2 = rig(t, { baselineFocus: { label: 'iframe "Payment"', editable: null, tag: 'iframe' } });
+  const res2 = await r2.dispatcher.dispatchAction(101, { action: 'press_key', key: 'Enter', modifiers: ['meta'] }, {});
+  assert.equal(res2.success, false);
+  assert.equal(res2.securityRefusal, true);
+  assert.equal(r2.cdpCommands.length, 0);
 });

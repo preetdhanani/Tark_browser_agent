@@ -28,16 +28,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
-import { fileURLToPath } from 'node:url';
 import {
   CORPUS_DIR, BASELINE_DROP_TOLERANCE, BASELINE_FILE,
   loadManifest, loadExpectations, loadBaseline, readCorpusPage, stripScripts,
-  evaluateExpectations, baselineProblems, auditCorpus, pageFilePaths,
+  evaluateExpectations, baselineProblems, auditCorpus,
   parseChromiumArgs
 } from './lib/realCorpus.mjs';
 import { prepareExtensionCopy } from './lib/extensionCopy.mjs';
 
-const HERE = path.dirname(fileURLToPath(import.meta.url));
+const HERE = import.meta.dirname;
 const REPO = path.resolve(HERE, '..', '..');
 const DIST = path.join(REPO, 'dist');
 const CHROMIUM = process.env.CHROMIUM_PATH || '/Applications/Chromium.app/Contents/MacOS/Chromium';
@@ -54,15 +53,15 @@ const SETTLE_MS = 1500;
 const SNAPSHOT_TRIES = 50;
 const MAX_READ_PARTS = 80; // 80 parts of 3000 chars cover a 240 KB page text; the corpus caps text at 200 KB.
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
 /** Bounds one browser round-trip, so a message that is never answered cannot stall the whole job. */
 const withTimeout = (promise, ms, what) => Promise.race([
   promise,
-  new Promise((_, reject) => setTimeout(() => reject(new Error(`${what} timed out after ${ms} ms`)), ms))
+  new Promise((_, reject) => { setTimeout(() => reject(new Error(`${what} timed out after ${ms} ms`)), ms); })
 ]);
 const oneLine = (value, max = 200) => {
   const s = (typeof value === 'string' ? value : JSON.stringify(value)) || '';
-  const flat = s.replace(/\s+/g, ' ').trim();
+  const flat = s.replaceAll(/\s+/g, ' ').trim();
   return flat.length > max ? `${flat.slice(0, max - 3)}...` : flat;
 };
 
@@ -139,10 +138,10 @@ async function snapshotOf(driver, tabId) {
     const res = await withTimeout(driver.evaluate(async (id) => {
       try {
         return await chrome.tabs.sendMessage(id, { action: 'GET_DOM_SNAPSHOT', payload: { showBadges: false } });
-      } catch (err) {
-        return { success: false, error: err.message };
+      } catch (error) {
+        return { success: false, error: error.message };
       }
-    }, tabId), 10000, `GET_DOM_SNAPSHOT on tab ${tabId}`);
+    }, tabId), 10_000, `GET_DOM_SNAPSHOT on tab ${tabId}`);
     if (res && res.success) return res.data;
     await sleep(200);
   }
@@ -160,10 +159,10 @@ async function fullTextOf(driver, tabId) {
     const res = await withTimeout(driver.evaluate(async (id, n) => {
       try {
         return await chrome.tabs.sendMessage(id, { action: 'EXECUTE_ACTION', payload: { action: 'read_page', part: n } });
-      } catch (err) {
-        return { success: false, error: err.message };
+      } catch (error) {
+        return { success: false, error: error.message };
       }
-    }, tabId, part), 15000, `read_page part ${part} on tab ${tabId}`);
+    }, tabId, part), 15_000, `read_page part ${part} on tab ${tabId}`);
     if (!res || !res.success) return { text: parts.join('\n'), error: (res && res.error) || 'no answer' };
     parts.push(res.result && res.result.pageText || '');
     if (!(res.result && res.result.part < res.result.parts)) break;
@@ -177,7 +176,7 @@ async function main() {
     for (const p of audit.problems) console.error(`corpus: ${p.page ? `${p.page}: ` : ''}${p.problem}`);
     throw new Error('the corpus audit failed; fix the corpus before the replay runs');
   }
-  const manifest = loadManifest(CORPUS_DIR);
+  loadManifest(CORPUS_DIR);
   const expectations = loadExpectations(CORPUS_DIR);
   const names = ONLY ? audit.pages.filter((n) => ONLY.includes(n)) : audit.pages;
   const unknown = (ONLY || []).filter((n) => !audit.pages.includes(n));
@@ -216,7 +215,7 @@ async function main() {
     ]
   });
   cleanups.push(() => browser.close().catch(() => {}));
-  const swTarget = await browser.waitForTarget((t) => t.type() === 'service_worker' && t.url().endsWith('/background/sw.js'), { timeout: 20000 });
+  const swTarget = await browser.waitForTarget((t) => t.type() === 'service_worker' && t.url().endsWith('/background/sw.js'), { timeout: 20_000 });
   const extensionId = new URL(swTarget.url()).host;
   const driver = await browser.newPage();
   // The driver page lives in the extension, so its chrome.* APIs can reach the tabs (the way
@@ -233,13 +232,13 @@ async function main() {
     await tab.setRequestInterception(true);
     tab.on('request', (req) => {
       const target = req.url();
-      if (target.startsWith(corpus.origin) || target.startsWith('chrome-extension://') || target.startsWith('data:')) req.continue();
+      if (target.startsWith(corpus.origin) || target.startsWith('chrome-extension://') || target.startsWith('data:')) void req.continue();
       else req.abort().catch(() => {});
     });
     let snap = null;
     let full = { text: '', error: null };
     try {
-      await tab.goto(url, { waitUntil: 'load', timeout: 30000 });
+      await tab.goto(url, { waitUntil: 'load', timeout: 30_000 });
       await sleep(SETTLE_MS);
       const tabId = await tabIdFor(driver, url);
       snap = await snapshotOf(driver, tabId);
@@ -251,8 +250,8 @@ async function main() {
         problems.push(`the snapshot shows ${view.pageText.length} of ${full.text.length} characters with no truncation note`);
       }
       if (full.error) problems.push(`read_page failed: ${oneLine(full.error)}`);
-    } catch (err) {
-      problems.push(`replay failed: ${oneLine(String(err && err.message || err), 300)}`);
+    } catch (error) {
+      problems.push(`replay failed: ${oneLine(String(error && error.message || error), 300)}`);
     }
     const counts = snap ? { textLength: (snap.pageText || '').length, elementCount: snap.elementCount || 0 } : null;
     results.push({ name: page.name, url: page.meta.url, counts, problems, fullTextLength: full.text.length });
@@ -267,14 +266,17 @@ async function main() {
   const baselinePath = path.join(CORPUS_DIR, BASELINE_FILE);
   let baseline = null;
   try { baseline = loadBaseline(CORPUS_DIR); } catch { /* a fresh corpus has none yet */ }
-  const current = Object.fromEntries(results.filter((r) => r.counts).map((r) => [r.name, r.counts]));
-  let baselineProblemsList = [];
+  const currentEntries = [];
+  for (const r of results) {
+    if (r.counts) currentEntries.push([r.name, r.counts]);
+  }
+  const current = Object.fromEntries(currentEntries);
   if (UPDATE_BASELINE) {
     const merged = { ...(baseline || { pages: {} }), pages: { ...((baseline && baseline.pages) || {}), ...current }, updatedAt: new Date().toISOString(), tolerance: BASELINE_DROP_TOLERANCE };
     fs.writeFileSync(baselinePath, `${JSON.stringify(merged, null, 2)}\n`);
     console.log(`baseline updated for ${Object.keys(current).length} page(s) -> ${path.relative(REPO, baselinePath)}`);
   } else if (baseline) {
-    baselineProblemsList = baselineProblems(current, baseline).map((p) => ({ name: p.page, problems: [`baseline alarm: ${p.problem}`] }));
+    const baselineProblemsList = baselineProblems(current, baseline).map((p) => ({ name: p.page, problems: [`baseline alarm: ${p.problem}`] }));
     for (const r of baselineProblemsList) {
       const row = results.find((x) => x.name === r.name);
       row.problems.push(...r.problems);
@@ -297,8 +299,8 @@ async function main() {
 
 try {
   await main();
-} catch (err) {
-  console.error(`error: ${err && err.message ? err.message : err}`);
+} catch (error) {
+  console.error(`error: ${error && error.message ? error.message : error}`);
   process.exitCode = 1;
 } finally {
   await cleanup();

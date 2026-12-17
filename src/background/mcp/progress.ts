@@ -1,4 +1,5 @@
 import { normalizeTabUrl } from '../browser/tabSession.ts';
+import type { JsonObject, JsonValue } from '../../shared/json.ts';
 
 export const REPEAT_HINT_PREFIX = 'Hint (repeated step):';
 
@@ -37,23 +38,23 @@ const QUIET_OBSERVATION = /(^|\n)Observation: nothing in view changed/;
 const DID_NOT_MOVE = /^Did not move:/;
 const SAME_NOTE = /^(Same picture as your last screenshot\.|Same text as your last read\.)/m;
 
-function normalizedElementId(raw: unknown): number | undefined {
-  const n = typeof raw === 'number' ? raw : typeof raw === 'string' && /^\s*\d+\s*$/.test(raw) ? Number(raw) : NaN;
+function normalizedElementId(raw: JsonValue | undefined): number | undefined {
+  const n = typeof raw === 'number' ? raw : typeof raw === 'string' && /^\s*\d+\s*$/.test(raw) ? Number(raw) : Number.NaN;
   return Number.isInteger(n) && n >= 1 ? n : undefined;
 }
 
-function normalizedValue(key: string, value: unknown): unknown {
+function normalizedValue(key: string, value: JsonValue | undefined): JsonValue | undefined {
   if ((key === 'x' || key === 'y') && Number.isFinite(Number(value)) && value !== null && value !== '') {
     return Math.round(Number(value) / COORDINATE_GRID);
   }
-  if (typeof value === 'string') return value.replace(/\s+/g, ' ').trim();
+  if (typeof value === 'string') return value.replaceAll(/\s+/g, ' ').trim();
   if (Array.isArray(value)) return value.map((v) => (typeof v === 'string' ? v.trim().toLowerCase() : v));
   return value;
 }
 
-export function stepKey(tool: string, args: Record<string, any> | null | undefined): string {
+export function stepKey(tool: string, args: JsonObject | null | undefined): string {
   const source = args && typeof args === 'object' ? args : {};
-  const parts: string[] = [];
+  const parts: Array<string> = [];
   for (const key of Object.keys(source).sort()) {
     if (key === 'reason') continue;
     if (key === 'element_id') {
@@ -153,10 +154,11 @@ export function diffPolarity(text: string): DiffPolarity {
 export function mergeScrollInterval(intervals: Array<[number, number]>, next: [number, number]): Array<[number, number]> {
   const lo = Math.min(next[0], next[1]);
   const hi = Math.max(next[0], next[1]);
-  const sorted = [...intervals, [lo, hi] as [number, number]].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const pair: [number, number] = [lo, hi];
+  const sorted = [...intervals, pair].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
   const merged: Array<[number, number]> = [];
   for (const span of sorted) {
-    const last = merged[merged.length - 1];
+    const last = merged.at(-1);
     if (!last || span[0] > last[1] + 1) {
       merged.push([span[0], span[1]]);
     } else if (span[1] > last[1]) {
@@ -167,7 +169,7 @@ export function mergeScrollInterval(intervals: Array<[number, number]>, next: [n
 }
 
 export class ProgressTracker {
-  private steps: StepEntry[] = [];
+  private steps: Array<StepEntry> = [];
   private noProgressByKey = new Map<string, number>();
   private lastReflectionAt = Number.NEGATIVE_INFINITY;
   private sinceProgress = 0;
@@ -230,7 +232,7 @@ export class ProgressTracker {
     return this.sinceProgress;
   }
 
-  private movedTask(tool: string, args: Record<string, any>, text: string, verdict: Verdict, ctx: StepContext): boolean {
+  private movedTask(tool: string, args: JsonObject, text: string, verdict: Verdict, ctx: StepContext): boolean {
     if (ctx.taskProgress) return true;
     if (NOT_COUNTED.has(tool)) return false;
     if (/^Error:/.test(text) || /^Refused:/.test(text)) return false;
@@ -265,7 +267,7 @@ export class ProgressTracker {
     return false;
   }
 
-  private stallOf(tool: string, args: Record<string, any>, text: string, verdict: Verdict, ctx: StepContext): 0 | 1 | 2 {
+  private stallOf(tool: string, args: JsonObject, text: string, verdict: Verdict, ctx: StepContext): 0 | 1 | 2 {
     if (ctx.neutral) return 0;
     if (this.movedTask(tool, args, text, verdict, ctx)) {
       this.sinceProgress = 0;
@@ -285,16 +287,17 @@ export class ProgressTracker {
 
   private isOscillating(key: string, text: string): { a: string; b: string } | null {
     if (this.steps.length < 3) return null;
-    const s0 = this.steps[this.steps.length - 3];
-    const s1 = this.steps[this.steps.length - 2];
-    const s2 = this.steps[this.steps.length - 1];
+    const s0 = this.steps.at(-3);
+    const s1 = this.steps.at(-2);
+    const s2 = this.steps.at(-1);
+    if (!s0 || !s1 || !s2) return null;
     if (s0.key !== s2.key || s1.key !== key || s0.key === s1.key) return null;
     if (stripSameNote(s0.result) !== stripSameNote(s2.result)) return null;
     if (stripSameNote(s1.result) !== stripSameNote(text)) return null;
     return { a: s0.tool, b: s1.tool };
   }
 
-  record(tool: string, args: Record<string, any> | null | undefined, result: string, ctx: StepContext = {}): ProgressNote {
+  record(tool: string, args: JsonObject | null | undefined, result: string, ctx: StepContext = {}): ProgressNote {
     const nothing: ProgressNote = { hint: null, reflect: false, stall: 0, noProgressInWindow: this.noProgressInWindow(), repeats: 0 };
     if (ctx.planFirst) return nothing;
     const tabScope = ctx.tabId !== undefined ? `tab:${ctx.tabId}` : 'default';
@@ -386,15 +389,17 @@ export class ProgressTracker {
         const curUrl = ctx.url || '';
         const recent = this.recentMutatingByTab.get(tabScope) ?? [];
         if (recent.length >= 2) {
-          const prev2 = recent[recent.length - 2];
-          const prev1 = recent[recent.length - 1];
-          const sameControl = prev2.key === key && prev1.key === key && prev2.url === curUrl && prev1.url === curUrl;
-          const altPolarity = (prev2.polarity === 'add' && prev1.polarity === 'remove' && polarity === 'add')
-            || (prev2.polarity === 'remove' && prev1.polarity === 'add' && polarity === 'remove');
-          const twoCycleObs = Boolean(obs) && prev2.obs === obs && prev1.obs !== obs;
-          if (sameControl && (altPolarity || twoCycleObs)) {
-            isToggleLoop = true;
-            verdict = 'none';
+          const prev2 = recent.at(-2);
+          const prev1 = recent.at(-1);
+          if (prev2 && prev1) {
+            const sameControl = prev2.key === key && prev1.key === key && prev2.url === curUrl && prev1.url === curUrl;
+            const altPolarity = (prev2.polarity === 'add' && prev1.polarity === 'remove' && polarity === 'add')
+              || (prev2.polarity === 'remove' && prev1.polarity === 'add' && polarity === 'remove');
+            const twoCycleObs = Boolean(obs) && prev2.obs === obs && prev1.obs !== obs;
+            if (sameControl && (altPolarity || twoCycleObs)) {
+              isToggleLoop = true;
+              verdict = 'none';
+            }
           }
         }
         this.recentMutatingByTab.set(tabScope, [...recent, { key, polarity, obs, url: curUrl }].slice(-2));
@@ -411,7 +416,7 @@ export class ProgressTracker {
     const osc = ctx.taskProgress ? null : this.isOscillating(key, text);
     const stall = this.stallOf(tool, args || {}, text, osc ? 'none' : verdict, ctx);
 
-    const previous = this.steps[this.steps.length - 1];
+    const previous = this.steps.at(-1);
     if (previous && previous.verdict === 'pending' && tool !== 'wait') {
       const unchangedRead = READ_TOOLS.has(tool) && verdict === 'none';
       previous.verdict = unchangedRead ? 'none' : 'progress';

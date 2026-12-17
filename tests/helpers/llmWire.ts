@@ -21,13 +21,25 @@
  *   spyFetch(t, () => jsonResponse({ error: { message: 'boom' } }, 500));   // an HTTP error
  */
 
+import { isJsonObject } from '../../src/shared/json.ts';
+import type { JsonValue } from '../../src/shared/json.ts';
+
+function isJsonValue(value: unknown): value is JsonValue {
+  if (value === null) return true;
+  if (typeof value === 'string' || typeof value === 'boolean') return true;
+  if (typeof value === 'number') return true;
+  if (Array.isArray(value)) return value.every(isJsonValue);
+  if (isJsonObject(value)) return Object.values(value).every((v) => v === undefined || isJsonValue(v));
+  return false;
+}
+
 export interface SentRequest {
   url: string;
   method: string;
   /** Header names are lower case, whatever way the SDK wrote them. */
   headers: Record<string, string>;
   /** The JSON body, parsed. It is null when there is no body and the raw text when the body is not JSON. */
-  body: any;
+  body: JsonValue;
   /** The signal the SDK gave to fetch. */
   signal: AbortSignal | null | undefined;
 }
@@ -47,12 +59,17 @@ export interface OllamaReplyOptions {
   evalCount?: number;
 }
 
+interface OllamaPieceMessage {
+  content: string;
+  thinking?: string;
+}
+
 /**
  * What Ollama answers to /api/chat, which ChatOllama always asks to stream: one JSON object per line, the content
  * in pieces (the text is cut in two, so a test sees the pieces joined), and the last line with done:true and the counts.
  */
 export function ollamaReply({ content = '', thinking = '', doneReason = 'stop', promptEvalCount = 10, evalCount = 5 }: OllamaReplyOptions = {}): Response {
-  const piece = (message: object) => JSON.stringify({ model: 'm', created_at: '2026-01-01T00:00:00Z', message: { role: 'assistant', ...message }, done: false });
+  const piece = (message: OllamaPieceMessage) => JSON.stringify({ model: 'm', created_at: '2026-01-01T00:00:00Z', message: { role: 'assistant', ...message }, done: false });
   const half = Math.ceil(content.length / 2);
   const lines = [
     ...(thinking ? [piece({ content: '', thinking })] : []),
@@ -126,30 +143,35 @@ export function installFetch(t: { after: (fn: () => void) => void }, replacement
 export function spyFetch(
   t: { after: (fn: () => void) => void },
   reply: (request: SentRequest) => Response | Promise<Response> = (request) => textReply(request.url)
-): SentRequest[] {
-  const sent: SentRequest[] = [];
-  installFetch(t, (async (input: RequestInfo | URL, init?: RequestInit) => {
+): Array<SentRequest> {
+  const sent: Array<SentRequest> = [];
+  installFetch(t, async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     const text = typeof init?.body === 'string' ? init.body : '';
-    let body: unknown = null;
+    let body: JsonValue = null;
     if (text) {
-      try { body = JSON.parse(text); } catch { body = text; }
+      try {
+        const parsed: unknown = JSON.parse(text);
+        body = isJsonValue(parsed) ? parsed : text;
+      } catch {
+        body = text;
+      }
     }
     // A fetch without an explicit method is a GET; recording the string "undefined" for it made
     // every GET indistinguishable from any other methodless call.
     const request: SentRequest = { url, method: init?.method ? String(init.method) : 'GET', headers: Object.fromEntries(new Headers(init?.headers).entries()), body, signal: init?.signal };
     sent.push(request);
     return reply(request);
-  }) as typeof fetch);
+  });
   return sent;
 }
 
 /** Waits until the spy has seen `count` requests. A request leaves a few ticks after the call starts. */
-export async function waitForRequests(sent: SentRequest[], count = 1, timeoutMs = 2000): Promise<void> {
+export async function waitForRequests(sent: Array<SentRequest>, count = 1, timeoutMs = 2000): Promise<void> {
   const start = Date.now();
   while (sent.length < count) {
     if (Date.now() - start > timeoutMs) throw new Error(`only ${sent.length} of ${count} requests were sent after ${timeoutMs} ms`);
-    await new Promise((resolve) => setTimeout(resolve, 2));
+    await new Promise((resolve) => { setTimeout(resolve, 2); });
   }
 }
 

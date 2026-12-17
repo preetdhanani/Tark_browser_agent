@@ -9,7 +9,7 @@ export interface ResolveElementResult {
   error?: string;
 }
 
-export function generateDocId(cryptoObj: Crypto = typeof crypto !== 'undefined' ? crypto : (null as unknown as Crypto)): string {
+export function generateDocId(cryptoObj: Crypto | null = typeof crypto !== 'undefined' ? crypto : null): string {
   try {
     if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
       const buf = new Uint32Array(2);
@@ -17,6 +17,7 @@ export function generateDocId(cryptoObj: Crypto = typeof crypto !== 'undefined' 
       return `${buf[0].toString(36)}-${buf[1].toString(36)}`;
     }
   } catch {
+    return Math.random().toString(36).slice(2);
   }
   return Math.random().toString(36).slice(2);
 }
@@ -27,16 +28,18 @@ export function isAttached(el: Element, doc?: Document | null): boolean {
   return !(doc && typeof doc.contains === 'function' && !doc.contains(el));
 }
 
+function isWeakRefElement(entry: ElementEntry): entry is WeakRef<Element> {
+  return typeof WeakRef !== 'undefined' && entry instanceof WeakRef;
+}
+
 export function getElementFromMap(
   map: ElementMap,
   id: number | string,
-  doc: Document = typeof document !== 'undefined' ? document : (null as unknown as Document)
+  doc: Document | null = typeof document !== 'undefined' ? document : null
 ): Element | null {
   const entry = map.get(Number(id));
   if (!entry) return null;
-  const el = (typeof WeakRef !== 'undefined' && entry instanceof WeakRef)
-    ? (entry.deref() as Element | undefined)
-    : (entry as Element);
+  const el = isWeakRefElement(entry) ? entry.deref() : entry;
   if (!el) return null;
 
   if (!isAttached(el, doc)) return null;
@@ -48,7 +51,7 @@ export function resolveElementWithStatus(
   id: number | string,
   currentDocId: string,
   expectedDocId?: string,
-  doc: Document = typeof document !== 'undefined' ? document : (null as unknown as Document)
+  doc: Document | null = typeof document !== 'undefined' ? document : null
 ): ResolveElementResult {
   if (expectedDocId && currentDocId && expectedDocId !== currentDocId) {
     return {

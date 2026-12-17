@@ -1,14 +1,25 @@
+import { isJsonObject, readJsonString } from '../../shared/json.ts';
+import type { JsonObject, JsonValue } from '../../shared/json.ts';
 import { Storage } from '../../shared/storage.ts';
 import { Logger } from '../../shared/logger.ts';
 import { baseUrlOf, customModelsUrl, endpointOriginOf, getApiKey, normalizeNvidiaBaseUrl, providerOf, withV1 } from './settings.ts';
 import { scrubKey } from './errors.ts';
-import { rememberAnthropicList, rememberGeminiList, rememberOpenRouterList } from './effort.ts';
-import { InsecureTransportError, assertSecureCustomTransport, watchFetch } from './factory.ts';
+import { OLLAMA_SHOW_TIMEOUT_MS, rememberAnthropicList, rememberGeminiList, rememberOpenRouterList } from './effort.ts';
+import { InsecureTransportError, assertSecureCustomTransport, assertSecureEndpointTransport, watchFetch } from './factory.ts';
 import { contextLengthOf } from '../../shared/tokens.ts';
 import type { CustomProvider } from '../../shared/storage.ts';
 import type { LlmSettings } from './types.ts';
 
-export function agentRouterHeaders(apiKey: string): Record<string, string> {
+export interface AgentRouterHeaders {
+  Authorization: string;
+  'x-api-key': string;
+  'anthropic-version': string;
+  'anthropic-beta': string;
+  'anthropic-dangerous-direct-browser-access': string;
+  [header: string]: string;
+}
+
+export function agentRouterHeaders(apiKey: string): AgentRouterHeaders {
   return {
     'Authorization': `Bearer ${apiKey}`,
     'x-api-key': apiKey,
@@ -18,14 +29,17 @@ export function agentRouterHeaders(apiKey: string): Record<string, string> {
   };
 }
 
-interface ModelListPayload {
-  data?: Array<{ id: string; [field: string]: unknown }>;
-  models?: Array<string | { id?: string; name: string; supportedGenerationMethods?: string[] }>;
+class ModelFetchError extends Error {
+  readonly status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
 }
 
 const NON_CHAT_MODEL_PATTERN = /embed|rerank|guard|safety|clip/i;
 
-export function getFallbackModels(provider: string): string[] {
+export function getFallbackModels(provider: string): Array<string> {
   switch (provider) {
     case 'openrouter':
       return [
@@ -75,28 +89,49 @@ export function getFallbackModels(provider: string): string[] {
   }
 }
 
-interface CustomModelList {
-  models: string[];
-  filteredCount: number;
-  windows: Record<string, number>;
+export interface ContextWindowsMap {
+  [modelId: string]: number;
 }
 
-export function contextWindowsOf(entries: unknown): Record<string, number> {
-  const windows: Record<string, number> = {};
+interface CustomModelList {
+  models: Array<string>;
+  filteredCount: number;
+  windows: ContextWindowsMap;
+}
+
+async function readJsonResponse(res: Response): Promise<JsonObject | null> {
+  const raw: unknown = await res.json();
+  return isJsonObject(raw) ? raw : null;
+}
+
+function readIds(entries: JsonValue | undefined): Array<string> {
+  if (!Array.isArray(entries)) return [];
+  const ids: Array<string> = [];
+  for (const item of entries) {
+    if (!isJsonObject(item)) continue;
+    const id = readJsonString(item, 'id');
+    if (id !== undefined) ids.push(id);
+  }
+  return ids;
+}
+
+export function contextWindowsOf(entries: JsonValue | undefined): ContextWindowsMap {
+  const windows: ContextWindowsMap = {};
   for (const entry of Array.isArray(entries) ? entries : []) {
-    const id = typeof (entry as any)?.id === 'string' ? (entry as any).id.trim() : '';
+    const id = isJsonObject(entry) ? (readJsonString(entry, 'id')?.trim() ?? '') : '';
     const n = contextLengthOf(entry);
     if (id && n) windows[id] = n;
   }
   return windows;
 }
 
-async function rememberContextWindows(provider: string, entries: unknown): Promise<void> {
+async function rememberContextWindows(provider: string, entries: JsonValue | undefined): Promise<void> {
   const windows = contextWindowsOf(entries);
   if (Object.keys(windows).length === 0) return;
   try {
     await Storage.saveCachedContextWindows(provider, windows);
-  } catch {
+  } catch (error) {
+    Logger.debug('ApiClients', `[MODEL_CTX] Failed to save context windows: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
 
@@ -117,37 +152,42 @@ async function fetchCustomProviderModels(custom: CustomProvider, apiKey: string,
   const elapsed = Date.now() - startTime;
   if (!res.ok) {
     if (res.status === 404 || res.status === 405) {
-      const noList = new Error(`This endpoint has no model list (HTTP ${res.status}). Add the model ids by hand; chat calls still work.`) as Error & { status: number };
-      noList.status = res.status;
-      throw noList;
+      throw new ModelFetchError(`This endpoint has no model list (HTTP ${res.status}). Add the model ids by hand; chat calls still work.`, res.status);
     }
     let detail = '';
     try {
       detail = scrubKey(await res.text(), apiKey).trim().slice(0, 200);
-    } catch {
+    } catch (error) {
+      Logger.debug('ApiClients', `[MODEL_FETCH] Failed to read error body: ${error instanceof Error ? error.message : String(error)}`);
     }
-    const httpError = new Error(`API returned HTTP ${res.status}${detail ? `: ${detail}` : ''}`) as Error & { status?: number };
-    httpError.status = res.status;
-    throw httpError;
+    throw new ModelFetchError(`API returned HTTP ${res.status}${detail ? `: ${detail}` : ''}`, res.status);
   }
 
-  let data: ModelListPayload;
+  let data: JsonObject | null;
   try {
-    data = await res.json();
+    data = await readJsonResponse(res);
   } catch {
     throw new Error(`${custom.displayName || providerId} answered, but not with JSON. Is the URL the model-list endpoint of an OpenAI- or Anthropic-compatible server?`);
   }
-  const raw = (data.data || [])
-    .map(m => (typeof m?.id === 'string' ? m.id.trim() : ''))
-    .filter(id => Boolean(id));
-  const kept = raw.filter(id => !NON_CHAT_MODEL_PATTERN.test(id));
+  const raw: Array<string> = [];
+  for (const m of data && Array.isArray(data.data) ? data.data : []) {
+    if (!isJsonObject(m)) continue;
+    const id = readJsonString(m, 'id')?.trim();
+    if (id) raw.push(id);
+  }
+  const kept = raw.filter((id) => !NON_CHAT_MODEL_PATTERN.test(id));
   const filteredCount = raw.length - kept.length;
   const unique = [...new Set(kept)].sort();
   Logger.debug('ApiClients', `[MODEL_FETCH] 200 OK (${elapsed}ms) - Retrieved ${unique.length} model(s) from ${custom.displayName || providerId}${filteredCount > 0 ? ` (${filteredCount} non-chat id(s) hidden)` : ''}`);
-  return { models: unique, filteredCount, windows: contextWindowsOf(data.data) };
+  return { models: unique, filteredCount, windows: contextWindowsOf(data?.data) };
 }
 
-export async function fetchAvailableModels(settings: LlmSettings, forceRefresh = false, meta?: { filteredCount?: number }): Promise<string[]> {
+function fetchCheckedModels(url: string, headers: HeadersInit, apiKey: string, provider: string): Promise<Response> {
+  assertSecureEndpointTransport(url, apiKey, provider);
+  return watchFetch({ apiKey, refuseForeignRedirects: endpointOriginOf(url) || undefined }).fetch(url, { headers });
+}
+
+export async function fetchAvailableModels(settings: LlmSettings, forceRefresh = false, meta?: { filteredCount?: number }): Promise<Array<string>> {
   const provider = providerOf(settings);
   const apiKey = getApiKey(settings, provider);
   const apiKeyTag = apiKey ? apiKey.slice(-6) : 'none';
@@ -166,7 +206,7 @@ export async function fetchAvailableModels(settings: LlmSettings, forceRefresh =
   const startTime = Date.now();
 
   try {
-    let models: string[] = [];
+    let models: Array<string> = [];
 
     if (custom) {
       const listed = await fetchCustomProviderModels(custom, apiKey, provider, startTime);
@@ -182,14 +222,15 @@ export async function fetchAvailableModels(settings: LlmSettings, forceRefresh =
       const headers: Record<string, string> = {};
       if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
 
-      const res = await fetch(url, { headers });
+      const res = await fetchCheckedModels(url, headers, apiKey, provider);
       const elapsed = Date.now() - startTime;
       if (!res.ok) throw new Error(`OpenRouter returned HTTP ${res.status}`);
 
-      const data: ModelListPayload = await res.json();
-      models = (data.data || []).map(m => m.id).sort();
-      rememberOpenRouterList(settings, data.data || []);
-      await rememberContextWindows(provider, data.data);
+      const data = await readJsonResponse(res);
+      const entries = data && Array.isArray(data.data) ? data.data.filter(isJsonObject) : [];
+      models = readIds(data?.data).sort();
+      rememberOpenRouterList(settings, entries);
+      await rememberContextWindows(provider, data?.data);
       if (models.length === 0) {
         models = getFallbackModels('openrouter');
       }
@@ -201,8 +242,12 @@ export async function fetchAvailableModels(settings: LlmSettings, forceRefresh =
       const elapsed = Date.now() - startTime;
       if (!res.ok) throw new Error(`Ollama returned HTTP ${res.status}`);
 
-      const data: { models?: Array<{ name: string }> } = await res.json();
-      models = (data.models || []).map(m => m.name);
+      const data = await readJsonResponse(res);
+      for (const m of data && Array.isArray(data.models) ? data.models : []) {
+        if (!isJsonObject(m)) continue;
+        const name = readJsonString(m, 'name');
+        if (name !== undefined) models.push(name);
+      }
       if (models.length === 0) models = getFallbackModels('ollama');
       Logger.debug('ApiClients', `[MODEL_FETCH] 200 OK (${elapsed}ms) - Retrieved ${models.length} model(s) from Ollama`);
     } else if (provider === 'agent_router') {
@@ -210,15 +255,24 @@ export async function fetchAvailableModels(settings: LlmSettings, forceRefresh =
       const url = `${baseUrl}/models`;
       const headers = agentRouterHeaders(apiKey);
 
-      const res = await fetch(url, { headers });
+      const res = await fetchCheckedModels(url, headers, apiKey, provider);
       const elapsed = Date.now() - startTime;
       if (res.ok) {
-        const data: ModelListPayload = await res.json();
-        await rememberContextWindows(provider, data.data);
-        models = ((data.data || data.models || []) as unknown[])
-          .map(m => (typeof m === 'string' ? m : (m && typeof m === 'object' ? ((m as { id?: unknown; name?: unknown }).id || (m as { id?: unknown; name?: unknown }).name) : undefined)))
-          .filter((m): m is string => typeof m === 'string' && Boolean(m))
-          .sort();
+        const data = await readJsonResponse(res);
+        await rememberContextWindows(provider, data?.data);
+        const list = data && Array.isArray(data.data)
+          ? data.data
+          : (data && Array.isArray(data.models) ? data.models : []);
+        const collected: Array<string> = [];
+        for (const m of list) {
+          if (typeof m === 'string' && m) {
+            collected.push(m);
+          } else if (isJsonObject(m)) {
+            const name = readJsonString(m, 'id') || readJsonString(m, 'name');
+            if (name) collected.push(name);
+          }
+        }
+        models = collected.sort();
       }
 
       if (models.length === 0) {
@@ -230,13 +284,13 @@ export async function fetchAvailableModels(settings: LlmSettings, forceRefresh =
       const headers: Record<string, string> = {};
       if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
 
-      const res = await fetch(url, { headers });
+      const res = await fetchCheckedModels(url, headers, apiKey, provider);
       const elapsed = Date.now() - startTime;
       if (!res.ok) throw new Error(`API returned HTTP ${res.status}`);
 
-      const data: ModelListPayload = await res.json();
-      await rememberContextWindows(provider, data.data);
-      models = (data.data || []).map(m => m.id).sort();
+      const data = await readJsonResponse(res);
+      await rememberContextWindows(provider, data?.data);
+      models = readIds(data?.data).sort();
       if (models.length === 0) models = getFallbackModels(provider);
       Logger.debug('ApiClients', `[MODEL_FETCH] 200 OK (${elapsed}ms) - Retrieved ${models.length} model(s) from OpenAI/Compatible endpoint`);
     } else if (provider === 'gemini') {
@@ -245,13 +299,16 @@ export async function fetchAvailableModels(settings: LlmSettings, forceRefresh =
         const res = await fetch(url, { headers: { 'x-goog-api-key': apiKey } });
         const elapsed = Date.now() - startTime;
         if (res.ok) {
-          const data: ModelListPayload = await res.json();
-          rememberGeminiList(settings, (data.models || []) as any[]);
-          models = (data.models || [])
-            .filter((m): m is { name: string; supportedGenerationMethods?: string[] } => typeof m !== 'string')
-            .filter(m => m.supportedGenerationMethods && m.supportedGenerationMethods.includes('generateContent'))
-            .map(m => m.name.replace(/^models\//, ''))
-            .sort();
+          const data = await readJsonResponse(res);
+          const entries = data && Array.isArray(data.models) ? data.models.filter(isJsonObject) : [];
+          rememberGeminiList(settings, entries);
+          const collected: Array<string> = [];
+          for (const m of entries) {
+            const name = readJsonString(m, 'name');
+            if (!name || !Array.isArray(m.supportedGenerationMethods) || !m.supportedGenerationMethods.includes('generateContent')) continue;
+            collected.push(name.replace(/^models\//, ''));
+          }
+          models = collected.sort();
           Logger.debug('ApiClients', `[MODEL_FETCH] 200 OK (${elapsed}ms) - Retrieved ${models.length} live model(s) from Google Gemini API`);
         } else {
           Logger.warn('ApiClients', `[MODEL_FETCH_WARN] Google Gemini API returned HTTP ${res.status}. Falling back to default list.`);
@@ -269,25 +326,35 @@ export async function fetchAvailableModels(settings: LlmSettings, forceRefresh =
         headers['Authorization'] = `Bearer ${apiKey}`;
       }
 
-      const res = await fetch(url, { headers });
+      const res = await fetchCheckedModels(url, headers, apiKey, provider);
       const elapsed = Date.now() - startTime;
       if (!res.ok) {
         let errDetail = '';
         try {
-          const errJson = await res.json();
-          errDetail = errJson?.error?.message || errJson?.detail || '';
+          const errJson = await readJsonResponse(res);
+          if (errJson) {
+            const errObj = isJsonObject(errJson.error) ? errJson.error : null;
+            errDetail = (errObj && readJsonString(errObj, 'message')) || readJsonString(errJson, 'detail') || '';
+          }
         } catch {
-          try { errDetail = (await res.text()).slice(0, 200); } catch {}
+          try {
+            errDetail = (await res.text()).slice(0, 200);
+          } catch (error) {
+            Logger.debug('ApiClients', `[MODEL_FETCH] Failed to read NVIDIA error body: ${error instanceof Error ? error.message : String(error)}`);
+          }
         }
         throw new Error(`API returned HTTP ${res.status}${errDetail ? `: ${errDetail}` : ''}`);
       }
 
-      const data: ModelListPayload = await res.json();
-      await rememberContextWindows(provider, data.data);
-      models = (data.data || [])
-        .map(m => (typeof m?.id === 'string' ? m.id.trim() : ''))
-        .filter(id => Boolean(id) && !NON_CHAT_MODEL_PATTERN.test(id))
-        .sort();
+      const data = await readJsonResponse(res);
+      await rememberContextWindows(provider, data?.data);
+      const kept: Array<string> = [];
+      for (const m of data && Array.isArray(data.data) ? data.data : []) {
+        if (!isJsonObject(m)) continue;
+        const id = readJsonString(m, 'id')?.trim();
+        if (id && !NON_CHAT_MODEL_PATTERN.test(id)) kept.push(id);
+      }
+      models = kept.sort();
       if (models.length === 0) models = getFallbackModels('nvidia');
       Logger.debug('ApiClients', `[MODEL_FETCH] 200 OK (${elapsed}ms) - Retrieved ${models.length} model(s) from NVIDIA NIM endpoint`);
     } else if (provider === 'anthropic') {
@@ -296,9 +363,10 @@ export async function fetchAvailableModels(settings: LlmSettings, forceRefresh =
           headers: { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' }
         });
         if (res.ok) {
-          const data: ModelListPayload = await res.json();
-          rememberAnthropicList(settings, data.data || []);
-          models = (data.data || []).map(m => m.id).filter(Boolean).sort();
+          const data = await readJsonResponse(res);
+          const entries = data && Array.isArray(data.data) ? data.data.filter(isJsonObject) : [];
+          rememberAnthropicList(settings, entries);
+          models = readIds(data?.data).filter(Boolean).sort();
           Logger.debug('ApiClients', `[MODEL_FETCH] 200 OK (${Date.now() - startTime}ms) - Retrieved ${models.length} model(s) from Anthropic`);
         } else {
           Logger.warn('ApiClients', `[MODEL_FETCH_WARN] Anthropic /v1/models returned HTTP ${res.status}. Falling back to default list.`);
@@ -312,10 +380,10 @@ export async function fetchAvailableModels(settings: LlmSettings, forceRefresh =
     }
 
     return models;
-  } catch (err) {
-    const status = (err as { status?: number })?.status;
-    if (err instanceof InsecureTransportError || status === 404 || status === 405) throw err;
-    Logger.warn('ApiClients', `[MODEL_FETCH_WARN] Network fetch failed for [${provider}]: ${(err as Error).message}. Using fallback defaults.`);
+  } catch (error) {
+    const status = error instanceof ModelFetchError ? error.status : undefined;
+    if (error instanceof InsecureTransportError || status === 404 || status === 405) throw error;
+    Logger.warn('ApiClients', `[MODEL_FETCH_WARN] Network fetch failed for [${provider}]: ${error instanceof Error ? error.message : String(error)}. Using fallback defaults.`);
     return custom ? [...custom.models] : getFallbackModels(provider);
   }
 }
@@ -326,27 +394,30 @@ export function clearShownWindows(): void {
   shownWindows.clear();
 }
 
-export async function fetchModelContextWindow(settings: LlmSettings, model: string): Promise<number | null> {
+export async function fetchModelContextWindow(settings: LlmSettings, model: string, signal?: AbortSignal): Promise<number | null> {
   const provider = providerOf(settings);
   const baseUrl = (baseUrlOf(settings) || 'http://localhost:11434').replace(/\/$/, '');
   if (provider !== 'ollama' || !model) return null;
   const memo = shownWindows.get(`${baseUrl}|${model}`);
   if (memo) return memo;
+  if (signal?.aborted) return null;
 
+  const timeout = AbortSignal.timeout(OLLAMA_SHOW_TIMEOUT_MS);
   try {
     const res = await fetch(`${baseUrl}/api/show`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model })
+      body: JSON.stringify({ model }),
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout
     });
     if (!res.ok) {
       Logger.warn('ApiClients', `[MODEL_CTX] Ollama /api/show for ${model} returned HTTP ${res.status}`);
       return null;
     }
-    const data = await res.json();
-    const info = data?.model_info;
-    if (!info || typeof info !== 'object') return null;
-    const arch = typeof info['general.architecture'] === 'string' ? info['general.architecture'] : '';
+    const data = await readJsonResponse(res);
+    const info = data && isJsonObject(data.model_info) ? data.model_info : null;
+    if (!info) return null;
+    const arch = readJsonString(info, 'general.architecture') ?? '';
     const keys = [arch ? `${arch}.context_length` : '', 'general.context_length', 'context_length', 'llama.context_length']
       .filter(Boolean)
       .concat(Object.keys(info).filter((k) => k.endsWith('.context_length')));
@@ -359,8 +430,8 @@ export async function fetchModelContextWindow(settings: LlmSettings, model: stri
       }
     }
     return null;
-  } catch (err) {
-    Logger.warn('ApiClients', `[MODEL_CTX] Failed to fetch context window for ${model}: ${(err as Error).message}`);
+  } catch (error) {
+    Logger.warn('ApiClients', `[MODEL_CTX] Failed to fetch context window for ${model}: ${error instanceof Error ? error.message : String(error)}`);
     return null;
   }
 }
@@ -393,18 +464,18 @@ function knownModelWindow(model: string): number | null {
 }
 
 function ollamaFamilyWindow(model: string): number | null {
-  if (model.includes('qwen3') || model.includes('qwen2.5')) return 262144;
-  if (model.includes('llama3.1') || model.includes('llama3.2')) return 131072;
+  if (model.includes('qwen3') || model.includes('qwen2.5')) return 262_144;
+  if (model.includes('llama3.1') || model.includes('llama3.2')) return 131_072;
   if (model.includes('llama3')) return 8192;
   if (model.includes('gemma2') || model.includes('gemma3')) return 8192;
-  if (model.includes('mistral') || model.includes('mixtral')) return 32768;
-  if (model.includes('phi3') || model.includes('phi4')) return 131072;
-  if (model.includes('deepseek')) return 131072;
-  if (model.includes('nemotron')) return 131072;
+  if (model.includes('mistral') || model.includes('mixtral')) return 32_768;
+  if (model.includes('phi3') || model.includes('phi4')) return 131_072;
+  if (model.includes('deepseek')) return 131_072;
+  if (model.includes('nemotron')) return 131_072;
   return null;
 }
 
-export async function getEffectiveContextWindow(settings: LlmSettings): Promise<ContextWindow> {
+export async function getEffectiveContextWindow(settings: LlmSettings, signal?: AbortSignal): Promise<ContextWindow> {
   const provider = providerOf(settings);
   const model = settings.model || '';
 
@@ -412,7 +483,7 @@ export async function getEffectiveContextWindow(settings: LlmSettings): Promise<
   if (Number.isFinite(user) && user > 0) return { tokens: Math.round(user), source: 'user' };
 
   if (provider === 'ollama') {
-    const shown = await fetchModelContextWindow(settings, model);
+    const shown = await fetchModelContextWindow(settings, model, signal);
     if (shown && shown > 0) return { tokens: shown, source: 'provider' };
     const family = model ? (knownModelWindow(model) ?? ollamaFamilyWindow(model)) : null;
     if (family) return { tokens: family, source: 'estimate' };
@@ -427,4 +498,4 @@ export async function getEffectiveContextWindow(settings: LlmSettings): Promise<
   return { tokens: DEFAULT_CONTEXT_WINDOW, source: 'default' };
 }
 
-export const DEFAULT_CONTEXT_WINDOW = 128000;
+export const DEFAULT_CONTEXT_WINDOW = 128_000;

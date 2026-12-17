@@ -36,8 +36,7 @@ function grow() {
   steps += 1;
   const history = [{ type: 'user_goal', turn: 1, prompt: 'Read it', timestamp: '10:00', isNewRun: true }];
   for (let i = 1; i <= steps; i++) {
-    history.push({ type: 'agent_response', step: i, thought: '', action: { action: 'scroll', direction: 'down' }, rawResponse: '{}' });
-    history.push({ type: 'execution_result', step: i, success: true, message: 'ok' });
+    history.push({ type: 'agent_response', step: i, thought: '', action: { action: 'scroll', direction: 'down' }, rawResponse: '{}' }, { type: 'execution_result', step: i, success: true, message: 'ok' });
   }
   timeline.scrollHeight = 400 + steps * 120;
   version += 1;

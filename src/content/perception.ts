@@ -45,25 +45,25 @@ export function computeRole(el: Element, tagName: string, type: string): string 
   const explicit = el.getAttribute('role');
   if (explicit) return explicit;
   if (tagName === 'input') {
-    const roleMap: Record<string, string> = {
-      checkbox: 'checkbox',
-      radio: 'radio',
-      submit: 'button',
-      reset: 'button',
-      button: 'button',
-      range: 'slider',
-      search: 'searchbox'
-    };
-    return roleMap[type] || 'textbox';
+    switch (type) {
+      case 'checkbox': return 'checkbox';
+      case 'radio': return 'radio';
+      case 'submit':
+      case 'reset':
+      case 'button': return 'button';
+      case 'range': return 'slider';
+      case 'search': return 'searchbox';
+      default: return 'textbox';
+    }
   }
-  const tagRoleMap: Record<string, string> = {
-    a: 'link',
-    button: 'button',
-    select: 'combobox',
-    textarea: 'textbox',
-    option: 'option'
-  };
-  return tagRoleMap[tagName] || tagName;
+  switch (tagName) {
+    case 'a': return 'link';
+    case 'button': return 'button';
+    case 'select': return 'combobox';
+    case 'textarea': return 'textbox';
+    case 'option': return 'option';
+    default: return tagName;
+  }
 }
 
 const CC_TOKEN_RE = /(?:^|[^a-z0-9])cc[-_ ]?(?:number|num|no|csc|cvv|cvc|exp|expiry|expiration|name|given|family|type)/i;
@@ -78,7 +78,7 @@ const NON_INPUT_HOLDER_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'spi
 
 function isNonInputTextHolder(el: Element, tagName: string): boolean {
   if (tagName === 'input' || tagName === 'textarea') return false;
-  if ((el as HTMLElement).isContentEditable === true) return true;
+  if ('isContentEditable' in el && el.isContentEditable === true) return true;
   const ce = typeof el.getAttribute === 'function' ? el.getAttribute('contenteditable') : null;
   if (ce !== null) {
     const lowerCe = ce.toLowerCase();
@@ -89,9 +89,9 @@ function isNonInputTextHolder(el: Element, tagName: string): boolean {
 }
 
 function fieldLabelEvidence(el: Element): string {
-  const parts: string[] = [];
+  const parts: Array<string> = [];
   const push = (v: string | null | undefined) => {
-    const s = typeof v === 'string' ? v.trim().replace(/\s+/g, ' ') : '';
+    const s = typeof v === 'string' ? v.trim().replaceAll(/\s+/g, ' ') : '';
     if (s) parts.push(s);
   };
   if (typeof el.getAttribute === 'function') {
@@ -116,21 +116,23 @@ function fieldLabelEvidence(el: Element): string {
   const id = el.id || (typeof el.getAttribute === 'function' ? el.getAttribute('id') || '' : '');
   const doc = el.ownerDocument || (typeof document !== 'undefined' ? document : null);
   if (id && doc && typeof doc.querySelector === 'function') {
+    let lbl: Element | null;
     try {
-      const esc = id.replace(/["\\]/g, '\\$&');
-      const lbl = doc.querySelector(`label[for="${esc}"]`);
-      if (lbl) push(lbl.textContent);
-    } catch (err) {
-      void err;
+      const esc = id.replaceAll(/["\\]/g, String.raw`\$&`);
+      lbl = doc.querySelector(`label[for="${esc}"]`);
+    } catch {
+      lbl = null;
     }
+    if (lbl) push(lbl.textContent);
   }
   if (typeof el.closest === 'function') {
+    let parentLabel: Element | null;
     try {
-      const parentLabel = el.closest('label');
-      if (parentLabel) push(parentLabel.textContent);
-    } catch (err) {
-      void err;
+      parentLabel = el.closest('label');
+    } catch {
+      parentLabel = null;
     }
+    if (parentLabel) push(parentLabel.textContent);
   }
   return parts.join(' ').toLowerCase();
 }
@@ -180,7 +182,7 @@ export function computeFormKind(el: Element): string | undefined {
   return 'other';
 }
 
-const clean = (v: unknown): string => (typeof v === 'string' ? v.trim().replace(/\s+/g, ' ') : '');
+const clean = (v: unknown): string => (typeof v === 'string' ? v.trim().replaceAll(/\s+/g, ' ') : '');
 
 export { MASKED_FIELD_KINDS } from '../shared/maskedFields.ts';
 
@@ -192,10 +194,15 @@ export function isSubmitControl(el: Element, tagName: string, type: string): boo
   return tagName === 'input' && (t === 'submit' || t === 'image');
 }
 
-export function computeFormTarget(el: Element, pageUrl?: string): { formActionHost?: string; formMethod?: 'get' } {
+export interface FormTargetInfo {
+  formActionHost?: string;
+  formMethod?: 'get';
+}
+
+export function computeFormTarget(el: Element, pageUrl?: string): FormTargetInfo {
   const form = typeof el.closest === 'function' ? el.closest('form') : null;
   if (!form) return {};
-  const out: { formActionHost?: string; formMethod?: 'get' } = {};
+  const out: FormTargetInfo = {};
   const action = clean(el.getAttribute('formaction')) || clean(form.getAttribute('action'));
   if (action) {
     try {
@@ -205,6 +212,7 @@ export function computeFormTarget(el: Element, pageUrl?: string): { formActionHo
         out.formActionHost = url.hostname.toLowerCase();
       }
     } catch {
+      delete out.formActionHost;
     }
   }
   const method = (clean(el.getAttribute('formmethod')) || clean(form.getAttribute('method'))).toLowerCase();
@@ -251,7 +259,7 @@ export function visibleElementText(el: Element): string {
   const direct = clean(rawElementText(el));
   if (direct) return direct;
   if (typeof el.querySelectorAll === 'function') {
-    const slotted: string[] = [];
+    const slotted: Array<string> = [];
     for (const node of Array.from(el.querySelectorAll('slot'))) {
       if (!isSlotEl(node)) continue;
       for (const assigned of node.assignedNodes({ flatten: true })) {
@@ -273,7 +281,7 @@ export function visibleElementText(el: Element): string {
   return '';
 }
 
-export function childImgAltTexts(el: Element): string[] {
+export function childImgAltTexts(el: Element): Array<string> {
   if (typeof el.querySelectorAll !== 'function') return [];
   return Array.from(el.querySelectorAll('img[alt]'))
     .map((img) => clean(img.getAttribute('alt')))
@@ -283,10 +291,18 @@ export function childImgAltTexts(el: Element): string[] {
 const SVG_CLASS_ICON_RE = /\b(?:fa|lucide|icon|bi|ri|ti|mdi|heroicon)-([a-z0-9][a-z0-9_-]*)/gi;
 const SVG_MODIFIER_TOKEN = /^(?:solid|regular|light|thin|duotone|brands|sharp|fw|spin|pulse|xs|sm|md|lg|xl|2xl|small|medium|large|border|inverse|li|ul|sr-only|svg|icon|wrapper|container|btn|button|left|right|only|primary|secondary|muted|\d+x|\d+px|(?:rotate|flip|pull|stack)-.+)$/;
 
+function stripControlCharsAndQuotes(text: string): string {
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    out += code === 34 || code <= 31 || code === 127 ? ' ' : text[i];
+  }
+  return out;
+}
+
 function cleanSvgIconHint(raw: string): string {
-  return String(raw || '')
-    .replace(/["\u0000-\u001f\u007f]+/g, ' ')
-    .replace(/\s+/g, ' ')
+  return stripControlCharsAndQuotes(String(raw || ''))
+    .replaceAll(/\s+/g, ' ')
     .trim()
     .toLowerCase()
     .slice(0, 24)
@@ -330,9 +346,9 @@ function svgIsVisibleIcon(svg: Element, win?: Window | null): boolean {
   return true;
 }
 
-export function childSvgIconHints(el: Element, win?: Window | null): string[] {
+export function childSvgIconHints(el: Element, win?: Window | null): Array<string> {
   if (typeof el.querySelectorAll !== 'function') return [];
-  const hints: string[] = [];
+  const hints: Array<string> = [];
   for (const svg of Array.from(el.querySelectorAll('svg'))) {
     if (!svgIsVisibleIcon(svg, win)) continue;
     const aria = typeof svg.getAttribute === 'function' ? svg.getAttribute('aria-label') : '';
@@ -351,12 +367,16 @@ export function childSvgIconHints(el: Element, win?: Window | null): string[] {
   return hints;
 }
 
-function hasLabelsProp(el: Element): el is HTMLInputElement {
-  return 'labels' in el;
+function hasLabelsProp(el: Element): el is Element & { labels: ArrayLike<Element> } {
+  return 'labels' in el
+    && el.labels !== null
+    && typeof el.labels === 'object'
+    && 'length' in el.labels
+    && typeof el.labels.length === 'number';
 }
 
 export function associatedLabelText(el: Element): string {
-  if (hasLabelsProp(el) && el.labels && 'length' in el.labels) {
+  if (hasLabelsProp(el)) {
     const texts = Array.from(el.labels).map((lbl) => clean(lbl.textContent)).filter(Boolean);
     if (texts.length) return clean(texts.join(' '));
   }
@@ -425,7 +445,8 @@ export function computeAccessibleName(el: Element, tagName: string, type: string
   if (ariaLabel) return ariaLabel;
   const t = (type || '').toLowerCase();
   if (tagName === 'input' && (t === 'submit' || t === 'button' || t === 'reset')) {
-    const value = clean((el as HTMLInputElement).value) || clean(el.getAttribute('value'));
+    const rawVal = 'value' in el && typeof el.value === 'string' ? el.value : undefined;
+    const value = clean(rawVal) || clean(el.getAttribute('value'));
     if (value) return value;
   }
   if ((tagName === 'input' && t === 'image') || tagName === 'img') {
@@ -441,7 +462,7 @@ export function computeAccessibleName(el: Element, tagName: string, type: string
 }
 
 export function computeGateLabel(el: Element, tagName: string, type: string, text: string, label: string): string | undefined {
-  const parts: string[] = [];
+  const parts: Array<string> = [];
   for (const part of [text, computeAccessibleName(el, tagName, type, text)]) {
     const c = clean(part).slice(0, 120);
     if (c && !parts.some((p) => p.toLowerCase() === c.toLowerCase())) parts.push(c);
@@ -473,17 +494,17 @@ export function getFocusedElementInfo(
   win: Window | null | undefined = typeof window !== 'undefined' ? window : null
 ): ElementInfoRecord | null {
   try {
-    let active: any = doc ? doc.activeElement : null;
+    let active: Element | null = doc ? doc.activeElement : null;
     while (active && active.shadowRoot && active.shadowRoot.activeElement) active = active.shadowRoot.activeElement;
     if (!active || typeof active.tagName !== 'string' || typeof active.getAttribute !== 'function') return null;
     const tagName = active.tagName.toLowerCase();
     if (tagName === 'body' || tagName === 'html' || active === (doc && doc.body)) return null;
-    const text = clean(active.innerText || active.textContent).slice(0, 60);
+    const text = clean(rawElementText(active)).slice(0, 60);
     const label = text || clean(active.getAttribute('aria-label')) || clean(active.getAttribute('placeholder')) || 'element';
     if (tagName === 'iframe' || tagName === 'frame' || tagName === 'object' || tagName === 'embed') {
       return { role: 'iframe', label };
     }
-    return computeElementInfo(active as Element, label, text, win);
+    return computeElementInfo(active, label, text, win);
   } catch {
     return { role: 'unknown', label: 'element' };
   }
@@ -494,15 +515,17 @@ export function computeHrefDomain(
   tagName: string,
   currentOrigin: string = typeof window !== 'undefined' && window.location ? window.location.href : 'https://localhost'
 ): string | undefined {
-  if (tagName !== 'a' && !(el as HTMLAnchorElement).href) return undefined;
+  const hrefProp = 'href' in el && typeof el.href === 'string' ? el.href : '';
+  if (tagName !== 'a' && !hrefProp) return undefined;
   try {
-    const href = (el as HTMLAnchorElement).href || el.getAttribute('href');
+    const href = hrefProp || el.getAttribute('href');
     if (!href) return undefined;
     const url = new URL(href, currentOrigin);
     if (url.protocol === 'http:' || url.protocol === 'https:') {
       return url.hostname.toLowerCase();
     }
   } catch {
+    return undefined;
   }
   return undefined;
 }
@@ -522,12 +545,17 @@ export function computeHrefPath(href: string, currentHref: string): string | und
   }
 }
 
+export interface ElementSummaryResult {
+  summary: FormattedElement;
+  info: ElementInfoRecord;
+}
+
 export function getElementSummary(
   el: Element,
   id: number,
   getCssPath: (el: Element) => string,
-  win: Window = typeof window !== 'undefined' ? window : (null as unknown as Window)
-): { summary: FormattedElement; info: ElementInfoRecord } {
+  win: Window | null = typeof window !== 'undefined' ? window : null
+): ElementSummaryResult {
   const tagName = el.tagName.toLowerCase();
   const type = el.getAttribute('type') || '';
   const placeholder = el.getAttribute('placeholder') || '';
@@ -538,12 +566,12 @@ export function getElementSummary(
   const rawVisible = isForbidden && tagName !== 'input' && tagName !== 'textarea'
     ? ''
     : (tagName === 'select' ? selectedOpt : visibleElementText(el));
-  const text = rawVisible.trim().replace(/\s+/g, ' ').slice(0, 60);
+  const text = rawVisible.trim().replaceAll(/\s+/g, ' ').slice(0, 60);
 
   const role = computeRole(el, tagName, type);
-  const disabled = Boolean((el as HTMLInputElement).disabled || el.getAttribute('aria-disabled') === 'true');
+  const disabled = Boolean(('disabled' in el && el.disabled === true) || el.getAttribute('aria-disabled') === 'true');
   const checked = (tagName === 'input' && (type === 'checkbox' || type === 'radio'))
-    ? Boolean((el as HTMLInputElement).checked)
+    ? Boolean('checked' in el && el.checked === true)
     : (el.getAttribute('aria-checked') === 'true');
   const expandedAttr = el.getAttribute('aria-expanded');
   const expanded = expandedAttr === null ? undefined : expandedAttr === 'true';
@@ -551,16 +579,16 @@ export function getElementSummary(
   const pressed = el.getAttribute('aria-pressed') === 'true';
   const invalid = el.getAttribute('aria-invalid') === 'true';
 
-  const val = (el as HTMLInputElement).value;
+  const val = 'value' in el && typeof el.value === 'string' ? el.value : '';
   const valuePreview = (!fieldKind || !MASKED_FIELD_KINDS.has(fieldKind))
     && (tagName === 'input' || tagName === 'textarea')
-    && typeof val === 'string' && val
+    && val
     ? val.slice(0, 40)
     : '';
 
   const hrefDomain = computeHrefDomain(el, tagName, win && win.location ? win.location.href : undefined);
 
-  let inViewport = true;
+  let inViewport: boolean;
   try {
     const rect = el.getBoundingClientRect();
     const vw = (win && win.innerWidth) || 0;
@@ -618,16 +646,16 @@ export function getElementSummary(
   if (hrefDomain && currentHost && hrefDomain !== currentHost) {
     extraAttrs += ` domain="${hrefDomain}"`;
   } else if (hrefDomain) {
-    const path = computeHrefPath((el as HTMLAnchorElement).href || el.getAttribute('href') || '', win && win.location ? win.location.href : 'https://localhost');
+    const hrefVal = 'href' in el && typeof el.href === 'string' ? el.href : '';
+    const path = computeHrefPath(hrefVal || el.getAttribute('href') || '', win && win.location ? win.location.href : 'https://localhost');
     if (path) extraAttrs += ` href="${path}"`;
   }
   if (isForbidden) {
     extraAttrs += ' (user only)';
   }
 
-  const rootNode = typeof (el as any).getRootNode === 'function' ? (el as any).getRootNode() : null;
+  const rootNode = typeof el.getRootNode === 'function' ? el.getRootNode() : null;
   const locator: ElementLocator = {
-    ...(rootNode && rootNode.host ? { inShadow: true } : {}),
     index: id,
     tag: tagName,
     text: labelText,
@@ -639,6 +667,7 @@ export function getElementSummary(
       'data-testid': el.getAttribute('data-testid') || el.getAttribute('data-test-id') || el.getAttribute('data-cy') || ''
     }
   };
+  if (isShadowRootLike(rootNode)) locator.inShadow = true;
 
   const info = computeElementInfo(el, labelText, text, win);
 

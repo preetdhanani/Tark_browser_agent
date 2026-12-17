@@ -44,7 +44,7 @@ function buttonEl(attrs: Record<string, string>, form: any): any {
   };
 }
 
-function formEl(attrs: Record<string, string>, fields: any[], buttons: any[] = []): any {
+function formEl(attrs: Record<string, string>, fields: Array<any>, buttons: Array<any> = []): any {
   return {
     tagName: 'FORM',
     getAttribute: (name: string) => attrs[name] ?? null,

@@ -1,13 +1,29 @@
-import { lastRuntimeError } from './tabs.ts';
+import { getTab, lastRuntimeError } from './tabs.ts';
 import { Logger } from '../../shared/logger.ts';
+
+export interface GroupIdMap {
+  readonly size: number;
+  get(key: number): number | undefined;
+  set(key: number, value: number): void;
+  delete(key: number): boolean;
+  values(): IterableIterator<number>;
+}
 
 export interface GroupContext {
   windowId?: number | 'default';
-  groupIds: Map<number | 'default' | any, number>;
+  groupIds: GroupIdMap;
   persist(): void | Promise<void>;
   isGroupClaimed?: (groupId: number) => boolean;
   ownerTabId?: number;
   sessionTabs?: ReadonlySet<number>;
+}
+
+async function persistSafe(ctx: GroupContext): Promise<void> {
+  try {
+    await ctx.persist();
+  } catch (error) {
+    Logger.debug('Browser', '[TAB_SANDBOX] persist failed', error);
+  }
 }
 
 export function groupIdForWindow(ctx: GroupContext, windowId: number | 'default'): number | null {
@@ -22,22 +38,13 @@ export async function isTabInScope(ctx: GroupContext, tabId: number): Promise<bo
   if (!tabId) return false;
   if (typeof chrome === 'undefined' || !chrome.tabs || !chrome.tabs.get) return false;
 
-  const tab = await new Promise<chrome.tabs.Tab | null>((resolve, reject) => {
-    const maybePromise: any = chrome.tabs.get(tabId, (t) => {
-      lastRuntimeError();
-      resolve(t ?? null);
-    });
-    if (maybePromise && typeof maybePromise.then === 'function') {
-      maybePromise.then(resolve, reject);
-    }
-  }).catch(() => null);
+  const tab = await getTab(tabId).catch(() => null);
 
   if (!tab) return false;
 
   const windowKey = tab.windowId !== undefined ? tab.windowId : (ctx.windowId ?? 'default');
-  // Chrome tab groups cannot span windows.
-  const ownGroupForThatWindow = ctx.groupIds.get(windowKey);
-  if (ownGroupForThatWindow === undefined || ownGroupForThatWindow === null) {
+  const ownGroupForThatWindow = groupIdForWindow(ctx, windowKey);
+  if (ownGroupForThatWindow === null) {
     return false;
   }
   return tab.groupId === ownGroupForThatWindow;
@@ -64,18 +71,20 @@ export async function ensureTarkGroup(
       ? explicitWindowId
       : (tab.windowId !== undefined ? tab.windowId : (ctx.windowId !== undefined ? ctx.windowId : 'default'));
 
-    const TAB_GROUP_ID_NONE = (typeof chrome.tabGroups !== 'undefined' && chrome.tabGroups.TAB_GROUP_ID_NONE !== undefined)
+    const TAB_GROUP_ID_NONE = (chrome.tabGroups !== undefined && chrome.tabGroups.TAB_GROUP_ID_NONE !== undefined)
       ? chrome.tabGroups.TAB_GROUP_ID_NONE
       : -1;
 
-    let recordedGroupId: number | null | undefined = ctx.groupIds.get(windowId);
-    if (recordedGroupId === undefined) recordedGroupId = null;
+    let recordedGroupId: number | null = typeof windowId === 'number'
+      ? (ctx.groupIds.get(windowId) ?? null)
+      : groupIdForWindow(ctx, windowId);
 
     let activeGroupValid = false;
     if (recordedGroupId && recordedGroupId !== TAB_GROUP_ID_NONE) {
+      const targetGroupId = recordedGroupId;
       if (chrome.tabGroups && chrome.tabGroups.get) {
         const activeGrp = await new Promise<chrome.tabGroups.TabGroup | null>((resolve) => {
-          chrome.tabGroups.get(recordedGroupId!, (g) => {
+          chrome.tabGroups.get(targetGroupId, (g) => {
             lastRuntimeError();
             resolve(g ?? null);
           });
@@ -90,27 +99,28 @@ export async function ensureTarkGroup(
 
     if (!activeGroupValid) {
       recordedGroupId = null;
-      ctx.groupIds.delete(windowId);
+      if (typeof windowId === 'number') ctx.groupIds.delete(windowId);
     }
 
     if (activeGroupValid && recordedGroupId) {
-      if (tab.groupId !== recordedGroupId) {
+      const activeGroupId = recordedGroupId;
+      if (tab.groupId !== activeGroupId) {
         const rejoinErr = await new Promise<string | null>((resolve) => {
-          chrome.tabs.group({ tabIds: tabId, groupId: recordedGroupId! }, () => {
+          chrome.tabs.group({ tabIds: tabId, groupId: activeGroupId }, () => {
             resolve(lastRuntimeError());
           });
         });
         if (rejoinErr) {
-          Logger.warn('Browser', `[TAB_SANDBOX] Rejoining tab [${tabId}] to group ${recordedGroupId} failed: ${rejoinErr}. Creating a fresh group.`);
+          Logger.warn('Browser', `[TAB_SANDBOX] Rejoining tab [${tabId}] to group ${activeGroupId} failed: ${rejoinErr}. Creating a fresh group.`);
           recordedGroupId = null;
-          ctx.groupIds.delete(windowId);
+          if (typeof windowId === 'number') ctx.groupIds.delete(windowId);
         } else {
-          Logger.debug('Browser', `[TAB_SANDBOX] Tab [${tabId}] joined active 'Tark' tab group (GroupID: ${recordedGroupId}, window [${windowId}])`);
-          return recordedGroupId;
+          Logger.debug('Browser', `[TAB_SANDBOX] Tab [${tabId}] joined active 'Tark' tab group (GroupID: ${activeGroupId}, window [${windowId}])`);
+          return activeGroupId;
         }
       } else {
-        Logger.debug('Browser', `[TAB_SANDBOX] Tab [${tabId}] joined active 'Tark' tab group (GroupID: ${recordedGroupId}, window [${windowId}])`);
-        return recordedGroupId;
+        Logger.debug('Browser', `[TAB_SANDBOX] Tab [${tabId}] joined active 'Tark' tab group (GroupID: ${activeGroupId}, window [${windowId}])`);
+        return activeGroupId;
       }
     }
 
@@ -124,7 +134,7 @@ export async function ensureTarkGroup(
       if (currentGrp && (currentGrp.title === 'Tark' || currentGrp.title === 'Tarka') && !ctx.isGroupClaimed?.(tab.groupId)) {
         let hasForeignTab = false;
         if (chrome.tabs.query) {
-          const members = await new Promise<chrome.tabs.Tab[] | null>((resolve) => {
+          const members = await new Promise<Array<chrome.tabs.Tab> | null>((resolve) => {
             try {
               chrome.tabs.query({ groupId: tab.groupId }, (list) => {
                 lastRuntimeError();
@@ -152,16 +162,18 @@ export async function ensureTarkGroup(
               });
             });
           }
-          ctx.groupIds.set(windowId, tab.groupId);
-          try { ctx.persist(); } catch (_) {}
+          if (typeof windowId === 'number') ctx.groupIds.set(windowId, tab.groupId);
+          void persistSafe(ctx);
           return tab.groupId;
         }
       }
     }
 
     const createProperties = tab.windowId !== undefined ? { windowId: tab.windowId } : undefined;
+    const groupOpts: chrome.tabs.GroupOptions = { tabIds: tabId };
+    if (createProperties) groupOpts.createProperties = createProperties;
     const newGroupId = await new Promise<number | null>((resolve) => {
-      chrome.tabs.group({ tabIds: tabId, ...(createProperties ? { createProperties } : {}) }, (gid) => {
+      chrome.tabs.group(groupOpts, (gid) => {
         lastRuntimeError();
         resolve(typeof gid === 'number' ? gid : null);
       });
@@ -177,15 +189,16 @@ export async function ensureTarkGroup(
         });
       }
 
-      ctx.groupIds.set(windowId, newGroupId);
-      try { ctx.persist(); } catch (_) {}
+      if (typeof windowId === 'number') ctx.groupIds.set(windowId, newGroupId);
+      void persistSafe(ctx);
       Logger.debug('Browser', `[TAB_SANDBOX] Created fresh 'Tark' tab group (GroupID: ${newGroupId}) for tab [${tabId}] (window [${windowId}])`);
       return newGroupId;
     }
 
     return null;
-  } catch (err: any) {
-    Logger.warn('Browser', '[TAB_SANDBOX_WARN] Could not sandbox tab into Tark group', err.message);
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    Logger.warn('Browser', '[TAB_SANDBOX_WARN] Could not sandbox tab into Tark group', msg);
     return null;
   }
 }

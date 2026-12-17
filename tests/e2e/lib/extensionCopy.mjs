@@ -24,8 +24,8 @@ export function missingManifestFiles(dir) {
   let manifest;
   try {
     manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
-  } catch (err) {
-    return [`manifest.json (${err.message})`];
+  } catch (error) {
+    return [`manifest.json (${error.message})`];
   }
   const icon = manifest.action && manifest.action.default_icon;
   const refs = [
@@ -60,9 +60,9 @@ export function prepareExtensionCopy({ distDir, driverHtml, panelTriggerHtml, pa
       fs.copyFileSync(panelTriggerHtml, path.join(dir, 'panel-trigger.html'));
       fs.copyFileSync(panelTriggerJs, path.join(dir, 'panel-trigger.js'));
     }
-  } catch (err) {
+  } catch (error) {
     remove();
-    throw err;
+    throw error;
   }
   const files = [];
   const walk = (folder, prefix = '') => {
@@ -73,5 +73,5 @@ export function prepareExtensionCopy({ distDir, driverHtml, panelTriggerHtml, pa
     }
   };
   walk(dir);
-  return { dir, files: files.sort(), remove };
+  return { dir, files: files.sort((a, b) => a.localeCompare(b)), remove };
 }

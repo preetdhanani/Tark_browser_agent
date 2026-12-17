@@ -1,4 +1,5 @@
-import { Storage, type SavedSession } from '../../shared/storage.ts';
+import { Storage } from '../../shared/storage.ts';
+import type { SavedSession } from '../../shared/storage.ts';
 import { Logger } from '../../shared/logger.ts';
 
 export const CHAT_SAVE_THROTTLE_MS = 3000;
@@ -36,8 +37,8 @@ export class ChatSaver {
     if (!chat) return;
     try {
       await this.write(chat);
-    } catch (err) {
-      Logger.warn('AgentRunner', `[CHAT_SAVE] Could not save the chat to Recent tasks: ${err instanceof Error ? err.message : String(err)}`);
+    } catch (error) {
+      Logger.warn('AgentRunner', `[CHAT_SAVE] Could not save the chat to Recent tasks: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 }

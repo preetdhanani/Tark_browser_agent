@@ -85,16 +85,16 @@ export function collapseOpenAISseResponse(text) {
   const toolCalls = Array.from(toolCallsByIndex.entries())
     .sort((a, b) => a[0] - b[0])
     .map(([, tc]) => tc);
-  return asCallRecordReply({
+  const message = { content };
+  if (toolCalls.length) message.tool_calls = toolCalls;
+  const payload = {
     choices: [{
-      message: {
-        content,
-        ...(toolCalls.length ? { tool_calls: toolCalls } : {})
-      },
+      message,
       finish_reason: finishReason
-    }],
-    ...(usage ? { usage } : {})
-  });
+    }]
+  };
+  if (usage) payload.usage = usage;
+  return asCallRecordReply(payload);
 }
 
 /** A chat call, whatever mount path the server uses (/v1/chat/completions, /api/chat/completions). */
@@ -106,97 +106,101 @@ function isChatCall(url) {
  * Starts the proxy. `target` is the server's origin (its paths come from the extension's
  * requests), `apiKey` the real key, `label` names the server in errors.
  */
-export function startKeyProxy({ host = '127.0.0.1', port = 11435, target, apiKey, label = 'model server', onCall = () => {} } = {}) {
+export function startKeyProxy({ host = '127.0.0.1', port = 11_435, target, apiKey, label = 'model server', onCall = () => {} } = {}) {
   if (!target) throw new Error(`startKeyProxy needs the ${label} address`);
   if (!apiKey) throw new Error(`startKeyProxy needs the ${label} API key`);
   const upstreamBase = target.replace(/\/+$/, '');
   const calls = [];
 
-  const server = http.createServer(async (req, res) => {
-    if (req.method === 'OPTIONS') {
-      res.writeHead(204, CORS).end();
-      return;
-    }
+  const server = http.createServer((req, res) => {
+    void (async () => {
+      if (req.method === 'OPTIONS') {
+        res.writeHead(204, CORS).end();
+        return;
+      }
 
-    const chunks = [];
-    for await (const chunk of req) chunks.push(chunk);
-    const reqBody = Buffer.concat(chunks);
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const reqBody = Buffer.concat(chunks);
 
-    // Abort the upstream call when the extension gives up (Pause or Stop abort the fetch).
-    const upstreamAbort = new AbortController();
-    res.on('close', () => { if (!res.writableEnded) upstreamAbort.abort(); });
+      // Abort the upstream call when the extension gives up (Pause or Stop abort the fetch).
+      const upstreamAbort = new AbortController();
+      res.on('close', () => { if (!res.writableEnded) upstreamAbort.abort(); });
 
-    const startedAt = Date.now();
-    let upstream;
-    try {
-      upstream = await fetch(upstreamBase + req.url, {
-        method: req.method,
-        headers: {
-          ...(req.headers['content-type'] ? { 'Content-Type': req.headers['content-type'] } : {}),
+      const startedAt = Date.now();
+      let upstream;
+      try {
+        const headers = {
           Accept: req.headers['accept'] || 'application/json',
           Authorization: `Bearer ${apiKey}`
-        },
-        body: reqBody.length ? reqBody : undefined,
-        signal: upstreamAbort.signal
-      });
-    } catch (err) {
-      if (!res.writableEnded) {
-        res.writeHead(502, { 'Content-Type': 'text/plain', ...CORS }).end(`proxy error (${label}): ${err.message}`);
-      }
-      return;
-    }
-
-    const contentType = upstream.headers.get('content-type') || 'application/json';
-    const retryAfter = upstream.headers.get('retry-after');
-    const retryAfterMs = upstream.headers.get('retry-after-ms');
-    res.writeHead(upstream.status, {
-      'Content-Type': contentType,
-      ...(retryAfter ? { 'Retry-After': retryAfter } : {}),
-      ...(retryAfterMs ? { 'Retry-After-Ms': retryAfterMs } : {}),
-      ...CORS
-    });
-
-    const respChunks = [];
-    if (upstream.body) {
-      try {
-        for await (const chunk of upstream.body) {
-          const buf = Buffer.from(chunk);
-          respChunks.push(buf);
-          if (!res.writableEnded) res.write(buf);
+        };
+        if (req.headers['content-type']) headers['Content-Type'] = req.headers['content-type'];
+        upstream = await fetch(upstreamBase + req.url, {
+          method: req.method,
+          headers,
+          body: reqBody.length ? reqBody : undefined,
+          signal: upstreamAbort.signal
+        });
+      } catch (error) {
+        if (!res.writableEnded) {
+          res.writeHead(502, { 'Content-Type': 'text/plain', ...CORS }).end(`proxy error (${label}): ${error.message}`);
         }
-      } catch (err) {
-        if (!res.writableEnded && !upstreamAbort.signal.aborted) {
-          res.destroy(err);
-          return;
+        return;
+      }
+
+      const contentType = upstream.headers.get('content-type') || 'application/json';
+      const retryAfter = upstream.headers.get('retry-after');
+      const retryAfterMs = upstream.headers.get('retry-after-ms');
+      const responseHeaders = {
+        'Content-Type': contentType,
+        ...CORS
+      };
+      if (retryAfter) responseHeaders['Retry-After'] = retryAfter;
+      if (retryAfterMs) responseHeaders['Retry-After-Ms'] = retryAfterMs;
+      res.writeHead(upstream.status, responseHeaders);
+
+      const respChunks = [];
+      if (upstream.body) {
+        try {
+          for await (const chunk of upstream.body) {
+            const buf = Buffer.from(chunk);
+            respChunks.push(buf);
+            if (!res.writableEnded) res.write(buf);
+          }
+        } catch (error) {
+          if (!res.writableEnded && !upstreamAbort.signal.aborted) {
+            res.destroy(error);
+            return;
+          }
         }
       }
-    }
-    if (!res.writableEnded) res.end();
-    const respBody = Buffer.concat(respChunks);
+      if (!res.writableEnded) res.end();
+      const respBody = Buffer.concat(respChunks);
 
-    if (isChatCall(req.url)) {
-      let sent = {};
-      let got = {};
-      const respText = respBody.toString('utf8');
-      const ct = contentType.toLowerCase();
-      try { sent = JSON.parse(reqBody.toString('utf8')); } catch { /* not JSON */ }
-      if (ct.includes('text/event-stream') || respText.trimStart().startsWith('data:')) {
-        got = collapseOpenAISseResponse(respText);
-      } else {
-        try { got = asCallRecordReply(JSON.parse(respText)); } catch { got = { error: respText.slice(0, 500) }; }
-      }
-      const call = buildCallRecord({
-        n: calls.length + 1,
-        status: upstream.status,
+      if (isChatCall(req.url)) {
+        let sent = {};
+        let got;
+        const respText = respBody.toString('utf8');
+        const ct = contentType.toLowerCase();
+        try { sent = JSON.parse(reqBody.toString('utf8')); } catch { /* not JSON */ }
+        if (ct.includes('text/event-stream') || respText.trimStart().startsWith('data:')) {
+          got = collapseOpenAISseResponse(respText);
+        } else {
+          try { got = asCallRecordReply(JSON.parse(respText)); } catch { got = { error: respText.slice(0, 500) }; }
+        }
+        const call = buildCallRecord({
+          n: calls.length + 1,
+          status: upstream.status,
         ms: Date.now() - startedAt,
         requestBytes: reqBody.length,
         responseBytes: respBody.length,
         sent,
         got
       });
-      calls.push(call);
-      onCall(call);
-    }
+        calls.push(call);
+        onCall(call);
+      }
+    })();
   });
 
   return new Promise((resolve, reject) => {

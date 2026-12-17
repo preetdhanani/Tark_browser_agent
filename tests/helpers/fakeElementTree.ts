@@ -27,6 +27,15 @@ const BLOCK = new Set([
 const SILENT = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'TITLE', 'HEAD']);
 const VOID = new Set(['META', 'LINK', 'BR', 'HR', 'IMG', 'INPUT', 'SOURCE', 'WBR']);
 
+export interface FakeRect {
+  top: number;
+  bottom: number;
+  left: number;
+  right: number;
+  width: number;
+  height: number;
+}
+
 export interface FakeText {
   nodeType: 3;
   textContent: string;
@@ -64,7 +73,7 @@ export class FakeElement {
     return this.attrs.id ?? '';
   }
 
-  get children(): FakeElement[] {
+  get children(): Array<FakeElement> {
     return this.childNodes.filter((n): n is FakeElement => n.nodeType === 1);
   }
 
@@ -102,19 +111,19 @@ export class FakeElement {
     return renderedText(this)
       .split('\n')
       // A tab stays: it is how innerText separates table cells (written into the text here, as the fake has no tables).
-      .map((line) => line.replace(/[^\S\t]+/g, ' ').trim())
+      .map((line) => line.replaceAll(/[^\S\t]+/g, ' ').trim())
       .filter(Boolean)
       .join('\n');
   }
 
-  getBoundingClientRect(): { top: number; bottom: number; left: number; right: number; width: number; height: number } {
+  getBoundingClientRect(): FakeRect {
     if (!this.rendered) return { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 };
     return { top: this.top, bottom: this.top + this.height, left: 0, right: 100, width: 100, height: this.height };
   }
 
-  querySelectorAll(selector: string): FakeElement[] {
+  querySelectorAll(selector: string): Array<FakeElement> {
     const alternatives = selector.split(',').map((s) => s.trim()).filter(Boolean).map(parseSelector);
-    const out: FakeElement[] = [];
+    const out: Array<FakeElement> = [];
     const walk = (el: FakeElement) => {
       for (const child of el.children) {
         if (alternatives.some((match) => match(child))) out.push(child);
@@ -161,16 +170,24 @@ export function el(tag: string, options: ElementOptions = {}, ...children: Array
   return new FakeElement(tag, options).append(...children);
 }
 
-const ENTITIES: Record<string, string> = { '&amp;': '&', '&nbsp;': ' ', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'" };
+const ENTITIES = new Map<string, string>([
+  ['&amp;', '&'],
+  ['&nbsp;', ' '],
+  ['&lt;', '<'],
+  ['&gt;', '>'],
+  ['&quot;', '"'],
+  ['&#39;', "'"],
+]);
 
 /** Reads an HTML page into a tree and returns its <body>. Comments are skipped, the head is read but never rendered. */
 export function parseHtml(html: string): FakeElement {
   const root = new FakeElement('#root');
-  const open: FakeElement[] = [root];
+  const open: Array<FakeElement> = [root];
   for (const [, closing, name, rawAttrs, text] of html.matchAll(/<!--[\s\S]*?-->|<!doctype[^>]*>|<(\/?)([a-zA-Z][\w-]*)([^>]*)>|([^<]+)/gi)) {
-    const top = open[open.length - 1];
+    const top = open.at(-1);
+    if (!top) continue;
     if (text !== undefined) {
-      top.append(text.replace(/&[a-z#0-9]+;/gi, (e) => ENTITIES[e] ?? e));
+      top.append(text.replaceAll(/&[a-z#0-9]+;/gi, (e) => ENTITIES.get(e) ?? e));
       continue;
     }
     if (name === undefined) continue; // a comment or the doctype
@@ -193,9 +210,33 @@ export function parseHtml(html: string): FakeElement {
   return body;
 }
 
+export interface FakeDocument {
+  title: string;
+  contentType: string;
+  body: FakeElement;
+  documentElement: { scrollHeight: number };
+  querySelector: (selector: string) => FakeElement | null;
+  querySelectorAll: (selector: string) => Array<FakeElement>;
+  getElementById: (id: string) => FakeElement | null;
+}
+
+export interface FakeWindowLocation {
+  href: string;
+  hostname: string;
+}
+
+export interface FakeWindow {
+  scrollY: number;
+  innerHeight: number;
+  innerWidth: number;
+  location: FakeWindowLocation;
+}
+
 /** A document around a body, with what the extractor asks of it. */
-export function fakeDocument(body: FakeElement, extra: Record<string, unknown> = {}): Record<string, unknown> {
-  return {
+export function fakeDocument<T extends object>(body: FakeElement, extra: T): FakeDocument & T;
+export function fakeDocument(body: FakeElement): FakeDocument;
+export function fakeDocument<T extends object>(body: FakeElement, extra?: T): FakeDocument | (FakeDocument & T) {
+  const base: FakeDocument = {
     title: 'Test page',
     contentType: 'text/html',
     body,
@@ -203,11 +244,11 @@ export function fakeDocument(body: FakeElement, extra: Record<string, unknown> =
     querySelector: (s: string) => body.querySelector(s),
     querySelectorAll: (s: string) => body.querySelectorAll(s),
     getElementById: (id: string) => body.querySelector(`#${id}`),
-    ...extra
   };
+  return extra ? Object.assign(base, extra) : base;
 }
 
 /** A window at a scroll position. */
-export function fakeWindow({ scrollY = 0, innerHeight = 800, hostname = 'shop.test' } = {}): Record<string, unknown> {
+export function fakeWindow({ scrollY = 0, innerHeight = 800, hostname = 'shop.test' } = {}): FakeWindow {
   return { scrollY, innerHeight, innerWidth: 1200, location: { href: `https://${hostname}/`, hostname } };
 }

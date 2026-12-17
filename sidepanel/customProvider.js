@@ -27,10 +27,11 @@ const BUILTIN_PROVIDER_LABELS = {
 
 function escapeHtml(str) {
   return String(str ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll('\'', '&#39;');
 }
 
 
@@ -338,9 +339,9 @@ export function initCustomProviderDialog(deps) {
       protocol: state.protocol,
       baseUrl,
       models: state.models,
-      keyMode: state.keyMode,
-      ...(el('cpAllowHttpInput')?.checked === true ? { allowInsecureHttp: true } : {})
+      keyMode: state.keyMode
     };
+    if (el('cpAllowHttpInput')?.checked === true) descriptor.allowInsecureHttp = true;
     return {
       provider: id || 'draft',
       baseUrl,
@@ -356,8 +357,8 @@ export function initCustomProviderDialog(deps) {
     return new Promise((resolve) => {
       try {
         deps.sendBgMessage(msg, (res) => resolve(res || { success: false, error: 'No answer from the background worker.' }));
-      } catch (err) {
-        resolve({ success: false, error: err instanceof Error ? err.message : String(err) });
+      } catch (error) {
+        resolve({ success: false, error: error instanceof Error ? error.message : String(error) });
       }
     });
   }
@@ -461,7 +462,6 @@ export function initCustomProviderDialog(deps) {
   }
 
   async function submit() {
-    const settings = deps.getSettings() || {};
     const input = {
       id: el('cpIdInput').value,
       displayName: el('cpNameInput').value,
@@ -470,7 +470,7 @@ export function initCustomProviderDialog(deps) {
       models: state.models,
       apiKey: el('cpApiKeyInput').value.trim(),
       keyMode: state.keyMode,
-      llmTimeoutMs: parseInt(el('cpTimeoutInput').value, 10) || undefined,
+      llmTimeoutMs: Number.parseInt(el('cpTimeoutInput').value, 10) || undefined,
       allowInsecureHttp: el('cpAllowHttpInput').checked === true
     };
     const idError = validateProviderIdInput(input.id, state.mode === 'edit' ? ids().filter((x) => x !== state.providerId) : ids());
@@ -518,8 +518,8 @@ export function initCustomProviderDialog(deps) {
       const verb = state.mode === 'edit' ? 'updated' : 'added';
       const cleared = result.keyCleared ? ' The host changed, so the key was removed. Paste it again to send it to the new host.' : '';
       deps.showToast(`Provider ${result.provider.displayName || result.provider.id} ${verb}.${cleared}`);
-    } catch (err) {
-      deps.showToast(`Provider saved, but the form did not switch to it: ${err instanceof Error ? err.message : err}`);
+    } catch (error) {
+      deps.showToast(`Provider saved, but the form did not switch to it: ${error instanceof Error ? error.message : error}`);
     }
   }
 
@@ -566,9 +566,12 @@ export function initCustomProviderDialog(deps) {
       addModelFromInput();
     }
   });
-  el('btnCpFetchModels').addEventListener('click', fetchModels);
-  el('btnCpTest').addEventListener('click', runTest);
-  el('btnCpSave').addEventListener('click', submit);
+  function onClick(id, handler) {
+    el(id).addEventListener('click', handler);
+  }
+  onClick('btnCpFetchModels', fetchModels);
+  onClick('btnCpTest', runTest);
+  onClick('btnCpSave', submit);
   el('btnCpCancel').addEventListener('click', close);
   el('cpToggleKey').addEventListener('click', () => {
     const input = el('cpApiKeyInput');

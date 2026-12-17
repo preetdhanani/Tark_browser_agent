@@ -1,4 +1,6 @@
-import { GEMINI_EMPTY_TEXT, UnreadableReplyError, scrubKey, statusOf } from './errors.ts';
+import { isJsonObject, readJsonString } from '../../shared/json.ts';
+import type { JsonObject } from '../../shared/json.ts';
+import { UnreadableReplyError, scrubKey, statusOf } from './errors.ts';
 import { Logger } from '../../shared/logger.ts';
 import {
   baseUrlOf,
@@ -64,7 +66,7 @@ export class AIMessage {
 
 export type BaseMessage = (SystemMessage | HumanMessage | AIMessage) & { text: string; usage?: TokenUsage };
 
-export function toLangChainMessages(turns: ChatTurn[], systemPrompt: string): BaseMessage[] {
+export function toLangChainMessages(turns: Array<ChatTurn>, systemPrompt: string): Array<BaseMessage> {
   return [
     new SystemMessage(systemPrompt),
     ...turns.map((turn) => (turn.role === 'assistant' ? new AIMessage(turn.content) : new HumanMessage(turn.content)))
@@ -81,7 +83,7 @@ export interface ProviderCall {
   baseUrl?: string;
   logTag: string;
   logTarget: string;
-  invoke(messages: BaseMessage[] | ChatTurn[], options?: InvokeOptions): Promise<BaseMessage>;
+  invoke(messages: Array<BaseMessage> | Array<ChatTurn>, options?: InvokeOptions): Promise<BaseMessage>;
   lastBody(): string | undefined;
 }
 
@@ -91,15 +93,50 @@ export interface FetchWatchOptions {
   apiKey?: string;
   headers?: Record<string, string>;
   stripSdkHeaders?: boolean;
-  removeHeaders?: string[];
+  removeHeaders?: Array<string>;
   keepReply?: boolean;
   refuseForeignRedirects?: string;
+}
+
+interface RequestHeaders {
+  [name: string]: string;
+}
+
+export interface LlmCallbackLike {
+  handleLLMError?: (error: Error | JsonObject | string) => void;
+  handleChatModelStart?: (serialized: { id: Array<string> }) => void;
+}
+
+interface GeminiGenerationConfig {
+  temperature: number;
+  thinkingConfig?: CompletionOptions['thinkingConfig'];
+}
+
+interface GeminiCallTurn {
+  role: 'user' | 'model';
+  parts: Array<{ text: string }>;
+}
+
+interface GeminiGenerateBody {
+  systemInstruction: { parts: Array<{ text: string }> };
+  contents: Array<GeminiCallTurn>;
+  generationConfig: GeminiGenerationConfig;
+}
+
+export function isLlmCallback(value: unknown): value is LlmCallbackLike {
+  return isJsonObject(value)
+    && (('handleLLMError' in value && typeof value.handleLLMError === 'function')
+      || ('handleChatModelStart' in value && typeof value.handleChatModelStart === 'function'));
 }
 
 function withWireHeaders(init: RequestInit | undefined, { headers, stripSdkHeaders, removeHeaders }: FetchWatchOptions): RequestInit | undefined {
   if (!headers && !stripSdkHeaders && !(removeHeaders && removeHeaders.length)) return init;
   const merged = new Headers(init?.headers);
-  if (stripSdkHeaders) for (const name of [...merged.keys()]) if (SDK_HEADER.test(name)) merged.delete(name);
+  if (stripSdkHeaders) {
+    for (const name of Array.from(merged.keys())) {
+      if (SDK_HEADER.test(name)) merged.delete(name);
+    }
+  }
   for (const [name, value] of Object.entries(headers ?? {})) merged.set(name, value);
   for (const name of removeHeaders ?? []) merged.delete(name);
   return { ...init, headers: merged };
@@ -170,8 +207,14 @@ export function watchFetch(options: FetchWatchOptions = {}) {
       body = scrubKey(text, options.apiKey);
       answered = status;
     },
-    asAnswered(error: unknown, signal?: AbortSignal | null): unknown {
-      if (statusOf(error) !== undefined || rejected || answered === undefined || signal?.aborted) return error;
+    asAnswered(error: unknown, signal?: AbortSignal | null): Error {
+      if (statusOf(error) !== undefined || rejected || answered === undefined || signal?.aborted) {
+        if (error instanceof Error) return error;
+        if (isJsonObject(error)) {
+          return Object.assign(new Error(readJsonString(error, 'message') || JSON.stringify(error), { cause: error }), error);
+        }
+        return new Error(String(error), { cause: error });
+      }
       return new UnreadableReplyError(answered, error);
     },
     fetch: (async (input: string | URL | Request, init?: RequestInit) => {
@@ -222,31 +265,51 @@ export function watchFetch(options: FetchWatchOptions = {}) {
 
 export function textOfChoices(raw: string | undefined): string {
   try {
-    const choice = (JSON.parse(raw ?? '') as { choices?: Array<{ message?: { content?: unknown }; text?: unknown }> } | null)?.choices?.[0];
-    const content = choice?.message?.content ?? choice?.text;
+    const parsed: unknown = JSON.parse(raw ?? '');
+    if (!isJsonObject(parsed) || !Array.isArray(parsed.choices)) return '';
+    const choice = parsed.choices[0];
+    if (!isJsonObject(choice)) return '';
+    const msg = isJsonObject(choice.message) ? choice.message : null;
+    const content = msg && msg.content !== undefined ? msg.content : choice.text;
     if (typeof content === 'string') return content;
-    if (Array.isArray(content)) return content.map((part: { text?: unknown } | null) => (typeof part?.text === 'string' ? part.text : '')).join('');
-  } catch {}
-  return '';
+    if (!Array.isArray(content)) return '';
+    let out = '';
+    for (const part of content) {
+      if (isJsonObject(part)) {
+        const text = readJsonString(part, 'text');
+        if (text) out += text;
+      }
+    }
+    return out;
+  } catch {
+    return '';
+  }
 }
 
-export function notifyCallbacks(callbacks: unknown, providerName: string, error?: unknown): void {
+export function notifyCallbacks(callbacks: unknown, providerName: string, error?: Error | JsonObject | string): void {
   if (!callbacks) return;
   const list = Array.isArray(callbacks) ? callbacks : [callbacks];
   for (const cb of list) {
+    if (!isLlmCallback(cb)) continue;
     if (error) {
-      if (typeof cb?.handleLLMError === 'function') {
-        try { cb.handleLLMError(error); } catch {}
+      if (typeof cb.handleLLMError === 'function') {
+        try {
+          cb.handleLLMError(error);
+        } catch {
+          Logger.debug('ApiClients', `[CALLBACK] handleLLMError threw for ${providerName}`);
+        }
       }
-    } else {
-      if (typeof cb?.handleChatModelStart === 'function') {
-        try { cb.handleChatModelStart({ id: ['test', providerName] }); } catch {}
+    } else if (typeof cb.handleChatModelStart === 'function') {
+      try {
+        cb.handleChatModelStart({ id: ['test', providerName] });
+      } catch {
+        Logger.debug('ApiClients', `[CALLBACK] handleChatModelStart threw for ${providerName}`);
       }
     }
   }
 }
 
-function toPlainMessages(messages: Array<any>): Array<{ role: string; content: string }> {
+function toPlainMessages(messages: Array<BaseMessage> | Array<ChatTurn>): Array<ChatTurn> {
   return messages.map((m) => {
     let role = m.role;
     if (!role) {
@@ -254,7 +317,7 @@ function toPlainMessages(messages: Array<any>): Array<{ role: string; content: s
       else if (m instanceof SystemMessage) role = 'system';
       else role = 'user';
     }
-    const content = typeof m.content === 'string' ? m.content : (typeof m.text === 'string' ? m.text : String(m.content ?? ''));
+    const content = typeof m.content === 'string' ? m.content : ('text' in m && typeof m.text === 'string' ? m.text : String(m.content ?? ''));
     return { role, content };
   });
 }
@@ -284,7 +347,7 @@ function openaiFamilyCall(provider: 'openrouter' | 'openai' | 'openai_compatible
   const model = modelOf(settings) || defaultModel;
   const isDev = isDeveloperRoleModel(model);
 
-  const headers: Record<string, string> = {
+  const headers: RequestHeaders = {
     'content-type': 'application/json'
   };
   if (apiKey) {
@@ -344,8 +407,8 @@ function openaiFamilyCall(provider: 'openrouter' | 'openai' | 'openai_compatible
         const reply = new AIMessage(parsed.content);
         if (parsed.usage) reply.usage = parsed.usage;
         return reply;
-      } catch (err) {
-        const wrapped = watch.asAnswered(err, options.signal);
+      } catch (error) {
+        const wrapped = watch.asAnswered(error, options.signal);
         notifyCallbacks(options.callbacks, logTag, wrapped);
         throw wrapped;
       }
@@ -356,7 +419,7 @@ function openaiFamilyCall(provider: 'openrouter' | 'openai' | 'openai_compatible
 
 function anthropicCall(settings: LlmSettings, apiKey: string): ProviderCall {
   const model = modelOf(settings) || 'claude-3-5-sonnet-20241022';
-  const headers: Record<string, string> = {
+  const headers: RequestHeaders = {
     'anthropic-dangerous-direct-browser-access': 'true',
     'anthropic-version': '2023-06-01',
     'content-type': 'application/json',
@@ -409,8 +472,8 @@ function anthropicCall(settings: LlmSettings, apiKey: string): ProviderCall {
         const reply = new AIMessage(parsed.text);
         if (parsed.usage) reply.usage = parsed.usage;
         return reply;
-      } catch (err) {
-        const wrapped = watch.asAnswered(err, options.signal);
+      } catch (error) {
+        const wrapped = watch.asAnswered(error, options.signal);
         notifyCallbacks(options.callbacks, 'AnthropicClient', wrapped);
         throw wrapped;
       }
@@ -435,18 +498,19 @@ function geminiCall(settings: LlmSettings, apiKey: string, thinkingConfig?: Comp
       try {
         const plain = toPlainMessages(messages);
         const systemMessage = plain.find((m) => m.role === 'system');
-        const turns = plain.filter((m) => m.role !== 'system').map((m) => ({
+        const turns: Array<GeminiCallTurn> = plain.filter((m) => m.role !== 'system').map((m) => ({
           role: m.role === 'assistant' ? 'model' : 'user',
           parts: [{ text: m.content }]
         }));
 
-        const body: Record<string, unknown> = {
+        const generationConfig: GeminiGenerationConfig = {
+          temperature: settings.temperature ?? 0.1
+        };
+        if (thinkingConfig) generationConfig.thinkingConfig = thinkingConfig;
+        const body: GeminiGenerateBody = {
           systemInstruction: { parts: [{ text: systemMessage?.content || 'SYS' }] },
           contents: turns,
-          generationConfig: {
-            temperature: settings.temperature ?? 0.1,
-            ...(thinkingConfig ? { thinkingConfig } : {})
-          }
+          generationConfig
         };
 
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:streamGenerateContent?alt=sse`;
@@ -465,11 +529,15 @@ function geminiCall(settings: LlmSettings, apiKey: string, thinkingConfig?: Comp
           watch.recordBody(rawText, response.status);
           let message = rawText;
           try {
-            const parsed = JSON.parse(rawText);
-            if (parsed.error?.message) {
-              message = scrubKey(parsed.error.message, apiKey);
+            const parsed: unknown = JSON.parse(rawText);
+            const errObj = isJsonObject(parsed) && isJsonObject(parsed.error) ? parsed.error : null;
+            const errMsg = errObj ? readJsonString(errObj, 'message') : undefined;
+            if (errMsg) {
+              message = scrubKey(errMsg, apiKey);
             }
-          } catch {}
+          } catch {
+            Logger.debug('ApiClients', '[GEMINI] Non-JSON error body');
+          }
           const error = new Error(message);
           Object.assign(error, { status: response.status, headers: response.headers, rawBody: rawText });
           throw error;
@@ -483,9 +551,10 @@ function geminiCall(settings: LlmSettings, apiKey: string, thinkingConfig?: Comp
           reply.usage_metadata = { input_tokens: parsed.usage.promptTokens, output_tokens: parsed.usage.outputTokens };
         }
         return reply;
-      } catch (err) {
-        notifyCallbacks(options.callbacks, 'GeminiClient', err);
-        throw err;
+      } catch (error) {
+        const wrappedError = error instanceof Error ? error : (isJsonObject(error) ? error : String(error));
+        notifyCallbacks(options.callbacks, 'GeminiClient', wrappedError);
+        throw error;
       }
     },
     lastBody: watch.body
@@ -551,7 +620,7 @@ function customOpenaiCall(descriptor: CustomProvider, settings: LlmSettings, api
   const baseURL = normalizeCustomOpenaiBase(descriptor.baseUrl);
   const watch = watchFetch({ apiKey, keepReply: true, refuseForeignRedirects: origin });
 
-  const headers: Record<string, string> = { 'content-type': 'application/json' };
+  const headers: RequestHeaders = { 'content-type': 'application/json' };
   if (apiKey) headers['authorization'] = `Bearer ${apiKey}`;
 
   return {
@@ -593,23 +662,23 @@ function customOpenaiCall(descriptor: CustomProvider, settings: LlmSettings, api
         const rawText = await response.text();
         watch.recordBody(rawText, response.status);
 
-        let data: any;
+        let data: JsonObject | null;
         try {
-          data = JSON.parse(rawText);
+          const parsedRaw: unknown = JSON.parse(rawText);
+          data = isJsonObject(parsedRaw) ? parsedRaw : null;
         } catch {
           throw new UnreadableReplyError(response.status, new Error('Invalid JSON'));
         }
 
-        if (!data || typeof data !== 'object' || data.error || (!Array.isArray(data.choices) && !data.output)) {
+        if (!data || data.error || (!Array.isArray(data.choices) && !data.output)) {
           throw new UnreadableReplyError(response.status, new Error('Not a chat reply'));
         }
 
         let text = textOfChoices(rawText);
         if (!text && useResponses) {
-          try {
-            const parsed = JSON.parse(rawText);
-            text = parsed.output?.[0]?.content?.[0]?.text || '';
-          } catch {}
+          const firstOut = Array.isArray(data.output) && isJsonObject(data.output[0]) ? data.output[0] : null;
+          const firstContent = firstOut && Array.isArray(firstOut.content) && isJsonObject(firstOut.content[0]) ? firstOut.content[0] : null;
+          text = firstContent ? (readJsonString(firstContent, 'text') ?? '') : '';
         }
         const usage = usageOfOpenAI(data);
         return new AIMessage(text, usage ? { usage } : undefined);
@@ -617,8 +686,10 @@ function customOpenaiCall(descriptor: CustomProvider, settings: LlmSettings, api
 
       try {
         return await sendRequest(strategy === 'responses');
-      } catch (error: any) {
-        const rawBody = watch.body() || String(error?.rawBody || error?.message || '');
+      } catch (error) {
+        const rawBody = watch.body()
+          || (isJsonObject(error) ? readJsonString(error, 'rawBody') : undefined)
+          || (error instanceof Error ? error.message : '');
         if (strategy !== 'responses' && isResponsesApiError(rawBody)) {
           recordResponsesApiStrategy(origin);
           try {
@@ -645,7 +716,7 @@ function customAnthropicCall(descriptor: CustomProvider, settings: LlmSettings, 
     removeHeaders: apiKey ? [] : ['x-api-key']
   });
 
-  const headers: Record<string, string> = {
+  const headers: RequestHeaders = {
     'content-type': 'application/json',
     'anthropic-version': '2023-06-01',
     'anthropic-dangerous-direct-browser-access': 'true'

@@ -28,7 +28,7 @@ import {
 /** A document with the little bit of DOM the overlay uses. */
 function fakeDoc() {
   const elements = new Map<string, any>();
-  const appended: any[] = [];
+  const appended: Array<any> = [];
 
   const body: any = {
     appendChild: (el: any) => {
@@ -87,8 +87,8 @@ function must<T>(value: T | null | undefined, what: string): T {
 }
 
 /** The children of a container, as an array. An HTMLCollection is array-like, not an array. */
-function kids(container: HTMLElement): HTMLElement[] {
-  return Array.from(container.children) as HTMLElement[];
+function kids(container: HTMLElement): Array<HTMLElement> {
+  return Array.from(container.children) as Array<HTMLElement>;
 }
 
 test('the overlay is injected once, with a container and a pointer', () => {
@@ -148,7 +148,7 @@ test('the pointer moves to where it was told, and fades out again', async () => 
   assert.equal(tip.style.transform, 'translate(120px, 240px) scale(1)');
 
   // The pointer fades on its own after a while, so it does not stay on the screen.
-  await new Promise((r) => setTimeout(r, 2700));
+  await new Promise<void>((r) => { setTimeout(r, 2700); });
   assert.equal(tip.style.opacity, '0', 'and it fades out again');
 });
 
@@ -159,7 +159,7 @@ test('a second move replaces the first, so the pointer does not fade early', asy
 
   let timer: ReturnType<typeof setTimeout> | null = null;
   animateCursor(10, 10, tip, () => timer, (t) => { timer = t; });
-  await new Promise((r) => setTimeout(r, 100));
+  await new Promise<void>((r) => { setTimeout(r, 100); });
   animateCursor(200, 200, tip, () => timer, (t) => { timer = t; });
 
   assert.equal(tip.style.transform, 'translate(200px, 200px) scale(1)');
@@ -181,7 +181,7 @@ test('a click leaves a ripple, and the ripple goes away again', async () => {
   assert.equal(mark.style.top, '400px');
   assert.equal(mark.style.pointerEvents, 'none', 'the ripple does not take clicks');
 
-  await new Promise((r) => setTimeout(r, 600));
+  await new Promise<void>((r) => { setTimeout(r, 600); });
   assert.equal(
     kids(box).some((el) => el.className === 'tark-click-ripple'),
     false,
@@ -195,7 +195,7 @@ test('a highlighted element gets its own style back', async () => {
   highlightElement(el);
   assert.equal(el.style.outline, '3px solid #ff7a00', 'the ring is on');
 
-  await new Promise((r) => setTimeout(r, 1300));
+  await new Promise<void>((r) => { setTimeout(r, 1300); });
   assert.equal(el.style.outline, '1px solid blue', 'the own style is back');
   assert.equal(el.style.transition, 'none', 'and so is the transition');
 });
@@ -206,10 +206,10 @@ test('an element highlighted twice keeps its own style, not the ring (BUG-29)', 
   const el: any = { style: { outline: '1px solid blue', outlineOffset: '0px', transition: 'none' } };
 
   highlightElement(el);
-  await new Promise((r) => setTimeout(r, 400));
+  await new Promise<void>((r) => { setTimeout(r, 400); });
   highlightElement(el);
 
-  await new Promise((r) => setTimeout(r, 1300));
+  await new Promise<void>((r) => { setTimeout(r, 1300); });
   assert.equal(el.style.outline, '1px solid blue', 'the own style is back, not the ring');
 });
 

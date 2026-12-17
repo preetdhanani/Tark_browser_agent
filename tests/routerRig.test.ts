@@ -65,8 +65,9 @@ test('routerRig: START_TASK runs a real task on the injected model, and the pane
   assert.equal(done['task'], 'Find the price of item 42');
   assert.equal(((done['history'] as Array<{ type: string; answer?: string }>).find((h) => h.type === 'finish'))?.answer, 'Item 42 costs 99 USD.');
   const pushed = panel.lastState();
-  assert.equal(pushed?.['status'], 'idle');
-  assert.ok((pushed?.['history'] as unknown[]).length > 0, 'the panel was pushed the history');
+  assert.ok(pushed);
+  assert.equal(pushed['status'], 'idle');
+  assert.ok((pushed['history'] as Array<unknown>).length > 0, 'the panel was pushed the history');
   // The MCP loop is one node: the plan reply, the scroll and the finish are three calls of it.
   assert.deepEqual(rig.llm.callsOf('mcp').map((c) => c.outcome), ['text', 'text', 'text']);
   // The measured scroll first asks the page which box to move; this short page is already at its
@@ -79,7 +80,7 @@ test('routerRig: START_TASK runs a real task on the injected model, and the pane
 });
 
 test('routerRig: the icon click opens the panel without a group, useLlm picks a model per tab, and the next rig starts clean', async () => {
-  const before = (globalThis as Record<string, unknown>)['chrome'];
+  const before = Object.getOwnPropertyDescriptor(globalThis, 'chrome')?.value;
   const rigA = await routerRig({ tabs: [{ id: 100, url: 'chrome://newtab/', windowId: 1, active: true }] });
 
   await rigA.clickIcon();
@@ -100,7 +101,7 @@ test('routerRig: the icon click opens the panel without a group, useLlm picks a 
   const moduleA = rigA.module;
 
   await rigA.cleanup();
-  assert.equal((globalThis as Record<string, unknown>)['chrome'], before, 'the chrome global is put back');
+  assert.equal(Object.getOwnPropertyDescriptor(globalThis, 'chrome')?.value, before, 'the chrome global is put back');
   assert.equal(runtimeRegistry.get('100'), undefined, 'and so is the registry');
   assert.equal(runtimeRegistry.get('200'), undefined);
 
@@ -118,6 +119,6 @@ test('routerRig: the icon click opens the panel without a group, useLlm picks a 
 test('routerRig: the router path is one constant, and it names a file that exists', () => {
   assert.ok(existsSync(new URL(`../${ROUTER_MODULE}`, import.meta.url)), `${ROUTER_MODULE} exists`);
   const source = readFileSync(new URL('./helpers/routerRig.ts', import.meta.url), 'utf8');
-  const literal = ROUTER_MODULE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const literal = ROUTER_MODULE.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
   assert.equal(source.match(new RegExp(`['"\`]${literal}['"\`]`, 'g'))?.length, 1, 'the rig names the router file in exactly one place, so the Stage 5c rename is one line');
 });

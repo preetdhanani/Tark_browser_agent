@@ -24,14 +24,13 @@ function styleOf(el: Element, win: Window): CSSStyleDeclaration | null {
 }
 
 export function scrollsVertically(el: Element, win: Window): boolean {
-  const h = el as HTMLElement;
-  if (!(h.scrollHeight > h.clientHeight + EDGE_SLACK)) return false;
+  if (!(el.scrollHeight > el.clientHeight + EDGE_SLACK)) return false;
   const style = styleOf(el, win);
   return !!style && SCROLLS.test(style.overflowY || '');
 }
 
 export function windowScrolls(doc: Document, win: Window): boolean {
-  const root = (doc.scrollingElement || doc.documentElement) as HTMLElement | null;
+  const root = doc.scrollingElement || doc.documentElement;
   if (!root) return false;
   if (!(root.scrollHeight > (win.innerHeight || 0) + EDGE_SLACK)) return false;
   for (const el of [doc.documentElement, doc.body]) {
@@ -44,6 +43,10 @@ export function windowScrolls(doc: Document, win: Window): boolean {
 
 export function bodyIsDistinctScrollBox(doc: Document, win: Window): boolean {
   return Boolean(doc.body && doc.scrollingElement !== doc.body && !windowScrolls(doc, win) && scrollsVertically(doc.body, win));
+}
+
+function isShadowHostRoot(node: Node | null | undefined): node is ShadowRoot {
+  return Boolean(node && 'host' in node && node.host);
 }
 
 export function scrollBoxAround(el: Element | null, doc: Document, win: Window, direction?: 'up' | 'down'): ScrollBox {
@@ -62,8 +65,8 @@ export function scrollBoxAround(el: Element | null, doc: Document, win: Window, 
       if (!firstBox) firstBox = node;
       if (canMove(node)) return node;
     }
-    const root = typeof node.getRootNode === 'function' ? Object(node.getRootNode()) : null;
-    node = node.parentElement || (root && root.host) || null;
+    const root = typeof node.getRootNode === 'function' ? node.getRootNode() : null;
+    node = node.parentElement || (isShadowHostRoot(root) ? root.host : null);
   }
   if (firstBox && direction && windowScrolls(doc, win) && canMove(null)) return null;
   return firstBox;
@@ -111,12 +114,11 @@ export function positionOf(box: ScrollBox, doc: Document, win: Window): ScrollPo
   let max: number;
   let height: number;
   if (box) {
-    const h = box as HTMLElement;
-    top = h.scrollTop;
-    height = h.clientHeight;
-    max = Math.max(0, h.scrollHeight - h.clientHeight);
+    top = box.scrollTop;
+    height = box.clientHeight;
+    max = Math.max(0, box.scrollHeight - box.clientHeight);
   } else {
-    const root = (doc.scrollingElement || doc.documentElement) as HTMLElement | null;
+    const root = doc.scrollingElement || doc.documentElement;
     top = win.scrollY || 0;
     height = win.innerHeight || 0;
     max = Math.max(0, (root ? root.scrollHeight : 0) - ((root && root.clientHeight) || height));
@@ -132,18 +134,18 @@ export function stepOf(position: ScrollPosition): number {
 
 export function labelOfBox(box: ScrollBox): string {
   if (!box) return 'the page';
-  const attr = (name: string) => (typeof box.getAttribute === 'function' ? box.getAttribute(name) || '' : '').replace(/\s+/g, ' ').trim();
+  const attr = (name: string) => (typeof box.getAttribute === 'function' ? box.getAttribute(name) || '' : '').replaceAll(/\s+/g, ' ').trim();
   let name = attr('aria-label');
   if (!name) {
     const ids = attr('aria-labelledby').split(' ').filter(Boolean);
     const doc = box.ownerDocument;
-    name = ids.map((id) => (doc && doc.getElementById(id)?.textContent) || '').join(' ').replace(/\s+/g, ' ').trim();
+    name = ids.map((id) => (doc && doc.getElementById(id)?.textContent) || '').join(' ').replaceAll(/\s+/g, ' ').trim();
   }
   const tag = (box.tagName || 'div').toLowerCase();
   if (name) return `the "${name.slice(0, 60)}" ${tag === 'main' || tag === 'div' || tag === 'section' ? 'panel' : tag}`;
-  const id = (box as HTMLElement).id;
+  const id = box.id;
   if (id) return `the scroll area #${id.slice(0, 40)}`;
-  const cls = typeof (box as HTMLElement).className === 'string' ? (box as HTMLElement).className.trim().split(/\s+/)[0] : '';
+  const cls = typeof box.className === 'string' ? box.className.trim().split(/\s+/)[0] : '';
   return cls ? `the scroll area ${tag}.${cls.slice(0, 40)}` : `the scroll area <${tag}>`;
 }
 
@@ -178,11 +180,11 @@ export function pickScrollTarget(doc: Document, win: Window, at: { element?: Ele
 }
 
 export function scrollInstantly(box: ScrollBox, win: Window, delta: number): void {
-  const target: any = box || win;
+  const target: Element | Window = box || win;
   try {
     target.scrollBy({ top: delta, behavior: 'instant' });
   } catch {
-    if (box) (box as HTMLElement).scrollTop += delta;
+    if (box) box.scrollTop += delta;
     else win.scrollTo(win.scrollX || 0, (win.scrollY || 0) + delta);
   }
 }
@@ -211,7 +213,7 @@ export function scrollToEdge(box: ScrollBox, doc: Document, win: Window, to: 'to
 
 export async function settledPosition(
   read: () => ScrollPosition,
-  { quietMs = 200, bottomQuietMs, maxMs = 1500, everyMs = 40, sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms)), now = () => Date.now() }: {
+  { quietMs = 200, bottomQuietMs, maxMs = 1500, everyMs = 40, sleep = (ms: number) => new Promise<void>((r) => { setTimeout(r, ms); }), now = () => Date.now() }: {
     quietMs?: number; bottomQuietMs?: number; maxMs?: number; everyMs?: number; sleep?: (ms: number) => Promise<void>; now?: () => number;
   } = {}
 ): Promise<ScrollPosition> {

@@ -32,7 +32,7 @@ const stateWith = (context, status = 'idle') => ({
   stepCount: 0,
   stateVersion: ++version,
   bootId: 'boot-ctx',
-  context: { used: 31_200, window: 262144, windowSource: 'default', estimated: true, summarizedTurns: 0, hasEarlierTurn: true, compacting: false, ...context }
+  context: { used: 31_200, window: 262_144, windowSource: 'default', estimated: true, summarizedTurns: 0, hasEarlierTurn: true, compacting: false, ...context }
 });
 
 /** A click whose target is the card button `what` (the fake DOM has no closest()). */
@@ -108,13 +108,13 @@ test('the Settings field saves a window for the chosen model, refuses a non-coun
   input.value = '200K';
   await input.dispatchEvent('change');
   await settle(5);
-  assert.equal(storage.data.agent_settings.contextWindow[key], 200000);
+  assert.equal(storage.data.agent_settings.contextWindow[key], 200_000);
   assert.equal(input.value, '200000', 'the field shows the stored number');
 
   input.value = 'lots';
   await input.dispatchEvent('change');
   await settle(5);
-  assert.equal(storage.data.agent_settings.contextWindow[key], 200000, 'a non-count is not saved');
+  assert.equal(storage.data.agent_settings.contextWindow[key], 200_000, 'a non-count is not saved');
   assert.match(getEl('contextWindowHint').textContent, /not a token count/);
   assert.equal(getEl('contextWindowHint').classList.contains('is-error'), true);
 

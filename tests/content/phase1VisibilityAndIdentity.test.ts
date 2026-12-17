@@ -24,7 +24,7 @@ function makeNode(opts: {
   pointerEvents?: string;
   checkOpacityTrue?: boolean;
   checkOpacityFalse?: boolean;
-  labels?: unknown[];
+  labels?: Array<unknown>;
   options?: Array<{ textContent: string }>;
   selectedIndex?: number;
 }) {
@@ -46,8 +46,8 @@ function makeNode(opts: {
     innerText: opts.text ?? '',
     textContent: opts.text ?? '',
     isConnected: true,
-    children: [] as any[],
-    childNodes: opts.text ? [{ nodeType: 3, textContent: opts.text }] : ([] as any[]),
+    children: [] as Array<any>,
+    childNodes: opts.text ? [{ nodeType: 3, textContent: opts.text }] : ([] as Array<any>),
     parentElement: null as any,
     parentNode: null as any,
     previousElementSibling: null as any,
@@ -79,7 +79,7 @@ function makeNode(opts: {
     },
     querySelector: () => null,
     querySelectorAll: (sel: string) => {
-      const out: any[] = [];
+      const out: Array<any> = [];
       const walk = (n: any) => {
         for (const c of n.children || []) {
           if (matchesSimpleSelector(c, sel)) out.push(c);
@@ -89,7 +89,7 @@ function makeNode(opts: {
       walk(node);
       return out;
     },
-    add(...kids: any[]) {
+    add(...kids: Array<any>) {
       for (const k of kids) {
         const prev = node.children.at(-1) ?? null;
         if (prev) prev.nextElementSibling = k;
@@ -101,7 +101,7 @@ function makeNode(opts: {
       }
       return node;
     },
-    attachShadow(...kids: any[]) {
+    attachShadow(...kids: Array<any>) {
       const root: any = {
         host: node,
         children: kids,
@@ -116,8 +116,8 @@ function makeNode(opts: {
           return null;
         },
         querySelectorAll: (sel: string) => {
-          const out: any[] = [];
-          const walk = (list: any[]) => {
+          const out: Array<any> = [];
+          const walk = (list: Array<any>) => {
             for (const c of list) {
               if (matchesSimpleSelector(c, sel)) out.push(c);
               walk(c.children || []);
@@ -176,7 +176,7 @@ function makeDoc(body: any, title = 'Page') {
     body,
     querySelector: () => null,
     querySelectorAll: (sel: string) => {
-      const out: any[] = [];
+      const out: Array<any> = [];
       const walk = (n: any) => {
         for (const c of n.children || []) {
           if (matchesSimpleSelector(c, sel)) out.push(c);
@@ -244,7 +244,7 @@ test('maxElements: 0 leaves elementMap, counter, elements and foundElements unto
   win.domCompressor = compressor;
   new Function('window', 'document', 'chrome', CONTENT_SRC)(win, doc, chromeMock);
   const wireResp: any = await withGlobals({ window: win, document: doc }, () =>
-    new Promise((resolve) => listener({ action: 'GET_DOM_SNAPSHOT', payload: { maxElements: 0 } }, {}, resolve))
+    new Promise((resolve) => { listener({ action: 'GET_DOM_SNAPSHOT', payload: { maxElements: 0 } }, {}, resolve); })
   );
   assert.equal(wireResp.success, true);
   assert.deepEqual(wireResp.data.elementInfo, {}, 'wire response must not leak preserved elementInfo');
@@ -252,7 +252,7 @@ test('maxElements: 0 leaves elementMap, counter, elements and foundElements unto
 });
 
 test('TarkMCPServer tracks docId across get_page_elements & find and preserves surviving foundElements lines only on same docId', async (t) => {
-  const sentPayloads: any[] = [];
+  const sentPayloads: Array<any> = [];
   let currentDocId = 'doc-A';
   const fc = fakeChrome({
     tabs: { list: [{ id: 10, url: 'https://app.test/', title: 'App', windowId: 1 }] },
@@ -399,9 +399,9 @@ test('content.js isAcceptedHit and VERIFY_CLICK_POINT accept a hit inside a labe
   const chromeMock = { runtime: { onMessage: { addListener: (fn: any) => { listener = fn; } } } };
   new Function('window', 'document', 'chrome', CONTENT_SRC)(win, doc, chromeMock);
 
-  const verified: any = await new Promise((resolve) =>
-    listener({ action: 'VERIFY_CLICK_POINT', payload: { x: 15, y: 15, element_id: 1 } }, {}, resolve)
-  );
+  const verified: any = await new Promise((resolve) => {
+    listener({ action: 'VERIFY_CLICK_POINT', payload: { x: 15, y: 15, element_id: 1 } }, {}, resolve);
+  });
   assert.equal(verified.success, true);
   assert.equal(verified.withinTarget, true);
 });

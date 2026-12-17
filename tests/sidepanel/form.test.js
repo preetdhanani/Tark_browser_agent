@@ -118,6 +118,7 @@ globalThis.chrome = {
 const {
   loadSettings,
   autoSaveCurrentForm,
+  connectPort,
   openComboboxMenu,
   closeComboboxMenu,
   initEventListeners,
@@ -140,7 +141,7 @@ test('BUG-01: loadSettings preserves ollamaNumPredict and autoSaveCurrentForm do
       model: 'qwen2.5:14b',
       maxSteps: 250,
       actionDelayMs: 1000,
-      llmTimeoutMs: 120000
+      llmTimeoutMs: 120_000
     }
   };
 
@@ -190,9 +191,7 @@ test('BUG-08: typing 20 characters into baseUrlInput debounces autoSaveCurrentFo
     assert.equal(saveCount, 0, 'no save should fire synchronously during rapid typing');
 
     // Wait for the 400ms debounce to fire
-    await new Promise((resolve) => setTimeout(resolve, 450));
-
-    // Exactly 1 save should have completed
+    await new Promise((resolve) => { setTimeout(resolve, 450); });
     assert.equal(saveCount, 1, 'exactly one autoSave should fire after debounce expires');
   } finally {
     globalThis.chrome.storage.local.set = originalSet;
@@ -208,7 +207,7 @@ test('BUG-07: typing API key debounces model fetching and requires at least 8 ch
   // Type fewer than 8 characters
   apiKeyInput.value = 'nvapi-1';
   apiKeyInput.dispatchEvent({ type: 'input' });
-  await new Promise((resolve) => setTimeout(resolve, 450));
+  await new Promise((resolve) => { setTimeout(resolve, 450); });
 
   const modelFetchesShort = sentBgMessages.filter((m) => m.action === 'FETCH_MODELS');
   assert.equal(modelFetchesShort.length, 0, 'should not fetch models when key has fewer than 8 characters');
@@ -225,7 +224,7 @@ test('BUG-07: typing API key debounces model fetching and requires at least 8 ch
   assert.equal(fetchesImmediate.length, 0, 'no model fetch during rapid typing');
 
   // Wait for 400ms debounce to expire
-  await new Promise((resolve) => setTimeout(resolve, 450));
+  await new Promise((resolve) => { setTimeout(resolve, 450); });
 
   const fetchesAfter = sentBgMessages.filter((m) => m.action === 'FETCH_MODELS');
   assert.equal(fetchesAfter.length, 1, 'at most one model fetch fires after debounce expires');
@@ -241,7 +240,7 @@ test('BUG-07: pasting API key does not trigger duplicate model fetches', async (
   apiKeyInput.dispatchEvent({ type: 'input' });
 
   // Wait past both the 200ms paste timer and 400ms input debounce
-  await new Promise((resolve) => setTimeout(resolve, 500));
+  await new Promise((resolve) => { setTimeout(resolve, 500); });
 
   const modelFetches = sentBgMessages.filter((m) => m.action === 'FETCH_MODELS');
   assert.equal(modelFetches.length, 1, 'pasting key must result in exactly 1 model fetch, not duplicates');
@@ -260,13 +259,13 @@ test('provider switching preserves custom timeout and updates base URL placehold
   // Switch to nvidia: timeout should become nvidia's default (300000)
   providerSelect.value = 'nvidia';
   await providerSelect.dispatchEvent({ type: 'change' });
-  assert.equal(timeoutInput.value, 300000, 'nvidia should use its default 300000ms timeout');
+  assert.equal(timeoutInput.value, 300_000, 'nvidia should use its default 300000ms timeout');
   assert.equal(baseUrlInput.placeholder, 'https://integrate.api.nvidia.com/v1', 'placeholder updates for nvidia');
 
   // Switch back to openai: custom global timeout (65000) should be restored
   providerSelect.value = 'openai';
   await providerSelect.dispatchEvent({ type: 'change' });
-  assert.equal(timeoutInput.value, 65000, 'openai should restore the 65000ms custom timeout');
+  assert.equal(timeoutInput.value, 65_000, 'openai should restore the 65000ms custom timeout');
   assert.equal(baseUrlInput.placeholder, 'https://api.openai.com', 'placeholder updates for openai');
 });
 
@@ -320,15 +319,15 @@ test('H2 UI: maxTokensInput loads, saves, and clears maxTokens setting', async (
       baseUrl: 'https://api.openai.com/v1',
       apiKey: 'sk-1',
       model: 'gpt-4o-mini',
-      maxTokens: 24576
+      maxTokens: 24_576
     }
   };
   await loadSettings();
-  assert.equal(maxTokensInput.value, 24576);
+  assert.equal(maxTokensInput.value, 24_576);
 
   maxTokensInput.value = '32768';
   await autoSaveCurrentForm();
-  assert.equal(mockStorage.agent_settings.maxTokens, 32768);
+  assert.equal(mockStorage.agent_settings.maxTokens, 32_768);
 
   maxTokensInput.value = '';
   await autoSaveCurrentForm();
@@ -345,4 +344,51 @@ test('L3: shotCache enforces MAX_SHOT_CACHE LRU bound without losing recently re
   assert.ok(shotCache.has('img-0'), 'recently accessed entry survives eviction');
   assert.equal(shotCache.has('img-1'), false, 'oldest unaccessed entry was evicted');
   shotCache.clear();
+});
+
+test('connectPort disconnects previous port and ignores stale port onDisconnect', async () => {
+  const ports = [];
+  const origConnect = globalThis.chrome.runtime.connect;
+  const origSend = globalThis.chrome.runtime.sendMessage;
+  const origTabs = globalThis.chrome.tabs;
+  const pill = getEl('statusPill');
+  globalThis.chrome.tabs = { query: (_q, cb) => cb([{ id: 101 }]) };
+  globalThis.chrome.runtime.sendMessage = (_msg, cb) => cb?.({ status: 'idle', history: [] });
+  globalThis.chrome.runtime.connect = ({ name }) => {
+    const onDisconnect = [];
+    const port = {
+      name,
+      disconnected: false,
+      disconnect() { port.disconnected = true; },
+      onMessage: { addListener() {} },
+      onDisconnect: { addListener: (fn) => onDisconnect.push(fn) },
+      fireDisconnect() { for (const fn of onDisconnect) fn(); }
+    };
+    ports.push(port);
+    return port;
+  };
+  try {
+    connectPort();
+    await new Promise((r) => { setTimeout(r, 10); });
+    connectPort();
+    await new Promise((r) => { setTimeout(r, 10); });
+    assert.equal(ports.length, 2);
+    assert.equal(ports[0].disconnected, true, 'old port disconnected on reconnect');
+    assert.equal(ports[1].disconnected, false);
+    assert.equal(pill.classList.contains('reconnecting'), false);
+
+    ports[0].fireDisconnect();
+    assert.equal(pill.classList.contains('reconnecting'), false, 'stale port disconnect must not toggle reconnecting or null active port');
+    await new Promise((r) => { setTimeout(r, 350); });
+    assert.equal(ports.length, 2, 'stale port disconnect must not schedule reconnect');
+
+    ports[1].fireDisconnect();
+    assert.equal(pill.classList.contains('reconnecting'), true, 'live port disconnect updates banner and reconnects');
+    await new Promise((r) => { setTimeout(r, 350); });
+    assert.equal(ports.length, 3);
+  } finally {
+    globalThis.chrome.runtime.connect = origConnect;
+    globalThis.chrome.runtime.sendMessage = origSend;
+    globalThis.chrome.tabs = origTabs;
+  }
 });

@@ -74,7 +74,6 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { startFixtureServer } from './lib/fixtureServer.mjs';
 import { startOllamaProxy } from './lib/ollamaProxy.mjs';
 import { PLACEHOLDER_KEY, startKeyProxy } from './lib/keyProxy.mjs';
@@ -83,7 +82,7 @@ import { missingManifestFiles, prepareExtensionCopy } from './lib/extensionCopy.
 import { lastTurn, pageReadSteps, runFacts, resumeRequestProblems, stopPointReached, TASKS } from '../mcp/tasks.mjs';
 import { aggregate, aggregateLines, callsForReport, expectedFinishOutcome, runVerdict } from './lib/metrics.mjs';
 
-const HERE = path.dirname(fileURLToPath(import.meta.url));
+const HERE = import.meta.dirname;
 const REPO = path.resolve(HERE, '..', '..');
 const DIST = path.join(REPO, 'dist');
 const SITE = path.join(REPO, 'tests', 'fixtures', 'site');
@@ -122,7 +121,7 @@ const MODEL = args.model || (REAL ? REAL.defaultModel : 'qwen3.8:27b-mlx');
 /** The card title the panel draws for each finish outcome (OUTCOME_CARD in sidepanel/sidepanel.js). */
 const OUTCOME_TITLE = { done: 'Done', partial: 'Partly done', blocked: 'Could not finish' };
 const FIXTURE_PORT = Number(process.env.FIXTURE_PORT || 8765);
-const PROXY_PORT = Number(process.env.PROXY_PORT || 11435);
+const PROXY_PORT = Number(process.env.PROXY_PORT || 11_435);
 // Per task: --timeout, else the task's own timeoutMs, else this default.
 const TASK_TIMEOUT_MS = Number(args.timeout || 6 * 60 * 1000);
 // The engine's hard step cap. Open-web research takes many steps (search, open, read, compare), so it gets 60.
@@ -139,18 +138,18 @@ const PAUSE_GRACE_MS = 3000;
 const SNAPSHOT_PAGES = ['store'];
 // Every run saves its screenshots here (one folder per task): the side panel with the steps and
 // the end result, and the end state of the page. Gitignored; --panel-screenshots overrides the root.
-const RUN_STAMP = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+const RUN_STAMP = new Date().toISOString().replaceAll(/[:.]/g, '-').slice(0, 19);
 const SHOT_ROOT = path.join(HERE, 'screenshots', RUN_STAMP);
 
 /** A task's start address: the fixture server plus the page, or a real URL (an open-web task, --prompt) as it stands. */
 const absolute = (page, fixtures) => (/^https?:\/\//.test(page) ? page : `${fixtures.origin}/${page}`);
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
 const fmtInt = (n) => (n === null || n === undefined ? '-' : Number(n).toLocaleString('en-US'));
 
 function oneLine(value, max = 160) {
   const s = (typeof value === 'string' ? value : JSON.stringify(value)) || '';
-  const flat = s.replace(/\s+/g, ' ').trim();
+  const flat = s.replaceAll(/\s+/g, ' ').trim();
   return flat.length > max ? `${flat.slice(0, max - 3)}...` : flat;
 }
 
@@ -230,11 +229,11 @@ process.on('exit', () => {
 async function loadPuppeteer() {
   try {
     return (await import('puppeteer-core')).default;
-  } catch (err) {
-    if (err && err.code === 'ERR_MODULE_NOT_FOUND') {
+  } catch (error) {
+    if (error && error.code === 'ERR_MODULE_NOT_FOUND') {
       throw new UserError('puppeteer-core is not installed. Run: cd tests/e2e && npm ci');
     }
-    throw err;
+    throw error;
   }
 }
 
@@ -275,7 +274,11 @@ function warnIfDistIsStale() {
     if (!stat.isDirectory()) return stat.mtimeMs;
     return fs.readdirSync(target).reduce((latest, name) => Math.max(latest, newestIn(path.join(target, name))), 0);
   };
-  const inputs = BUILD_INPUTS.map((rel) => path.join(REPO, rel)).filter((p) => fs.existsSync(p));
+  const inputs = [];
+  for (const rel of BUILD_INPUTS) {
+    const full = path.join(REPO, rel);
+    if (fs.existsSync(full)) inputs.push(full);
+  }
   const newestSource = Math.max(...inputs.map(newestIn));
   const built = fs.statSync(path.join(DIST, 'manifest.json')).mtimeMs;
   if (newestSource > built) {
@@ -289,7 +292,7 @@ async function preflightReal() {
   if (!REAL.apiKey) {
     throw new UserError(`No ${REAL.label} key: set ${REAL.keyEnv.join(' or ')} in this shell or in the repo .env.`);
   }
-  const res = await fetch(`${where}/models`, { headers: { Authorization: `Bearer ${REAL.apiKey}` } }).catch((err) => ({ ok: false, status: err.message }));
+  const res = await fetch(`${where}/models`, { headers: { Authorization: `Bearer ${REAL.apiKey}` } }).catch((error) => ({ ok: false, status: error.message }));
   if (!res.ok) throw new UserError(`${REAL.label} is not reachable at ${where} (${res.status}). Check the network and ${REAL.urlEnv}.`);
   const ids = ((await res.json().catch(() => ({}))).data || []).map((m) => m.id);
   if (!ids.includes(MODEL)) throw new UserError(`${REAL.label} does not list the model "${MODEL}" (it lists ${ids.slice(0, 10).join(', ') || 'none'}). Pick one with --model=.`);
@@ -305,18 +308,18 @@ async function preflightOllama() {
   // What the extension would get if it talked to Ollama directly. A 403 here is why the
   // proxy exists.
   const direct = await fetch(`${OLLAMA}/api/tags`, { headers: { Origin: `chrome-extension://${'a'.repeat(32)}` } })
-    .then((r) => r.status).catch((e) => `error ${e.message}`);
+    .then((r) => r.status).catch((error) => `error ${error.message}`);
   return { ollamaVersion: version.version, directStatusFromExtensionOrigin: direct };
 }
 
 async function listen(what, start) {
   try {
     return await start();
-  } catch (err) {
-    if (err && err.code === 'EADDRINUSE') {
-      throw new UserError(`${what}: port ${err.port} is already in use (another smoke run?). Stop the other process${what.startsWith('fixture') ? ' or set FIXTURE_PORT' : ' or set PROXY_PORT'}.`);
+  } catch (error) {
+    if (error && error.code === 'EADDRINUSE') {
+      throw new UserError(`${what}: port ${error.port} is already in use (another smoke run?). Stop the other process${what.startsWith('fixture') ? ' or set FIXTURE_PORT' : ' or set PROXY_PORT'}.`);
     }
-    throw err;
+    throw error;
   }
 }
 
@@ -438,7 +441,7 @@ function tallyDelta(after, before) {
 async function closeBrowser(browser) {
   const proc = browser.process();
   let giveUp;
-  const timeout = new Promise((resolve) => { giveUp = setTimeout(resolve, 10000); });
+  const timeout = new Promise((resolve) => { giveUp = setTimeout(resolve, 10_000); });
   await Promise.race([browser.close().catch(() => {}), timeout]);
   clearTimeout(giveUp); // a timer left running would keep the process alive
   if (proc && proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
@@ -480,7 +483,7 @@ async function launch(puppeteer, extensionDir) {
   const watching = new Map(); // target -> the promise of its watcher, so awaiting it waits for the real attach
   const watch = (t) => {
     if (!watching.has(t)) {
-      watching.set(t, watchWorker(t, workerErrors).then((session) => { worker.session = session; }).catch((err) => workerErrors.push(`could not watch the service worker: ${err.message}`)));
+      watching.set(t, watchWorker(t, workerErrors).then((session) => { worker.session = session; }).catch((error) => workerErrors.push(`could not watch the service worker: ${error.message}`)));
     }
     return watching.get(t);
   };
@@ -490,12 +493,12 @@ async function launch(puppeteer, extensionDir) {
 
   let swTarget;
   try {
-    swTarget = await browser.waitForTarget(isWorker, { timeout: 20000 });
-  } catch (err) {
+    swTarget = await browser.waitForTarget(isWorker, { timeout: 20_000 });
+  } catch (error) {
     const missing = missingManifestFiles(extensionDir);
     throw new UserError(`The service worker (background/sw.js) did not start within 20 s, so Chromium most likely refused to load the extension. ${missing.length
       ? `manifest.json points to files that are not in the extension folder: ${missing.join(', ')}.`
-      : 'Every file the manifest points to is there, so look at the manifest itself, or run with --headful and open chrome://extensions.'} (${err.message})`);
+      : 'Every file the manifest points to is there, so look at the manifest itself, or run with --headful and open chrome://extensions.'} (${error.message})`);
   }
   await watch(swTarget);
   const extensionId = new URL(swTarget.url()).host;
@@ -531,8 +534,8 @@ async function snapshotOf(driver, tabId, tries = 50) {
     const res = await driver.evaluate(async (id) => {
       try {
         return await chrome.tabs.sendMessage(id, { action: 'GET_DOM_SNAPSHOT', payload: { showBadges: false } });
-      } catch (err) {
-        return { success: false, error: err.message };
+      } catch (error) {
+        return { success: false, error: error.message };
       }
     }, tabId);
     if (res && res.success) return res.data;
@@ -565,8 +568,8 @@ async function probePage(ctx, page, tabId) {
   try {
     await snapshotOf(ctx.driver, tabId, 15);
     probe.contentScript = true;
-  } catch (err) {
-    probe.contentScriptError = err.message;
+  } catch (error) {
+    probe.contentScriptError = error.message;
   }
   return probe;
 }
@@ -586,16 +589,22 @@ async function fullPageTextOf(driver, tabId) {
     for (const row of rows) {
       if (row.frameId === 0 || row.result !== true) continue;
       const answer = await chrome.tabs.sendMessage(id, { action: 'FRAME_TEXT' }, { frameId: row.frameId }).catch(() => null);
-      if (answer && answer.success && typeof answer.text === 'string' && answer.text.trim()) out.push({ origin: answer.origin, text: answer.text.trim(), ...(Array.isArray(answer.links) && answer.links.length ? { links: answer.links } : {}) });
+      if (answer && answer.success && typeof answer.text === 'string' && answer.text.trim()) {
+        const frameRow = { origin: answer.origin, text: answer.text.trim() };
+        if (Array.isArray(answer.links) && answer.links.length) frameRow.links = answer.links;
+        out.push(frameRow);
+      }
     }
     return out;
   }, tabId);
   for (let part = 1; part <= 50; part++) {
     const res = await driver.evaluate(async (id, n, frameTexts) => {
       try {
-        return await chrome.tabs.sendMessage(id, { action: 'EXECUTE_ACTION', payload: { action: 'read_page', part: n, ...(frameTexts.length ? { frames: frameTexts } : {}) } }, { frameId: 0 });
-      } catch (err) {
-        return { success: false, error: err.message };
+        const execPayload = { action: 'read_page', part: n };
+        if (frameTexts.length) execPayload.frames = frameTexts;
+        return await chrome.tabs.sendMessage(id, { action: 'EXECUTE_ACTION', payload: execPayload }, { frameId: 0 });
+      } catch (error) {
+        return { success: false, error: error.message };
       }
     }, tabId, part, frames);
     if (!res || !res.success) throw new Error(`read_page part ${part} failed on tab ${tabId}: ${res && res.error}`);
@@ -620,7 +629,7 @@ async function dumpSnapshots(ctx, fixtures, only) {
     const snap = await snapshotOf(ctx.driver, tabId);
     // `elements` holds the per-element locators for the executor. The model never sees them,
     // so they are left out to keep the files small and readable.
-    const { elements, ...forModel } = snap;
+    const { elements: _elements, ...forModel } = snap;
     // The whole page text, the way read_page reads it (every part through the real content
     // script, joined back at the line breaks they were cut at).
     const full = await fullPageTextOf(ctx.driver, tabId);
@@ -846,8 +855,8 @@ async function combineSideBySide(pageEnd, panelFile, outPath) {
       magick.stderr.on('data', () => {}); // ignore ImageMagick warnings
     });
     return outPath;
-  } catch (err) {
-    console.error(`side-by-side combine failed: ${err?.message || String(err)}`);
+  } catch (error) {
+    console.error(`side-by-side combine failed: ${error?.message || String(error)}`);
     return null;
   }
 }
@@ -887,8 +896,8 @@ async function openRealPanel(ctx, tabId) {
       await chrome.sidePanel.setOptions({ tabId: id, path: 'sidepanel/sidepanel.html', enabled: true });
       const opts = await chrome.sidePanel.getOptions({ tabId: id });
       return { enabled: !!opts.enabled, error: null };
-    } catch (err) {
-      return { enabled: false, error: `chrome.sidePanel.setOptions for tab ${id} failed: ${err.message}` };
+    } catch (error) {
+      return { enabled: false, error: `chrome.sidePanel.setOptions for tab ${id} failed: ${error.message}` };
     }
   }, tabId);
   if (!enabled.enabled) return { cdp: null, targetId: null, reason: enabled.error || `the panel of tab ${tabId} is still not enabled after setOptions said ok` };
@@ -900,8 +909,8 @@ async function openRealPanel(ctx, tabId) {
     await trig.click('#openPanel');
     await trig.waitForFunction(() => window.__openResult !== 'pending', { timeout: 6000 }).catch(() => {});
     openedViaTrigger = await trig.evaluate(() => window.__openResult).catch(() => 'unknown');
-  } catch (err) {
-    openedViaTrigger = `failed: ${err.message}`;
+  } catch (error) {
+    openedViaTrigger = `failed: ${error.message}`;
   } finally {
     await trig.close().catch(() => {});
   }
@@ -1156,7 +1165,7 @@ function effortWireProblems(calls, { provider, model, effort }) {
   const problems = [];
   const lower = { max: 'high', high: 'medium', medium: 'low', low: 'low', off: 'off' };
   if (provider === 'nvidia' && /nemotron/i.test(model)) {
-    const budget = { low: 1024, medium: 4096, high: 12000, max: 24000 };
+    const budget = { low: 1024, medium: 4096, high: 12_000, max: 24_000 };
     calls.forEach((call, i) => {
       const fields = call.effort || {};
       if (effort === 'off') {
@@ -1306,10 +1315,10 @@ async function stopAndWakeWorker(ctx, tabId) {
   // The answer is not needed, only the wake: the evaluate gets a bound so a slow first answer of a
   // cold worker cannot hang the run.
   await Promise.race([
-    ctx.driver.evaluate((id) => new Promise((resolve) => chrome.runtime.sendMessage({ action: 'GET_AGENT_STATE', tabId: id }, () => { void chrome.runtime.lastError; resolve(); })), tabId),
+    ctx.driver.evaluate((id) => new Promise((resolve) => { chrome.runtime.sendMessage({ action: 'GET_AGENT_STATE', tabId: id }, () => { void chrome.runtime.lastError; resolve(); }); }), tabId),
     sleep(5000)
   ]).catch(() => {});
-  const deadline = Date.now() + 10000;
+  const deadline = Date.now() + 10_000;
   while (ctx.workerStarts.count <= startsBefore && Date.now() < deadline) await sleep(100);
   if (ctx.workerStarts.count <= startsBefore) return ['the service worker did not restart, so the restart check proved nothing'];
   return [];
@@ -1321,8 +1330,8 @@ async function readPanelCard(ctx, tabId, expect) {
   try {
     await panel.waitForText('.finish-card .finish-title', 8000);
     const card = await panel.evaluate(() => {
-      const cards = document.querySelectorAll('.finish-card');
-      const el = cards[cards.length - 1];
+      const cards = [...document.querySelectorAll('.finish-card')];
+      const el = cards.at(-1);
       return el ? {
         classes: [...el.classList],
         title: el.querySelector('.finish-title')?.textContent.trim() || '',
@@ -1422,7 +1431,7 @@ async function addCustomProvider(ctx, llm) {
     await page.waitForFunction(() => {
       const t = document.getElementById('cpFetchStatus').textContent;
       return !!t && !/^Fetching/.test(t);
-    }, { timeout: 30000 }).catch(() => { /* judged below */ });
+    }, { timeout: 30_000 }).catch(() => { /* judged below */ });
     result.fetchStatus = await page.$eval('#cpFetchStatus', (el) => el.textContent);
     result.models = await page.$$eval('#cpModelsList .cp-model-id', (els) => els.map((el) => el.textContent));
     fs.mkdirSync(shotDir, { recursive: true });
@@ -1495,8 +1504,8 @@ async function unreachableTasks(names) {
   const out = [];
   for (const name of names) {
     for (const url of TASKS[name].reachable || []) {
-      const why = await fetch(url, { method: 'GET', redirect: 'follow', signal: AbortSignal.timeout(10000) })
-        .then(() => null, (err) => String((err && err.cause && err.cause.code) || (err && err.message) || err));
+      const why = await fetch(url, { method: 'GET', redirect: 'follow', signal: AbortSignal.timeout(10_000) })
+        .then(() => null, (error) => String((error && error.cause && error.cause.code) || (error && error.message) || error));
       if (why) {
         out.push({ task: name, reason: `unreachable: ${url} did not answer (${why})` });
         break;
@@ -1528,7 +1537,7 @@ function fire(ctx, message) {
     window.__replies = window.__replies || [];
     chrome.runtime.sendMessage(m).then(
       (reply) => { window.__replies.push({ action: m.action, reply }); },
-      (err) => { window.__replies.push({ action: m.action, error: String((err && err.message) || err) }); }
+      (error) => { window.__replies.push({ action: m.action, error: String((error && error.message) || error) }); }
     );
   }, message);
 }
@@ -1563,7 +1572,7 @@ async function answerHolds(ctx, run, task, tabId, state, hosts) {
 
   if (once('plan', state.pendingApproval)) {
     const approval = state.pendingApproval;
-    const steps = (approval.plan || []).map((s) => String(s));
+    const steps = (approval.plan || []).map(String);
     const summary = steps.length ? `${steps.length} step(s): ${steps.map((s) => oneLine(s, 60)).join(' | ')}` : 'no steps';
     // Auto mode must never stop here; a hold that appears anyway is a real failure, not a
     // reason to quietly approve it.
@@ -1622,7 +1631,7 @@ async function driveTask(ctx, llm, task, tabId, hosts, shot, opts = {}) {
         const p = m.payload;
         window.__states.push({
           status: p.status,
-          pauseReason: p.pauseReason == null ? null : p.pauseReason,
+          pauseReason: p.pauseReason === null || p.pauseReason === undefined ? null : p.pauseReason,
           hold: !!(p.pendingApproval || p.pendingConfirm)
         });
       }
@@ -1676,10 +1685,10 @@ async function driveTask(ctx, llm, task, tabId, hosts, shot, opts = {}) {
       const steps = turnRows.filter((r) => r.type === 'agent_response' && r.action).map((r) => r.action.action);
       try {
         // A hung click must not hold the run: the panel answers a click at once or not at all.
-        await Promise.race([opts.panel.click('#btnStop'), sleep(10000).then(() => { throw new Error('the click did not return within 10 s'); })]);
+        await Promise.race([opts.panel.click('#btnStop'), sleep(10_000).then(() => { throw new Error('the click did not return within 10 s'); })]);
         run.decisions.push({ atMs: Date.now() - startedAt, hold: 'stop', decision: 'click Stop in the panel', detail: `after ${steps.length} step(s): ${steps.join(', ')}` });
-      } catch (err) {
-        run.problems.push(`the Stop button of the side panel could not be clicked: ${oneLine(err.message, 160)}`);
+      } catch (error) {
+        run.problems.push(`the Stop button of the side panel could not be clicked: ${oneLine(error.message, 160)}`);
       }
     }
     // Following the run: after each new step row the panel must show the bottom of the timeline.
@@ -1722,7 +1731,7 @@ async function driveTask(ctx, llm, task, tabId, hosts, shot, opts = {}) {
       pausedSince = null;
     }
     const waited = Date.now() - startedAt;
-    if (!begun && waited > 15000) {
+    if (!begun && waited > 15_000) {
       throw new Error(`The engine did not start the run within 15 s of START_TASK (status "${state.status}").`);
     }
     if (waited > (args.timeout ? TASK_TIMEOUT_MS : task.timeoutMs || TASK_TIMEOUT_MS)) {
@@ -1791,8 +1800,8 @@ async function compactThroughPanel(ctx, tabId, shotDir, shotName) {
       try {
         await panel.shootElement(selector, file);
         out.screenshots.push(file);
-      } catch (err) {
-        out.problems.push(`the ${what} close-up (${scheme}) could not be taken: ${oneLine(err.message, 160)}`);
+      } catch (error) {
+        out.problems.push(`the ${what} close-up (${scheme}) could not be taken: ${oneLine(error.message, 160)}`);
       }
     }
     await panel.setColorScheme('light');
@@ -1826,7 +1835,7 @@ async function compactThroughPanel(ctx, tabId, shotDir, shotName) {
 
     await panel.click('#contextMenu .ctx-compact');
     // The summary is a real model call: up to the model's own timeout.
-    const tag = await pollUntil(() => panel.evaluate(() => document.querySelector('#timeline .chat-compacted .compact-tag')?.textContent || ''), 180000);
+    const tag = await pollUntil(() => panel.evaluate(() => document.querySelector('#timeline .chat-compacted .compact-tag')?.textContent || ''), 180_000);
     if (!/Chat compacted/.test(tag)) {
       const toast = await panel.evaluate(() => document.getElementById('toastContainer')?.innerText || '').catch(() => '');
       out.problems.push(`no "Chat compacted" row appeared after "Compact chat"${toast ? ` (the panel said: ${oneLine(toast, 200)})` : ''}`);
@@ -1924,11 +1933,10 @@ async function runFollowUp(ctx, fixtures, llm, task, tabId, page, hosts, shotDir
   }
   out.problems.push(...effortWireProblems(turn.calls, { provider: PROVIDER, model: MODEL, effort: EFFORT }).map((p) => `follow-up: ${p}`));
   const pageEnd = path.join(shotDir, `${name}-page-end.png`);
-  await page.screenshot({ path: pageEnd, fullPage: true }).catch(() => page.screenshot({ path: pageEnd, fullPage: false })).catch((err) => {
-    out.problems.push(`the follow-up page end screenshot could not be taken: ${oneLine(err.message, 200)}`);
+  await page.screenshot({ path: pageEnd, fullPage: true }).catch(() => page.screenshot({ path: pageEnd, fullPage: false })).catch((error) => {
+    out.problems.push(`the follow-up page end screenshot could not be taken: ${oneLine(error.message, 200)}`);
   });
-  screenshots.push(pageEnd);
-  screenshots.push(...await panelScreenshots(ctx, tabId, name, shotDir, pageEnd));
+  screenshots.push(pageEnd, ...await panelScreenshots(ctx, tabId, name, shotDir, pageEnd));
   out.problems.push(...(await readPanelCard(ctx, tabId, { title: 'Done' })).map((p) => `follow-up: ${p}`));
   if (fu.reopen) {
     const group = await shootCapturedGroup(ctx, tabId, shotDir, shotName);
@@ -1948,8 +1956,8 @@ async function closeUpsOf(panel, selector, file, out) {
     try {
       await panel.shootElement(selector, path_);
       out.screenshots.push(path_);
-    } catch (err) {
-      out.problems.push(`the close-up ${path.basename(file)} (${scheme}) could not be taken: ${oneLine(err.message, 160)}`);
+    } catch (error) {
+      out.problems.push(`the close-up ${path.basename(file)} (${scheme}) could not be taken: ${oneLine(error.message, 160)}`);
     }
   }
   await panel.setColorScheme('light');
@@ -1977,7 +1985,7 @@ async function reopenThroughPanel(ctx, tabId, firstPrompt, fu, shotDir, shotName
         const items = [...document.querySelectorAll('#historySessionsList .history-session-item')];
         const hit = items.find((el) => (el.querySelector('.history-item-title')?.textContent || '').trim() === prompt);
         return hit ? hit.getAttribute('data-id') : '';
-      }, firstPrompt), 10000);
+      }, firstPrompt), 10_000);
       if (!id) {
         const listed = await panel.evaluate(() => document.getElementById('historySessionsList')?.innerText || '').catch(() => '');
         out.problems.push(`Recent tasks does not list the stopped chat (it shows ${JSON.stringify(oneLine(listed, 200))})`);
@@ -2062,8 +2070,8 @@ async function shootCapturedGroup(ctx, tabId, shotDir, shotName) {
       if (!section.loaded && !/no longer kept/i.test(section.text)) out.problems.push('the "Captured page" section shows no picture and does not say it is gone');
     }
     await closeUpsOf(panel, `${group}`, path.join(shotDir, `${shotName}-group-open`), out);
-  } catch (err) {
-    out.problems.push(`the captured page of the action group could not be checked: ${oneLine(err.message, 200)}`);
+  } catch (error) {
+    out.problems.push(`the captured page of the action group could not be checked: ${oneLine(error.message, 200)}`);
   } finally {
     ctx.panel.pageErrors.push(...panel.errors());
     await panel.close();
@@ -2126,7 +2134,7 @@ async function runTask(ctx, fixtures, llm, name, attempt = 1) {
   const probes = [await probePage(ctx, page, tabId)];
 
   const hosts = fixtureHostsOf(fixtures);
-  const shotName = `${name}-${model.replace(/[^a-z0-9.]+/gi, '_')}`;
+  const shotName = `${name}-${model.replaceAll(/[^a-z0-9.]+/gi, '_')}`;
   // Screenshots are part of every run, not an option: each test case gets its folder with the
   // side panel (steps and end result, light and dark) and the end state of the page.
   // A repeated task (--repeat) keeps each attempt's screenshots in a folder of its own.
@@ -2171,14 +2179,12 @@ async function runTask(ctx, fixtures, llm, name, attempt = 1) {
   fs.mkdirSync(shotDir, { recursive: true }); // the panel shot used to make it; this shot comes first now
   // A very tall page (GitHub's releases list) is past what Chromium can capture in one full-page
   // picture ("Unable to capture screenshot"): the visible viewport is then the evidence instead.
-  await page.screenshot({ path: pageEnd, fullPage: true }).catch(() => page.screenshot({ path: pageEnd, fullPage: false })).catch((err) => {
+  await page.screenshot({ path: pageEnd, fullPage: true }).catch(() => page.screenshot({ path: pageEnd, fullPage: false })).catch((error) => {
     // A missing page screenshot is a hole in the evidence, so it is reported, not swallowed.
     ctx.pageShotProblems = ctx.pageShotProblems || [];
-    ctx.pageShotProblems.push(`${shotName}: the page end screenshot could not be taken: ${oneLine(err.message, 200)}`);
+    ctx.pageShotProblems.push(`${shotName}: the page end screenshot could not be taken: ${oneLine(error.message, 200)}`);
   });
-  screenshots.push(pageEnd);
-  // One image per task: the page the task ran on, next to Chrome's real side panel.
-  screenshots.push(...await panelScreenshots(ctx, tabId, shotName, shotDir, pageEnd));
+  screenshots.push(pageEnd, ...await panelScreenshots(ctx, tabId, shotName, shotDir, pageEnd));
   // Every run is checked where the user reads its ending: the card at the end of the thread, on
   // Chrome's real panel. What the card must say follows from how the run ended, so a run that did
   // not finish can never get away with the green "Done" a user would trust. A run with a failed
@@ -2203,7 +2209,7 @@ async function runTask(ctx, fixtures, llm, name, attempt = 1) {
   const badgeCount = await Promise.race([
     page.evaluate(() => document.querySelectorAll('.tark-badge').length),
     sleep(5000).then(() => { throw new Error('the page did not answer the badge count within 5 s'); })
-  ]).catch((err) => { console.log(`badge check: ${err.message}`); return 0; });
+  ]).catch((error) => { console.log(`badge check: ${error.message}`); return 0; });
   const badgeProblems = badgeCount > 0 ? [`the page shows ${badgeCount} numbered element badge(s), but element badges are off`] : [];
   const restartProblems = task.restartWorker ? await restartWorkerAndReadCard(ctx, tabId, expectCard) : [];
   const logProblems = task.expectLogs ? await checkLogsTab(ctx, tabId, shotName, shotDir, screenshots) : [];
@@ -2219,12 +2225,12 @@ async function runTask(ctx, fixtures, llm, name, attempt = 1) {
   // A task can ask the page itself for evidence of what the run did (a consent cookie set by the
   // banner's own button): the page is the witness, not the history the engine wrote.
   const pageProblems = task.expectPage
-    ? await Promise.race([task.expectPage(page, { driver: ctx.driver, tabId, tabIdsBefore, fixtures }), sleep(10000).then(() => ['the page did not answer the page check within 10 s'])]).catch((err) => [`the page check failed: ${oneLine(err.message, 200)}`])
+    ? await Promise.race([task.expectPage(page, { driver: ctx.driver, tabId, tabIdsBefore, fixtures }), sleep(10_000).then(() => ['the page did not answer the page check within 10 s'])]).catch((error) => [`the page check failed: ${oneLine(error.message, 200)}`])
     : [];
   // A second turn in the same tab and chat (task.followUp): the chain, after a Compact through the panel.
   const followUp = task.followUp && !stopProblems.length ? await runFollowUp(ctx, fixtures, llm, runTaskDef, tabId, page, hosts, shotDir, shotName, screenshots, facts) : null;
   // Chromium's own error page (a host that does not resolve) never gets content scripts, so there is nothing to probe there.
-  if (page.url() !== probes[probes.length - 1].url && !page.url().startsWith('chrome-error://')) probes.push(await probePage(ctx, page, tabId));
+  if (page.url() !== probes.at(-1).url && !page.url().startsWith('chrome-error://')) probes.push(await probePage(ctx, page, tabId));
   await sleep(300); // late page errors
 
   const expectOutcome = task.expectOutcome || 'finish';
@@ -2293,8 +2299,7 @@ function callLines(calls) {
   const shown = calls.length <= 8 ? calls : [...calls.slice(0, 3), null, ...calls.slice(-2)];
   for (const c of shown) {
     if (c === null) { lines.push(`  ... ${calls.length - 5} more call(s) ...`); continue; }
-    lines.push(`  call ${c.n} (${c.node}${c.mode ? `:${c.mode}` : ''}): ${(c.ms / 1000).toFixed(1)} s, status ${c.status}, format ${c.format}, think ${c.think}, system ${fmtInt(c.systemChars)} chars, request ${fmtInt(c.requestBytes)} B, prompt_eval ${fmtInt(c.promptEvalCount)}, eval ${fmtInt(c.evalCount)}, done ${c.doneReason}`);
-    lines.push(`          reply: ${oneLine(c.content, 150)}`);
+    lines.push(`  call ${c.n} (${c.node}${c.mode ? `:${c.mode}` : ''}): ${(c.ms / 1000).toFixed(1)} s, status ${c.status}, format ${c.format}, think ${c.think}, system ${fmtInt(c.systemChars)} chars, request ${fmtInt(c.requestBytes)} B, prompt_eval ${fmtInt(c.promptEvalCount)}, eval ${fmtInt(c.evalCount)}, done ${c.doneReason}`, `          reply: ${oneLine(c.content, 150)}`);
   }
   return lines;
 }
@@ -2605,9 +2610,9 @@ async function main() {
 
 try {
   await main();
-} catch (err) {
-  if (err instanceof UserError) console.error(`\nerror: ${err.message}`);
-  else console.error(`\nerror: ${err && err.stack ? err.stack : err}`);
+} catch (error) {
+  if (error instanceof UserError) console.error(`\nerror: ${error.message}`);
+  else console.error(`\nerror: ${error && error.stack ? error.stack : error}`);
   process.exitCode = 1;
 } finally {
   await cleanup();

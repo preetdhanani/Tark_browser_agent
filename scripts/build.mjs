@@ -3,13 +3,13 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import zlib from 'node:zlib';
 import { performance } from 'node:perf_hooks';
 import { build, createLogger, parseSync, version as viteVersion } from 'vite';
 import { passes, ROOT, OUT_DIR } from '../vite.config.mjs';
 import { collectHarnessLeak } from './zip.mjs';
+import { checkWorkerSizeBudget } from './sizeBudget.mjs';
 
 const DIST = path.join(ROOT, OUT_DIR);
 const distPath = (rel) => path.join(DIST, ...rel.split('/'));
@@ -76,11 +76,19 @@ function checkWorker({ manifest }) {
 }
 
 
+function checkWorkerSize({ manifest }) {
+  const file = manifest.background?.service_worker;
+  const size = file && fs.existsSync(distPath(file)) ? fs.statSync(distPath(file)).size : 0;
+  const { detail, problems } = checkWorkerSizeBudget(size);
+  return { detail, problems };
+}
+
+
 function checkContentScripts({ manifest, entries }) {
   const files = new Set(entries.filter((e) => !e.isDir && e.rel.startsWith('content/') && e.rel.endsWith('.js')).map((e) => e.rel));
   for (const script of manifest.content_scripts || []) for (const file of script.js || []) files.add(file.replace(/^\/+/, ''));
   const problems = [];
-  for (const file of [...files].sort()) {
+  for (const file of [...files].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
     if (!fs.existsSync(distPath(file))) continue;
     const { code, module, errors } = parseBuilt(file, 'module');
     for (const e of errors) problems.push(`${file}: does not parse: ${e.message}`);
@@ -90,8 +98,8 @@ function checkContentScripts({ manifest, entries }) {
     if (module.importMetas.length) problems.push(`${file}: uses import.meta`);
     try {
       new vm.Script(code, { filename: file });
-    } catch (err) {
-      problems.push(`${file}: is not a valid classic script: ${err.message}`);
+    } catch (error) {
+      problems.push(`${file}: is not a valid classic script: ${error.message}`);
     }
   }
   return { detail: `${files.size} files`, problems };
@@ -211,14 +219,14 @@ function checkExecuteScriptFuncs({ manifest }) {
 }
 
 
-const RESERVED_BUT_VALID = ['_locales', '_metadata'];
+const RESERVED_BUT_VALID = new Set(['_locales', '_metadata']);
 
 function checkNames({ entries }) {
   const problems = [];
   for (const { rel } of entries) {
     const parts = rel.split('/');
 
-    const checked = RESERVED_BUT_VALID.includes(parts[0]) ? parts.slice(1) : parts;
+    const checked = RESERVED_BUT_VALID.has(parts[0]) ? parts.slice(1) : parts;
     if (checked.some((part) => part.startsWith('_'))) problems.push(`${rel}: name starts with "_", Chrome will not load the extension`);
   }
   return { detail: `${entries.length} paths`, problems };
@@ -269,6 +277,7 @@ function verifyDist() {
   const checks = [
     ['manifest paths exist', checkManifestPaths],
     ['worker is one ES module', checkWorker],
+    ['worker size within budget', checkWorkerSize],
     ['content scripts are classic', checkContentScripts],
     ['executeScript func is self-contained', checkExecuteScriptFuncs],
     ['no name starts with "_"', checkNames],
@@ -344,9 +353,13 @@ async function main() {
 }
 
 
-if (fs.realpathSync(process.argv[1] ?? '') === fs.realpathSync(fileURLToPath(import.meta.url))) {
-  main().catch((err) => {
-    console.error(`\nbuild FAILED: ${err && err.stack ? err.stack : err}`);
+function runCli() {
+  main().catch((error) => {
+    console.error(`\nbuild FAILED: ${error && error.stack ? error.stack : error}`);
     process.exitCode = 1;
   });
+}
+
+if (fs.realpathSync(process.argv[1] ?? '') === fs.realpathSync(import.meta.filename)) {
+  runCli();
 }

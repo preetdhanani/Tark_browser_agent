@@ -22,7 +22,7 @@ interface Node {
   type?: string;
   attrs: Record<string, string>;
   style: Record<string, string>;
-  children: Node[];
+  children: Array<Node>;
   rect: Rect;
   shadowRoot?: Root | null;
   contentDocument?: Root | null;
@@ -40,11 +40,11 @@ interface Node {
 
 interface Root {
   /** Every element of this root, in tree order (not the content of nested shadow roots). */
-  all: Node[];
+  all: Array<Node>;
   body?: Node;
   documentElement?: Node;
   defaultView?: { getComputedStyle(el: Node): { paddingLeft: string; paddingTop: string } };
-  querySelectorAll(selector: string): Node[];
+  querySelectorAll(selector: string): Array<Node>;
   createElement?(tag: string): Node;
   getElementById?(id: string): Node | null;
 }
@@ -87,18 +87,18 @@ function el(tag: string, opts: Partial<Node> = {}): Node {
   };
 }
 
-function query(all: Node[], selector: string): Node[] {
+function query(all: Array<Node>, selector: string): Array<Node> {
   if (selector === '*') return all;
-  const tags = selector.split(',').map((s) => s.trim().toUpperCase());
-  return all.filter((n) => tags.includes(n.tagName));
+  const tags = new Set(selector.split(',').map((s) => s.trim().toUpperCase()));
+  return all.filter((n) => tags.has(n.tagName));
 }
 
-function shadow(all: Node[]): Root {
+function shadow(all: Array<Node>): Root {
   return { all, querySelectorAll: (s) => query(all, s) };
 }
 
 /** A document; frames read their padding through defaultView.getComputedStyle. */
-function doc(all: Node[]): Root & { layer(): Node | undefined } {
+function doc(all: Array<Node>): Root & { layer(): Node | undefined } {
   const body = el('body');
   const byId = new Map<string, Node>();
   body.appendChild = (child: Node) => {

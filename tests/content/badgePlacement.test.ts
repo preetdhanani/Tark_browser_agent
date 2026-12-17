@@ -19,7 +19,7 @@ function fakeDocWithPositionedBody() {
   const makeParent = (offsetTop: number) => {
     const parent: any = {
       offsetTop,
-      children: [] as any[],
+      children: [] as Array<any>,
       style: {},
       appendChild(child: any) {
         parent.children.push(child);
@@ -42,7 +42,7 @@ function fakeDocWithPositionedBody() {
       tagName: tag.toUpperCase(),
       id: '',
       style: {},
-      children: [] as any[],
+      children: [] as Array<any>,
       className: '',
       textContent: '',
       appendChild(child: any) {
@@ -68,7 +68,7 @@ test('W2-C7: with a positioned body, a badge sits at the element rect plus the s
   const element = { getBoundingClientRect: () => ({ left: 20, top: 10, width: 80, height: 30, right: 100, bottom: 40 }) };
   const win = { domCompressor: { getElement: () => element }, scrollY: 100, scrollX: 50 };
 
-  const container = renderBadges([{ id: 1 }], doc as any, win as any);
+  const container = renderBadges([{ id: 1 }], doc, win as any);
 
   assert.ok(container, 'the container is created');
   assert.equal((container as any).parentElement, documentElement, 'the container hangs off documentElement, not body');
@@ -76,8 +76,8 @@ test('W2-C7: with a positioned body, a badge sits at the element rect plus the s
 
   const badge = (container as any).children[0];
   // The viewport position a person sees: the container parent's offset plus the badge's page offset.
-  const viewportTop = (container as any).parentElement.offsetTop + parseFloat(badge.style.top);
-  const viewportLeft = (container as any).parentElement.offsetTop * 0 + parseFloat(badge.style.left);
+  const viewportTop = (container as any).parentElement.offsetTop + Number.parseFloat(badge.style.top);
+  const viewportLeft = (container as any).parentElement.offsetTop * 0 + Number.parseFloat(badge.style.left);
   assert.equal(viewportTop, 110, 'rect.top 10 + scrollY 100, not 160 (the body offset added)');
   assert.equal(viewportLeft, 70, 'rect.left 20 + scrollX 50');
 });
@@ -86,9 +86,9 @@ test('W2-C7: removeBadges clears the container from documentElement', () => {
   const { doc, documentElement } = fakeDocWithPositionedBody();
   const element = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 10, height: 10, right: 10, bottom: 10 }) };
   const win = { domCompressor: { getElement: () => element }, scrollY: 0, scrollX: 0 };
-  renderBadges([{ id: 1 }], doc as any, win as any);
+  renderBadges([{ id: 1 }], doc, win as any);
   assert.equal(documentElement.children.length, 1);
-  removeBadges(null, doc as any);
+  removeBadges(null, doc);
   assert.equal(documentElement.children.length, 0, 'the container is gone');
   assert.equal(doc.getElementById('tark-badge-container'), null);
 });

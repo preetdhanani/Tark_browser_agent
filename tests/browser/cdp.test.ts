@@ -299,3 +299,34 @@ test('CDPManager: Page.enable is sent once per attachment, not on every command'
   const pageEnables = fc.callsTo('debugger.sendCommand').filter((c) => c.args[1] === 'Page.enable');
   assert.equal(pageEnables.length, 1);
 });
+
+test('CDPManager: detach logs unexpected errors and ignores benign detach errors', async (t) => {
+  const { Logger } = await import('../../src/shared/logger.ts');
+  const warns: Array<string> = [];
+  const origWarn = Logger.warn;
+  Logger.warn = (tag: string, msg: string) => { warns.push(`${tag}:${msg}`); };
+  t.after(() => { Logger.warn = origWarn; });
+
+  let mode: 'unexpected' | 'not_attached' | 'no_tab' = 'unexpected';
+  (globalThis as any).chrome = {
+    runtime: {},
+    debugger: {
+      detach: async () => {
+        if (mode === 'unexpected') throw new Error('Permission denied');
+        if (mode === 'not_attached') throw new Error('Debugger is not attached');
+        throw new Error('No tab with given id');
+      }
+    }
+  };
+
+  const cdp = new CDPManager();
+  await cdp.detach(101);
+  assert.equal(warns.length, 1);
+  assert.match(warns[0], /Permission denied/);
+
+  mode = 'not_attached';
+  await cdp.detach(101);
+  mode = 'no_tab';
+  await cdp.detach(101);
+  assert.equal(warns.length, 1);
+});

@@ -18,7 +18,6 @@
  * (redirectFetch below), while openai and openai_compatible only need `baseUrl: server.base`.
  */
 import http from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { installFetch, textReply } from './llmWire.ts';
 
 export interface HeldRequest {
@@ -32,7 +31,7 @@ export interface HeldRequest {
 
 export interface SlowServer {
   base: string;
-  requests: HeldRequest[];
+  requests: Array<HeldRequest>;
   /** Resolves once request `index` was hung up on by the client, and rejects after `timeoutMs`. */
   waitForHangUp(index: number, timeoutMs?: number): Promise<void>;
 }
@@ -51,46 +50,54 @@ export async function startSlowServer(
   t: { after: (fn: () => void) => void },
   { holdMs = Infinity, replyText = '{"action":"done"}', stallAfterFirstChunk = false }: SlowServerOptions = {}
 ): Promise<SlowServer> {
-  const requests: HeldRequest[] = [];
+  const requests: Array<HeldRequest> = [];
   const server = http.createServer((req, res) => {
     const entry: HeldRequest = { method: String(req.method), url: String(req.url), body: '', hungUp: false, answered: false };
     requests.push(entry);
     res.on('close', () => { if (!res.writableFinished) entry.hungUp = true; });
     req.on('data', (chunk) => { entry.body += chunk; });
-    req.on('end', async () => {
-      if (stallAfterFirstChunk) {
-        const reply = textReply(`http://127.0.0.1${entry.url}`, replyText);
-        const text = await reply.text();
-        // Ollama sends one JSON object per line, Gemini one event, and both are complete before the next begins.
-        const firstPiece = entry.url.includes(':streamGenerateContent') ? text : text.slice(0, text.indexOf('\n') + 1);
-        res.writeHead(reply.status, Object.fromEntries(reply.headers));
-        res.write(firstPiece);
-        return;
-      }
-      if (holdMs === Infinity) return;
-      setTimeout(async () => {
-        if (res.destroyed) return;
-        const reply = textReply(`http://127.0.0.1${entry.url}`, replyText);
-        res.writeHead(reply.status, Object.fromEntries(reply.headers));
-        res.end(await reply.text());
-        entry.answered = true;
-      }, holdMs);
+    req.on('end', () => {
+      void (async () => {
+        if (stallAfterFirstChunk) {
+          const reply = textReply(`http://127.0.0.1${entry.url}`, replyText);
+          const text = await reply.text();
+          // Ollama sends one JSON object per line, Gemini one event, and both are complete before the next begins.
+          const firstPiece = entry.url.includes(':streamGenerateContent') ? text : text.slice(0, text.indexOf('\n') + 1);
+          res.writeHead(reply.status, Object.fromEntries(reply.headers));
+          res.write(firstPiece);
+          return;
+        }
+        if (holdMs === Infinity) return;
+        setTimeout(() => {
+          void (async () => {
+            if (res.destroyed) return;
+            const reply = textReply(`http://127.0.0.1${entry.url}`, replyText);
+            res.writeHead(reply.status, Object.fromEntries(reply.headers));
+            res.end(await reply.text());
+            entry.answered = true;
+          })();
+        }, holdMs);
+      })();
     });
   });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve); });
   t.after(() => {
     server.closeAllConnections();
     server.close();
   });
 
+  const address = server.address();
+  if (!address || typeof address === 'string') {
+    throw new Error('slowServer: expected a TCP address');
+  }
   return {
-    base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    base: `http://127.0.0.1:${address.port}`,
     requests,
     async waitForHangUp(index, timeoutMs = 2000) {
       const start = Date.now();
       while (!requests[index]?.hungUp) {
         if (Date.now() - start > timeoutMs) throw new Error(`the client did not hang up on request ${index} within ${timeoutMs} ms (requests seen: ${requests.length})`);
-        await new Promise((resolve) => setTimeout(resolve, 5));
+        await new Promise((resolve) => { setTimeout(resolve, 5); });
       }
     }
   };
@@ -99,9 +106,9 @@ export async function startSlowServer(
 /** Replaces globalThis.fetch until the test ends: a URL that starts with a key of `hosts` is sent to its value instead. */
 export function redirectFetch(t: { after: (fn: () => void) => void }, hosts: Record<string, string>): void {
   const current = globalThis.fetch;
-  installFetch(t, ((input: RequestInfo | URL, init?: RequestInit) => {
+  installFetch(t, (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     const from = Object.keys(hosts).find((host) => url.startsWith(host));
     return current(from ? hosts[from] + url.slice(from.length) : url, init);
-  }) as typeof fetch);
+  });
 }

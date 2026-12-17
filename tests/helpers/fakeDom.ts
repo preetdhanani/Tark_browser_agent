@@ -106,17 +106,14 @@
 
 // The cut, the note and the paging are the real content script's own pure functions, so the fake cannot drift from them.
 import { computeHrefPath } from '../../src/content/perception.ts';
+import type { ElementInfoRecord } from '../../src/content/perception.ts';
 import { capPageText as realCapPageText, pageTextPart } from '../../src/content/pageText.ts';
-import { stepOf, type ScrollPosition } from '../../src/content/scrollMeasure.ts';
-import {
-  omittedElementsNote,
-  rankFindCandidates,
-  nearestFindLabels,
-  formatFindMessage,
-  FIND_MAX_MATCHES,
-  type FindCandidate,
-  type FindFields
-} from '../../src/content/domCompressor.ts';
+import { stepOf } from '../../src/content/scrollMeasure.ts';
+import type { ScrollPosition } from '../../src/content/scrollMeasure.ts';
+import { omittedElementsNote, rankFindCandidates, nearestFindLabels, formatFindMessage, FIND_MAX_MATCHES } from '../../src/content/domCompressor.ts';
+import type { FindCandidate, FindFields } from '../../src/content/domCompressor.ts';
+import { isJsonObject } from '../../src/shared/json.ts';
+import type { JsonObject, JsonValue } from '../../src/shared/json.ts';
 
 // ---------------------------------------------------------------------------------------------
 // Types
@@ -163,7 +160,7 @@ export interface PageSpec {
   url: string;
   title?: string;
   text?: PageText;
-  elements?: ElementSpec[];
+  elements?: Array<ElementSpec>;
   viewportHeight?: number;
   pageHeight?: number;
   scrollY?: number;
@@ -193,6 +190,10 @@ export interface SnapshotElement {
   formatted: string;
 }
 
+export interface ElementInfoMap {
+  [key: string]: ElementInfoRecord;
+}
+
 /** What DOMCompressor.getSnapshot() returns (and GET_DOM_SNAPSHOT answers in `data`). */
 export interface DomSnapshot {
   title: string;
@@ -203,12 +204,12 @@ export interface DomSnapshot {
   /** How many of the elementCount elements the list cap cut; 0 when everything fit. */
   omittedCount: number;
   elementsText: string;
-  elements: SnapshotElement[];
-  refs: number[];
-  shownRefs: number[];
-  elementInfo: Record<string, any>;
+  elements: Array<SnapshotElement>;
+  refs: Array<number>;
+  shownRefs: Array<number>;
+  elementInfo: ElementInfoMap;
   /** What has focus, as risk facts (content/perception.ts getFocusedElementInfo()). A described page has no focus: null. */
-  focused: Record<string, any> | null;
+  focused: ElementInfoRecord | null;
   pageText: string;
 }
 
@@ -227,7 +228,7 @@ export interface ActionResult {
   label?: string;
   submitted?: boolean;
   /** Extra payload of the result (the real read_page_text returns { pageText }). */
-  result?: Record<string, unknown>;
+  result?: JsonObject;
 }
 
 /** One EXECUTE_ACTION the fake content script answered. */
@@ -235,13 +236,67 @@ export interface DomAction {
   tabId: number;
   /** The page the tab was on when the action arrived. */
   url: string;
-  payload: Record<string, unknown>;
+  payload: JsonObject;
   result: ActionResult;
 }
 
 export interface DomRead {
   tabId: number;
   snapshot: DomSnapshot;
+}
+
+export interface SnapshotResponse {
+  success: boolean;
+  data?: DomSnapshot;
+  docId?: string;
+}
+
+export interface SecurityFacts {
+  fieldKind: string | undefined;
+  isSubmitControl: boolean;
+  formTarget: { formActionHost?: string };
+  formHasMaskedField: boolean;
+  label: string;
+  text: string;
+}
+
+export interface ResolvePointResponse extends Partial<SecurityFacts> {
+  success: boolean;
+  error?: string;
+  point?: { x: number; y: number };
+  tag?: string;
+}
+
+export interface ElementSecurityResponse extends Partial<SecurityFacts> {
+  success: boolean;
+  error?: string;
+  tag?: string;
+}
+
+export interface VerifyClickPointResponse extends Partial<SecurityFacts> {
+  success: boolean;
+  what: string;
+  hitTag: string;
+  withinTarget: boolean;
+}
+
+export interface SimpleDomResponse {
+  success: boolean;
+  effect?: string;
+  quiet?: boolean;
+  elapsedMs?: number;
+}
+
+export type DomMessageResponse =
+  | ActionResult
+  | SnapshotResponse
+  | ResolvePointResponse
+  | ElementSecurityResponse
+  | VerifyClickPointResponse
+  | SimpleDomResponse;
+
+export interface DomHandlerMap {
+  [action: string]: (message: unknown) => DomMessageResponse;
 }
 
 /** The part of fakeChrome that attach() uses (a FakeChrome fits). */
@@ -251,27 +306,27 @@ export interface DomHost {
     navigate(id: number, url: string): void;
   };
   readonly dom: {
-    set(tabId: number, handler: Record<string, (message: unknown) => unknown>): void;
+    set(tabId: number, handler: DomHandlerMap): void;
   };
 }
 
 export interface FakeDomOptions {
-  pages: PageSpec[];
+  pages: Array<PageSpec>;
   /** Milliseconds between the reply of a link-following action and the tab opening the new page. Default 0. */
   navigationDelayMs?: number;
 }
 
 export interface FakeDom {
   /** The declared pages, checked and with their URLs in the form Chrome shows them. */
-  readonly pages: PageSpec[];
+  readonly pages: Array<PageSpec>;
   /** Answer GET_DOM_SNAPSHOT and EXECUTE_ACTION on this tab (fc.dom.set), from the page at the tab's URL. */
   attach(host: DomHost, tabId: number): void;
   /** Every snapshot handed out, in order. */
-  readonly reads: DomRead[];
+  readonly reads: Array<DomRead>;
   /** Every EXECUTE_ACTION answered, in order. */
-  readonly actions: DomAction[];
+  readonly actions: Array<DomAction>;
   /** Test mistakes that were thrown to the code under test (also thrown by assertClean). */
-  readonly violations: Error[];
+  readonly violations: Array<Error>;
   assertClean(): void;
 }
 
@@ -291,8 +346,22 @@ const ELEMENT_KEYS = ['tag', 'text', 'type', 'role', 'placeholder', 'label', 'id
 const PAGE_KEYS = ['url', 'title', 'text', 'elements', 'viewportHeight', 'pageHeight', 'scrollY'];
 
 /** content/domCompressor.js computeRole(): the implicit role of an element without a role attribute. */
-const INPUT_ROLES: Record<string, string> = { checkbox: 'checkbox', radio: 'radio', submit: 'button', reset: 'button', button: 'button', range: 'slider', search: 'searchbox' };
-const TAG_ROLES: Record<string, string> = { a: 'link', button: 'button', select: 'combobox', textarea: 'textbox', option: 'option' };
+const INPUT_ROLES = new Map<string, string>([
+  ['checkbox', 'checkbox'],
+  ['radio', 'radio'],
+  ['submit', 'button'],
+  ['reset', 'button'],
+  ['button', 'button'],
+  ['range', 'slider'],
+  ['search', 'searchbox'],
+]);
+const TAG_ROLES = new Map<string, string>([
+  ['a', 'link'],
+  ['button', 'button'],
+  ['select', 'combobox'],
+  ['textarea', 'textbox'],
+  ['option', 'option'],
+]);
 
 class FakeDomError extends Error {
   constructor(message: string) {
@@ -301,13 +370,11 @@ class FakeDomError extends Error {
   }
 }
 
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 /** Throws (a plain Error, this is test setup) for a key the description does not have, so a typo cannot pass silently. */
-function checkKeys(what: string, value: unknown, allowed: string[]): void {
-  if (!isObject(value)) throw new Error(`fakeDom: ${what} must be an object`);
+function checkKeys(what: string, value: unknown, allowed: Array<string>): void {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new Error(`fakeDom: ${what} must be an object`);
+  }
   for (const key of Object.keys(value)) {
     if (!allowed.includes(key)) throw new Error(`fakeDom: ${what} has an unknown key "${key}"; known keys: ${allowed.join(', ')}`);
   }
@@ -322,11 +389,11 @@ function normalizeUrl(url: string): string {
   }
 }
 
-const collapse = (text: string): string => text.trim().replace(/\s+/g, ' ');
+const collapse = (text: string): string => text.trim().replaceAll(/\s+/g, ' ');
 
 function implicitRole(tag: string, type: string): string {
-  if (tag === 'input') return INPUT_ROLES[type] || 'textbox';
-  return TAG_ROLES[tag] || tag;
+  if (tag === 'input') return INPUT_ROLES.get(type) ?? 'textbox';
+  return TAG_ROLES.get(tag) ?? tag;
 }
 
 /** The matcher fields of a described element, the way the real compressor reads them off the DOM node. */
@@ -368,7 +435,9 @@ function valueOf(el: ElementSpec): string {
 
 /** An <a href>. `goes` is the page a click opens. */
 export function link(text: string, goes?: string, extra: Partial<ElementSpec> = {}): ElementSpec {
-  return { tag: 'a', text, ...(goes === undefined ? {} : { goes }), ...extra };
+  const spec: ElementSpec = { tag: 'a', text };
+  if (goes !== undefined) spec.goes = goes;
+  return { ...spec, ...extra };
 }
 
 export function button(text: string, extra: Partial<ElementSpec> = {}): ElementSpec {
@@ -392,7 +461,7 @@ function capPageText(text: string): string {
 function normalizeLines(text: string): string {
   return text
     .split(/\r?\n|\r/)
-    .map((line) => line.split('\t').map((cell) => cell.replace(/[\s\u00a0]+/g, ' ').trim()).filter(Boolean).join(' | '))
+    .map((line) => line.split('\t').map((cell) => cell.replaceAll(/[\s\u00a0]+/g, ' ').trim()).filter(Boolean).join(' | '))
     .filter(Boolean)
     .join('\n');
 }
@@ -463,10 +532,12 @@ function summarize(el: ElementSpec, id: number, nth: number, scrollY: number, vi
   if (valuePreview) extraAttrs += ` value="${valuePreview}"`;
   // A link to another site says where it goes.
   const hrefDomain = hrefDomainOf(el, pageUrl);
-  let pageHost = '';
+  let pageHost: string;
   try {
     pageHost = new URL(pageUrl).hostname.toLowerCase();
-  } catch (_) {}
+  } catch {
+    pageHost = '';
+  }
   if (hrefDomain && pageHost && hrefDomain !== pageHost) extraAttrs += ` domain="${hrefDomain}"`;
   else if (hrefDomain) {
     // A link on this site says which page it opens (perception.ts, computeHrefPath).
@@ -500,12 +571,17 @@ function summarize(el: ElementSpec, id: number, nth: number, scrollY: number, vi
   };
 }
 
+interface GateFacts {
+  gateLabel?: string;
+  submitControl?: true;
+}
+
 /**
  * The risk-gate facts content/perception.ts computeElementInfo() adds, for what a description can say: gateLabel
  * (visible text and accessible name, when that adds to the label) and submitControl. A described form has no action
  * or method, so formActionHost and formMethod never appear.
  */
-function gateFacts(el: ElementSpec, label: string): { gateLabel?: string; submitControl?: true } {
+function gateFacts(el: ElementSpec, label: string): GateFacts {
   const tagName = el.tag.toLowerCase();
   const type = (el.type ?? '').toLowerCase();
   const text = collapse(el.text ?? '').slice(0, ELEMENT_TEXT_LIMIT);
@@ -513,13 +589,13 @@ function gateFacts(el: ElementSpec, label: string): { gateLabel?: string; submit
   const name = collapse(el.label ?? '')
     || (tagName === 'input' && (type === 'submit' || type === 'button' || type === 'reset') ? value : '')
     || text;
-  const parts: string[] = [];
+  const parts: Array<string> = [];
   for (const part of [text, name]) {
     const c = part.slice(0, 120);
     if (c && !parts.some((p) => p.toLowerCase() === c.toLowerCase())) parts.push(c);
   }
   const gate = parts.join(' | ');
-  const facts: { gateLabel?: string; submitControl?: true } = {};
+  const facts: GateFacts = {};
   if (gate && gate !== label) facts.gateLabel = gate;
   if (el.form && ((tagName === 'button' && (type === '' || type === 'submit')) || (tagName === 'input' && (type === 'submit' || type === 'image')))) {
     facts.submitControl = true;
@@ -550,7 +626,7 @@ function computeFieldKind(el: ElementSpec): string | undefined {
  * document order, then the off-screen ones by distance to the viewport, cut at the cap.
  */
 /** The risk-gate and perception facts of one element, the way build() and the find_element case both compute them. */
-function elementInfoOf(el: ElementSpec, s: SnapshotElement, pageUrl: string): Record<string, any> {
+function elementInfoOf(el: ElementSpec, s: SnapshotElement, pageUrl: string): ElementInfoRecord {
   return {
     role: s.role,
     label: s.text,
@@ -566,9 +642,9 @@ function elementInfoOf(el: ElementSpec, s: SnapshotElement, pageUrl: string): Re
  * the masked kind, whether it submits its form, where that form sends (the host of `goes`, when
  * it is another host than the page's), and whether the form holds a masked field.
  */
-function securityFactsOfSpec(el: ElementSpec, doc: { page: { url?: string }; elements: ElementSpec[] }): Record<string, any> {
+function securityFactsOfSpec(el: ElementSpec, doc: { page: { url?: string }; elements: Array<ElementSpec> }): SecurityFacts {
   const tagName = el.tag.toLowerCase();
-  const facts: Record<string, any> = {
+  const facts: SecurityFacts = {
     fieldKind: computeFieldKind(el),
     isSubmitControl: Boolean(el.form && ((tagName === 'button' && ((el.type ?? '') === '' || (el.type ?? '') === 'submit')) || (tagName === 'input' && ((el.type ?? '') === 'submit' || (el.type ?? '') === 'image')))),
     formTarget: {},
@@ -591,18 +667,18 @@ function securityFactsOfSpec(el: ElementSpec, doc: { page: { url?: string }; ele
     // The fake's elements carry only the form's kind, so "the form holds a masked field" is
     // modelled page-wide: any masked-kind element in a form of the same kind.
     const kind = el.form;
-    facts.formHasMaskedField = (currentElementsOf(doc) as ElementSpec[]).some((other) => other.form === kind && computeFieldKind(other) !== undefined && ['password', 'cc', 'otp'].includes(String(computeFieldKind(other))));
+    facts.formHasMaskedField = currentElementsOf(doc).some((other) => other.form === kind && computeFieldKind(other) !== undefined && ['password', 'cc', 'otp'].includes(String(computeFieldKind(other))));
   }
   return facts;
 }
 
 /** The elements of the page a doc currently serves (the listed window and the found ones). */
-function currentElementsOf(doc: { elements: ElementSpec[] }): ElementSpec[] {
+function currentElementsOf(doc: { elements: Array<ElementSpec> }): Array<ElementSpec> {
   return doc.elements;
 }
 
 /** The nth-of-type of every element among its same-tag siblings in document order, as cssPath needs it. */
-function nthOfElements(elements: ElementSpec[]): Map<ElementSpec, number> {
+function nthOfElements(elements: Array<ElementSpec>): Map<ElementSpec, number> {
   const nthSeen = new Map<string, number>();
   const nthOf = new Map<ElementSpec, number>();
   for (const el of elements) {
@@ -614,9 +690,14 @@ function nthOfElements(elements: ElementSpec[]): Map<ElementSpec, number> {
   return nthOf;
 }
 
-function build(page: PageSpec, elements: ElementSpec[], scrollY: number, maxElements: number): { snapshot: DomSnapshot; listed: ElementSpec[] } {
+interface BuildResult {
+  snapshot: DomSnapshot;
+  listed: Array<ElementSpec>;
+}
+
+function build(page: PageSpec, elements: Array<ElementSpec>, scrollY: number, maxElements: number): BuildResult {
   const viewportHeight = page.viewportHeight ?? DEFAULT_VIEWPORT_HEIGHT;
-  const inside: ElementSpec[] = [];
+  const inside: Array<ElementSpec> = [];
   const outside: Array<{ el: ElementSpec; distance: number }> = [];
   for (const el of elements) {
     const top = (el.y ?? 0) - scrollY;
@@ -635,11 +716,13 @@ function build(page: PageSpec, elements: ElementSpec[], scrollY: number, maxElem
   const summaries = listed.map((el, i) => summarize(el, i + 1, nthOf.get(el) ?? 1, scrollY, viewportHeight, page.url));
   const refs = summaries.map((e) => e.id);
   const shownRefs = refs.slice();
-  let domain = '';
+  let domain: string;
   try {
     domain = new URL(page.url).hostname;
-  } catch (_) {}
-  const elementInfo: Record<string, any> = {};
+  } catch {
+    domain = '';
+  }
+  const elementInfo: ElementInfoMap = {};
   for (const s of summaries) {
     const el = listed[s.id - 1];
     elementInfo[s.id] = el ? elementInfoOf(el, s, page.url) : { role: s.role, label: s.text };
@@ -691,18 +774,35 @@ function checkPage(page: PageSpec): void {
 interface Doc {
   url: string;
   page: PageSpec;
-  elements: ElementSpec[];
+  elements: Array<ElementSpec>;
   scrollY: number;
   /** The elements of the last snapshot: the ids the model can act on. */
-  listed: ElementSpec[];
+  listed: Array<ElementSpec>;
   /** The ids find_element handed out, kept across snapshots like the real compressor's foundElements. */
   found: Array<{ el: ElementSpec; id: number }>;
 }
 
+interface FindMatch {
+  id: number;
+  line: string;
+  score: number;
+  [key: string]: JsonValue | undefined;
+}
+
+interface FindResultPayload {
+  query: string;
+  foundCount: number;
+  shownCount: number;
+  tied: boolean;
+  matches: Array<FindMatch>;
+  nearestLabels?: Array<string>;
+  [key: string]: JsonValue | undefined;
+}
+
 interface TabState {
   doc?: Doc;
-  back: string[];
-  forward: string[];
+  back: Array<string>;
+  forward: Array<string>;
 }
 
 /** describeElement() of content/actionExecutor.js: the first of label, placeholder, text, name, value. */
@@ -722,9 +822,9 @@ export function fakeDom(options: FakeDomOptions): FakeDom {
     pages.set(url, { ...page, url });
   }
   const tabs = new Map<number, TabState>();
-  const reads: DomRead[] = [];
-  const actions: DomAction[] = [];
-  const violations: Error[] = [];
+  const reads: Array<DomRead> = [];
+  const actions: Array<DomAction> = [];
+  const violations: Array<Error> = [];
 
   /** A test mistake met while a message is answered: kept, and thrown to the code under test. */
   const violation = (message: string): FakeDomError => {
@@ -782,7 +882,7 @@ export function fakeDom(options: FakeDomOptions): FakeDom {
   };
   const gone = (id: unknown): ActionResult => ({ success: false, error: `Element [${String(id)}] no longer resolvable in DOM.` });
 
-  const execute = (host: DomHost, tabId: number, doc: Doc, payload: Record<string, unknown>): ActionResult => {
+  const execute = (host: DomHost, tabId: number, doc: Doc, payload: JsonObject): ActionResult => {
     const { action, element_id: id } = payload;
     switch (action) {
       case 'click': {
@@ -818,7 +918,7 @@ export function fakeDom(options: FakeDomOptions): FakeDom {
         }
         // setFieldValue puts nothing (null or undefined) in as '', and anything else as String(text); the
         // reply quotes the raw value, so a missing text is answered as "undefined".
-        const value = payload.text == null ? '' : String(payload.text);
+        const value = payload.text === null || payload.text === undefined ? '' : String(payload.text);
         if (isField) el.value = value;
         else el.text = value;
         const submit = !!payload.submit; // any truthy value submits, and is answered as submitted: true
@@ -903,7 +1003,7 @@ export function fakeDom(options: FakeDomOptions): FakeDom {
           what = 'Page text';
         }
         const rawMax = Number(payload.max_chars);
-        const maxChars = Number.isFinite(rawMax) && rawMax > 0 ? Math.min(24000, Math.max(500, Math.floor(rawMax))) : undefined;
+        const maxChars = Number.isFinite(rawMax) && rawMax > 0 ? Math.min(24_000, Math.max(500, Math.floor(rawMax))) : undefined;
         const part = pageTextPart(text, partNumber, 'read_page', maxChars);
         if (partNumber > part.count) {
           return { success: false, error: `${what} has only ${part.count} part${part.count === 1 ? '' : 's'}, so there is no part ${partNumber}. Read part 1 to ${part.count}.` };
@@ -940,15 +1040,17 @@ export function fakeDom(options: FakeDomOptions): FakeDom {
           doc.found.push({ el: item, id: nextId });
           return { id: nextId, line: s.formatted, score };
         });
-        const result: Record<string, unknown> = {
+        const first = matches[0];
+        const second = matches[1];
+        const result: FindResultPayload = {
           query,
           foundCount,
           shownCount: matches.length,
-          tied: matches.length >= 2 && matches[0]!.score === matches[1]!.score,
+          tied: first !== undefined && second !== undefined && first.score === second.score,
           matches,
         };
         if (foundCount === 0) result.nearestLabels = nearestFindLabels(records, query);
-        return { success: true, message: formatFindMessage(result as never), result };
+        return { success: true, message: formatFindMessage(result), result };
       }
       default:
         return { success: false, error: `Unknown action: ${String(action)}` };
@@ -960,7 +1062,7 @@ export function fakeDom(options: FakeDomOptions): FakeDom {
     attach: (host, tabId) => {
       host.dom.set(tabId, {
         GET_DOM_SNAPSHOT: (message) => {
-          const payload = isObject(message) && isObject(message.payload) ? message.payload : {};
+          const payload = isJsonObject(message) && isJsonObject(message.payload) ? message.payload : {};
           const doc = docOf(host, tabId);
           const maxElements = typeof payload.maxElements === 'number' ? payload.maxElements : MAX_ELEMENTS;
           if (maxElements === 0 && doc.listed.length > 0) {
@@ -995,7 +1097,7 @@ export function fakeDom(options: FakeDomOptions): FakeDom {
           return { success: true, data: snapshot, docId: 'fake-doc-id' };
         },
         RESOLVE_ELEMENT_POINT: (message) => {
-          const payload = isObject(message) && isObject(message.payload) ? message.payload : {};
+          const payload = isJsonObject(message) && isJsonObject(message.payload) ? message.payload : {};
           const doc = docOf(host, tabId);
           const id = typeof payload.element_id === 'number' ? payload.element_id : undefined;
           const el = id !== undefined && id >= 1 && id <= doc.listed.length ? doc.listed[id - 1] : undefined;
@@ -1006,12 +1108,11 @@ export function fakeDom(options: FakeDomOptions): FakeDom {
             success: true,
             point: { x: 100, y: 100 },
             tag: el.tag.toLowerCase(),
-            text: el.text || '',
             ...securityFactsOfSpec(el, doc),
           };
         },
         ELEMENT_SECURITY: (message) => {
-          const payload = isObject(message) && isObject(message.payload) ? message.payload : {};
+          const payload = isJsonObject(message) && isJsonObject(message.payload) ? message.payload : {};
           const doc = docOf(host, tabId);
           const id = typeof payload.element_id === 'number' ? payload.element_id : undefined;
           const el = id !== undefined && id >= 1 && id <= doc.listed.length ? doc.listed[id - 1] : undefined;
@@ -1021,26 +1122,29 @@ export function fakeDom(options: FakeDomOptions): FakeDom {
           return { success: true, tag: el.tag.toLowerCase(), ...securityFactsOfSpec(el, doc) };
         },
         VERIFY_CLICK_POINT: (message) => {
-          const payload = isObject(message) && isObject(message.payload) ? message.payload : {};
+          const payload = isJsonObject(message) && isJsonObject(message.payload) ? message.payload : {};
           const doc = docOf(host, tabId);
           const id = typeof payload.element_id === 'number' ? payload.element_id : undefined;
           const el = id !== undefined && id >= 1 && id <= doc.listed.length ? doc.listed[id - 1] : undefined;
           // The fake's point (100, 100) always hits the resolved element itself, so withinTarget
           // is true unless the element is gone.
-          return {
+          const reply: VerifyClickPointResponse = {
             success: true,
             what: el ? `${el.tag.toLowerCase()}${el.text ? ` "${el.text}"` : ''}` : 'nothing',
             hitTag: el ? el.tag.toLowerCase() : '',
-            ...(el ? securityFactsOfSpec(el, doc) : {}),
             withinTarget: !!el,
           };
+          if (el) {
+            Object.assign(reply, securityFactsOfSpec(el, doc));
+          }
+          return reply;
         },
         EFFECT_PROBE_BEGIN: () => ({ success: true }),
         EFFECT_PROBE_END: () => ({ success: true, effect: 'dom_changed' }),
         WAIT_DOM_QUIET: () => ({ success: true, quiet: true, elapsedMs: 50 }),
         CLEAR_BADGES: () => ({ success: true }),
         EXECUTE_ACTION: (message) => {
-          const payload = isObject(message) && isObject(message.payload) ? message.payload : {};
+          const payload = isJsonObject(message) && isJsonObject(message.payload) ? message.payload : {};
           const doc = docOf(host, tabId);
           const result = execute(host, tabId, doc, payload);
           actions.push({ tabId, url: doc.url, payload: structuredClone(payload), result: structuredClone(result) });

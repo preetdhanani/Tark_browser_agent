@@ -1,11 +1,13 @@
 import type { StorageSessionArea } from './runnerMeta.ts';
-import type { HistoryEntry, RunStats, RunStatus } from '../types.ts';
+import type { HistoryEntry, Level, RunStats, RunStatus } from '../types.ts';
+import { isJsonObject } from '../../shared/json.ts';
+import type { JsonObject, JsonValue } from '../../shared/json.ts';
 import { Logger } from '../../shared/logger.ts';
 
 export interface RunSnapshot {
   status: RunStatus;
   task: string;
-  history: HistoryEntry[];
+  history: Array<HistoryEntry>;
   planSteps: Array<{ text: string; status: string }>;
   stepCount: number;
   pauseReason: 'user' | null;
@@ -16,12 +18,11 @@ export interface RunSnapshot {
   chatId?: string;
   chatTitle?: string;
   runModel?: { provider: string; model: string } | null;
-  records?: Array<Record<string, unknown>>;
+  records?: Array<JsonObject>;
   pageUrl?: string;
   savedAt: number;
 }
 
-// MV3 workers can stop while idle, and storage.session has a shared 10 MB quota across tabs.
 export const RUN_SNAPSHOT_MAX_CHARS = 800_000;
 
 export const RUN_SNAPSHOT_DEBOUNCE_MS = 250;
@@ -30,19 +31,25 @@ export const INTERRUPTED_TEXT = 'Chrome restarted Tark\'s background worker, so 
 
 export const CLOSED_TEXT = 'The run was cut off when the browser or panel closed. The steps so far are kept; resume the task to continue.';
 
-export function withRunData(row: HistoryEntry, data: { records?: Array<Record<string, unknown>>; planSteps?: Array<{ text: string; status: string }>; pageUrl?: string; runStats?: RunStats | null }): HistoryEntry {
-  if (row.type !== 'finish' && row.type !== 'partial_result') return row;
-  const out: any = { ...row };
-  if (data.records && data.records.length) out.records = data.records.slice();
-  if (data.runStats) out.runStats = { ...data.runStats };
+export function withRunData(row: HistoryEntry, data: { records?: Array<JsonObject>; planSteps?: Array<{ text: string; status: string }>; pageUrl?: string; runStats?: RunStats | null }): HistoryEntry {
+  if (row.type === 'finish') {
+    const out: Extract<HistoryEntry, { type: 'finish' }> = { ...row };
+    if (data.records && data.records.length) out.records = data.records.slice();
+    if (data.runStats) out.runStats = { ...data.runStats };
+    return out;
+  }
   if (row.type === 'partial_result') {
+    const out: Extract<HistoryEntry, { type: 'partial_result' }> = { ...row };
+    if (data.records && data.records.length) out.records = data.records.slice();
+    if (data.runStats) out.runStats = { ...data.runStats };
     if (data.planSteps && data.planSteps.length) out.plan = data.planSteps.map((s) => ({ text: String(s.text), status: String(s.status) }));
     if (data.pageUrl) out.pageUrl = data.pageUrl;
+    return out;
   }
-  return out;
+  return row;
 }
 
-function lastClosingIndex(history: HistoryEntry[]): number {
+function lastClosingIndex(history: Array<HistoryEntry>): number {
   for (let i = history.length - 1; i >= 0; i--) {
     const t = history[i]?.type;
     if (t === 'finish' || t === 'partial_result') return i;
@@ -55,12 +62,108 @@ export function runSnapshotKey(threadId: string | number): string {
 }
 
 function slimRow(row: HistoryEntry, keepRecords = false): HistoryEntry {
-  const out: any = { ...row };
-  delete out.rawResponse;
-  if (!keepRecords) delete out.records;
-  if (out.table && Array.isArray(out.table.rows) && out.table.rows.length > 50) {
-    out.table = { ...out.table, rows: out.table.rows.slice(0, 50) };
+  if (row.type === 'agent_response') {
+    return { ...row, rawResponse: '' };
   }
+  if (row.type === 'finish' || row.type === 'partial_result') {
+    const out = keepRecords ? { ...row } : { ...row, records: undefined };
+    if (!keepRecords) delete out.records;
+    if (isJsonObject(out.table) && Array.isArray(out.table.rows) && out.table.rows.length > 50) {
+      out.table = { ...out.table, rows: out.table.rows.slice(0, 50) };
+    }
+    return out;
+  }
+  return row;
+}
+
+function parseRunStatus(raw: JsonValue | undefined): RunStatus {
+  return raw === 'running' || raw === 'paused' || raw === 'stopped' || raw === 'error' ? raw : 'idle';
+}
+
+function parseLevel(raw: JsonValue | undefined): Level {
+  return raw === 'auto' || raw === 'low' || raw === 'medium' || raw === 'high' || raw === 'xhigh' || raw === 'max' ? raw : 'medium';
+}
+
+function parsePlanSteps(raw: JsonValue | undefined): Array<{ text: string; status: string }> {
+  if (!Array.isArray(raw)) return [];
+  const out: Array<{ text: string; status: string }> = [];
+  for (const item of raw) {
+    if (isJsonObject(item)) {
+      out.push({ text: typeof item.text === 'string' ? item.text : '', status: typeof item.status === 'string' ? item.status : '' });
+    }
+  }
+  return out;
+}
+
+function isHistoryEntry(value: JsonValue): value is HistoryEntry {
+  return isJsonObject(value) && typeof value.type === 'string';
+}
+
+function parseRunSnapshot(raw: JsonValue | undefined): RunSnapshot | null {
+  if (!isJsonObject(raw) || !Array.isArray(raw.history)) return null;
+  const out: RunSnapshot = {
+    status: parseRunStatus(raw.status),
+    task: typeof raw.task === 'string' ? raw.task : '',
+    history: raw.history.filter(isHistoryEntry),
+    planSteps: parsePlanSteps(raw.planSteps),
+    stepCount: typeof raw.stepCount === 'number' ? raw.stepCount : 0,
+    pauseReason: raw.pauseReason === 'user' ? 'user' : null,
+    stateVersion: typeof raw.stateVersion === 'number' ? raw.stateVersion : 0,
+    savedAt: typeof raw.savedAt === 'number' ? raw.savedAt : 0,
+  };
+  if (raw.lastCall === null) out.lastCall = null;
+  else if (isJsonObject(raw.lastCall)) {
+    out.lastCall = {
+      promptTokens: typeof raw.lastCall.promptTokens === 'number' ? raw.lastCall.promptTokens : 0,
+      outputTokens: typeof raw.lastCall.outputTokens === 'number' ? raw.lastCall.outputTokens : 0,
+      estimated: raw.lastCall.estimated === true,
+    };
+  }
+  if (typeof raw.peakCallTokens === 'number') out.peakCallTokens = raw.peakCallTokens;
+  if (raw.runStats === null) out.runStats = null;
+  else if (isJsonObject(raw.runStats)) {
+    const stats: RunStats = {
+      level: parseLevel(raw.runStats.level),
+      modelCalls: typeof raw.runStats.modelCalls === 'number' ? raw.runStats.modelCalls : 0,
+      stepsUsed: typeof raw.runStats.stepsUsed === 'number' ? raw.runStats.stepsUsed : 0,
+    };
+    if (typeof raw.runStats.tokensIn === 'number') stats.tokensIn = raw.runStats.tokensIn;
+    if (typeof raw.runStats.tokensOut === 'number') stats.tokensOut = raw.runStats.tokensOut;
+    out.runStats = stats;
+  }
+  if (typeof raw.chatId === 'string') out.chatId = raw.chatId;
+  if (typeof raw.chatTitle === 'string') out.chatTitle = raw.chatTitle;
+  if (raw.runModel === null) out.runModel = null;
+  else if (isJsonObject(raw.runModel) && typeof raw.runModel.provider === 'string' && typeof raw.runModel.model === 'string') {
+    out.runModel = { provider: raw.runModel.provider, model: raw.runModel.model };
+  }
+  if (Array.isArray(raw.records)) out.records = raw.records.filter(isJsonObject);
+  if (typeof raw.pageUrl === 'string') out.pageUrl = raw.pageUrl;
+  return out;
+}
+
+function snapshotToJson(snapshot: RunSnapshot): JsonObject {
+  const out: JsonObject = {
+    status: snapshot.status,
+    task: snapshot.task,
+    history: snapshot.history.map((entry) => {
+      const json: JsonObject = { ...entry };
+      return json;
+    }),
+    planSteps: snapshot.planSteps.map((s) => ({ text: s.text, status: s.status })),
+    stepCount: snapshot.stepCount,
+    pauseReason: snapshot.pauseReason,
+    stateVersion: snapshot.stateVersion,
+    savedAt: snapshot.savedAt,
+  };
+  if (snapshot.lastCall !== undefined) out.lastCall = snapshot.lastCall ? { ...snapshot.lastCall } : null;
+  if (snapshot.peakCallTokens !== undefined) out.peakCallTokens = snapshot.peakCallTokens;
+  if (snapshot.runStats !== undefined) out.runStats = snapshot.runStats ? { ...snapshot.runStats } : null;
+  if (snapshot.chatId !== undefined) out.chatId = snapshot.chatId;
+  if (snapshot.chatTitle !== undefined) out.chatTitle = snapshot.chatTitle;
+  if (snapshot.runModel !== undefined) out.runModel = snapshot.runModel ? { ...snapshot.runModel } : null;
+  if (snapshot.records !== undefined) out.records = snapshot.records;
+  if (snapshot.pageUrl !== undefined) out.pageUrl = snapshot.pageUrl;
   return out;
 }
 
@@ -150,12 +253,12 @@ export class RunSnapshotStore {
         await this.area.remove(this.key);
         return;
       }
-      await this.area.set({ [this.key]: fitSnapshot(snapshot) });
-    } catch (err) {
+      await this.area.set({ [this.key]: snapshotToJson(fitSnapshot(snapshot)) });
+    } catch (error) {
       try {
-        await this.area.set({ [this.key]: fitSnapshot(snapshot, RUN_SNAPSHOT_MAX_CHARS / 2) });
+        await this.area.set({ [this.key]: snapshotToJson(fitSnapshot(snapshot, RUN_SNAPSHOT_MAX_CHARS / 2)) });
       } catch {
-        Logger.warn('AgentRunner', `[RUN_SNAPSHOT] Could not keep the run for a worker restart: ${err instanceof Error ? err.message : String(err)}`);
+        Logger.warn('AgentRunner', `[RUN_SNAPSHOT] Could not keep the run for a worker restart: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
   }
@@ -164,8 +267,7 @@ export class RunSnapshotStore {
     if (!this.area) return null;
     try {
       const data = await this.area.get(this.key);
-      const raw = data?.[this.key] as Partial<RunSnapshot> | undefined;
-      return raw && typeof raw === 'object' && Array.isArray(raw.history) ? raw as RunSnapshot : null;
+      return parseRunSnapshot(data?.[this.key]);
     } catch {
       return null;
     }
@@ -176,6 +278,6 @@ export class RunSnapshotStore {
     this.timer = null;
     this.pending = null;
     if (!this.area) return;
-    await this.area.remove(this.key).catch(() => {});
+    await this.area.remove(this.key).catch(() => { return; });
   }
 }

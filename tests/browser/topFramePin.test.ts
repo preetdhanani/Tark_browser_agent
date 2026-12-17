@@ -11,12 +11,12 @@ import path from 'node:path';
 
 const ROOT = path.resolve(import.meta.dirname, '../../src/background');
 
-function files(dir: string): string[] {
+function files(dir: string): Array<string> {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(path.join(dir, e.name)) : e.name.endsWith('.ts') ? [path.join(dir, e.name)] : []));
 }
 
 test('every chrome.tabs.sendMessage call in the background names its frame', () => {
-  const unpinned: string[] = [];
+  const unpinned: Array<string> = [];
   let calls = 0;
   for (const file of files(ROOT)) {
     const src = fs.readFileSync(file, 'utf8');
@@ -24,7 +24,7 @@ test('every chrome.tabs.sendMessage call in the background names its frame', () 
       calls++;
       // The call up to its callback: the frame argument comes before it.
       const call = src.slice(match.index, src.indexOf('=>', match.index));
-      if (!/TOP_FRAME|options/.test(call)) unpinned.push(`${path.relative(ROOT, file)}: ${call.replace(/\s+/g, ' ').slice(0, 120)}`);
+      if (!/TOP_FRAME|options/.test(call)) unpinned.push(`${path.relative(ROOT, file)}: ${call.replaceAll(/\s+/g, ' ').slice(0, 120)}`);
     }
   }
   assert.ok(calls >= 6, `expected the known calls, found ${calls}`);

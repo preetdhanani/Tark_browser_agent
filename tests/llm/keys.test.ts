@@ -52,7 +52,7 @@ const PROVIDERS: Array<[string, LlmSettings]> = [
 function textOf(value: unknown): string {
   const seen = new WeakSet();
   return JSON.stringify(value, (_key, item: unknown) => {
-    if (item instanceof Error) return { ...item, name: item.name, message: item.message, stack: item.stack, cause: item.cause };
+    if (item instanceof Error) return Object.assign({}, item, { name: item.name, message: item.message, stack: item.stack, cause: item.cause });
     if (item instanceof Headers) return Object.fromEntries(item.entries());
     if (typeof item === 'object' && item) {
       if (seen.has(item)) return '[circular]';
@@ -67,17 +67,20 @@ class Spy extends BaseCallbackHandler {
   name = 'key-spy';
   readonly seen: Array<{ event: string; text: string }> = [];
 
-  constructor() {
-    super();
-    for (const event of ['handleLLMStart', 'handleChatModelStart', 'handleLLMEnd', 'handleLLMError', 'handleLLMNewToken']) {
-      (this as unknown as Record<string, unknown>)[event] = (...args: unknown[]) => { this.seen.push({ event, text: textOf(args) }); };
-    }
-  }
+  private record = (event: string) => (...args: Array<unknown>) => {
+    this.seen.push({ event, text: textOf(args) });
+  };
+
+  handleLLMStart = this.record('handleLLMStart');
+  handleChatModelStart = this.record('handleChatModelStart');
+  handleLLMEnd = this.record('handleLLMEnd');
+  handleLLMError = this.record('handleLLMError');
+  handleLLMNewToken = this.record('handleLLMNewToken');
 }
 
 /** A server that answers `mode`, and puts the headers of the request into the body of its error, as a debugging proxy does. */
 function echoServer(t: T, mode: Mode): void {
-  installFetch(t, (async (input: string | URL | Request, init?: RequestInit) => {
+  installFetch(t, async (input: string | URL | Request, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     if (mode === 'network') throw new TypeError(`fetch failed for ${url}`);
     if (mode === 'ok') return textReply(url);
@@ -85,11 +88,11 @@ function echoServer(t: T, mode: Mode): void {
     const echoed = JSON.stringify(Object.fromEntries(new Headers(init?.headers).entries()));
     // Google's SDK reads error.message, Anthropic's and OpenAI's the error object.
     return jsonResponse({ error: { code: status, message: `bad key, headers were ${echoed} and url ${url}`, type: 'authentication_error' } }, status);
-  }) as typeof fetch);
+  });
 }
 
 for (const [name, settings] of PROVIDERS) {
-  for (const mode of ['ok', 'http 401', 'http 500', 'network'] as Mode[]) {
+  for (const mode of ['ok', 'http 401', 'http 500', 'network'] as Array<Mode>) {
     test(`${name}, ${mode}: no callback is given the key, not in the model's options, the messages, the output or an error`, async (t) => {
       echoServer(t, mode);
       const spy = new Spy();
@@ -108,8 +111,8 @@ for (const [name, settings] of PROVIDERS) {
 }
 
 test('a real tracer sends no key to the LangSmith server, on the AgentRouter path that used to carry it and on the others', async (t) => {
-  const posted: string[] = [];
-  installFetch(t, (async (input: string | URL | Request, init?: RequestInit) => {
+  const posted: Array<string> = [];
+  installFetch(t, async (input: string | URL | Request, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     if (url.startsWith('https://smith.test')) {
       let body = init?.body;
@@ -118,7 +121,7 @@ test('a real tracer sends no key to the LangSmith server, on the AgentRouter pat
       return Response.json({});
     }
     return textReply(url);
-  }) as typeof fetch);
+  });
 
   for (const [name, settings] of PROVIDERS.filter(([provider]) => ['agent_router', 'anthropic', 'openai', 'nvidia'].includes(provider))) {
     const client = new Client({ apiUrl: 'https://smith.test', apiKey: 'lsv2-fake', autoBatchTracing: false });

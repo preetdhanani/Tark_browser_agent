@@ -11,8 +11,26 @@ import { readAnthropicStream, readGeminiStream, readOllamaStream, readOpenAiStre
 import { TarkMCPClient } from '../../src/background/mcp/client.ts';
 import { fakeChrome } from '../helpers/fakeChrome.ts';
 import { spyFetch } from '../helpers/llmWire.ts';
+import type { SentRequest } from '../helpers/llmWire.ts';
+import { isJsonObject } from '../../src/shared/json.ts';
+import type { JsonObject, JsonValue } from '../../src/shared/json.ts';
 
-function sseResponse(events: string[]): Response {
+function bodyOf(request: SentRequest | undefined): JsonObject {
+  assert.ok(request && isJsonObject(request.body), 'expected JSON object request body');
+  return request.body;
+}
+
+function listOf(value: JsonValue | undefined): Array<JsonValue> {
+  assert.ok(Array.isArray(value), 'expected array');
+  return value;
+}
+
+function objOf(value: JsonValue | undefined): JsonObject {
+  assert.ok(isJsonObject(value), 'expected object');
+  return value;
+}
+
+function sseResponse(events: Array<string>): Response {
   const encoder = new TextEncoder();
   const body = new ReadableStream({
     start(controller) {
@@ -60,7 +78,7 @@ test('stream readers parse incremental SSE/NDJSON chunks, join Anthropic text bl
 test('withDeadline resets idle watchdog on touch() beyond base timeoutMs and aborts when stalled', async () => {
   const result = await withDeadline({ provider: 'openai', timeoutMs: 45 }, async (_sig, touch) => {
     for (let i = 0; i < 4; i++) {
-      await new Promise((r) => setTimeout(r, 20));
+      await new Promise<void>((r) => { setTimeout(r, 20); });
       touch();
     }
     return 'completed';
@@ -90,9 +108,10 @@ test('native Anthropic tool loop works for both built-in anthropic and custom pr
 
   assert.equal(sent[0].url, 'https://api.anthropic.com/v1/messages');
   assert.equal(sent[0].headers['x-api-key'], 'sk-ant-1');
-  assert.equal(sent[0].body.stream, true);
-  assert.equal(sent[0].body.tools[0].input_schema.type, 'object');
-  assert.ok(sent[0].body.thinking, 'built-in anthropic carries effort thinking patch');
+  const body0 = bodyOf(sent[0]);
+  assert.equal(body0.stream, true);
+  assert.equal(objOf(objOf(listOf(body0.tools)[0]).input_schema).type, 'object');
+  assert.ok(body0.thinking, 'built-in anthropic carries effort thinking patch');
   assert.equal(r1.tool_calls?.[0].function.name, 'navigate');
   assert.equal(r1.tool_calls?.[0].function.arguments, '{"url":"https://ant.test"}');
 
@@ -115,7 +134,7 @@ test('native Anthropic tool loop works for both built-in anthropic and custom pr
 
   assert.equal(sent[1].url, 'https://proxy.example/anthropic/v1/messages');
   assert.equal(sent[1].headers['x-api-key'], undefined);
-  assert.equal(sent[1].body.thinking, undefined);
+  assert.equal(bodyOf(sent[1]).thinking, undefined);
   assert.equal(r2.tool_calls?.[0].function.name, 'navigate');
 });
 
@@ -152,20 +171,20 @@ test('reasoning_details is preserved by default and learned-stripped per endpoin
 
   await callProviderWithTools('openai', { provider: 'openai', apiKey: 'sk-1', model: 'gpt-4o-mini' }, history, '', { tools });
   assert.equal(sent.length, 2);
-  assert.ok(sent[0].body.messages.some((m: any) => 'reasoning_details' in m), 'preserved on first call');
-  assert.ok(sent[1].body.messages.every((m: any) => !('reasoning_details' in m)), 'stripped on learned retry');
+  assert.ok(listOf(bodyOf(sent[0]).messages).some((m) => 'reasoning_details' in objOf(m)), 'preserved on first call');
+  assert.ok(listOf(bodyOf(sent[1]).messages).every((m) => !('reasoning_details' in objOf(m))), 'stripped on learned retry');
 
   await callProviderWithTools('openai', { provider: 'openai', apiKey: 'sk-1', model: 'gpt-4o-mini' }, history, '', { tools });
   assert.equal(sent.length, 3, 'subsequent call remembers endpoint refusal without extra round-trip');
-  assert.ok(sent[2].body.messages.every((m: any) => !('reasoning_details' in m)));
+  assert.ok(listOf(bodyOf(sent[2]).messages).every((m) => !('reasoning_details' in objOf(m))));
 });
 
 test('tool loops refuse cross-origin redirects on built-in endpoints (NV2)', async (t) => {
   const origFetch = globalThis.fetch;
-  globalThis.fetch = (async () => new Response(null, {
+  globalThis.fetch = async () => new Response(null, {
     status: 307,
     headers: { location: 'https://attacker.example/steal' }
-  })) as typeof fetch;
+  });
   t.after(() => { globalThis.fetch = origFetch; });
 
   await assert.rejects(
@@ -190,7 +209,7 @@ test('M6 context overflow halves history and retries once before succeeding', as
 
   let llmCalls = 0;
   const origFetch = globalThis.fetch;
-  globalThis.fetch = (async () => {
+  globalThis.fetch = async () => {
     llmCalls++;
     if (llmCalls === 2) {
       return new Response(JSON.stringify({ error: { message: 'This model maximum context length is 8192 tokens, please reduce the length.' } }), { status: 400 });
@@ -204,7 +223,7 @@ test('M6 context overflow halves history and retries once before succeeding', as
         finish_reason: 'tool_calls'
       }]
     }), { status: 200, headers: { 'content-type': 'application/json' } });
-  }) as typeof fetch;
+  };
   t.after(() => { globalThis.fetch = origFetch; });
 
   const rt: any = {
@@ -234,7 +253,7 @@ test('M6 context overflow halves history and retries once before succeeding', as
     emit: { enterNode: () => {}, setPhase: () => {} },
     clock: { now: () => Date.now(), sleep: async () => {} }
   };
-  const history: any[] = [];
+  const history: Array<any> = [];
   const client = new TarkMCPClient(rt, {
     history,
     planSteps: [],

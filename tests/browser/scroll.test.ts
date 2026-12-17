@@ -10,6 +10,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fakeChrome } from '../helpers/fakeChrome.ts';
+import type { DebuggerOptions } from '../helpers/fakeChrome.ts';
 import { CDPManager } from '../../src/background/browser/cdp.ts';
 import { InputDispatcher } from '../../src/background/browser/input.ts';
 import { scrollResultText } from '../../src/background/mcp/server.ts';
@@ -18,23 +19,24 @@ import { pickScrollTarget, positionOf, scrollBoxAround, settledPosition, stepOf,
 /** One scroll box on a fake page: its top, its end, and whether a wheel moves it. */
 function setup({ top = 0, max = 3000, wheelMoves = true, attach = undefined as any } = {}) {
   const box = { top, max, height: 800 };
-  const wheels: any[] = [];
-  const asked: string[] = [];
+  const wheels: Array<any> = [];
+  const asked: Array<string> = [];
   const position = () => ({ top: box.top, max: box.max, height: box.height, atTop: box.top <= 1, atBottom: box.top >= box.max - 1 });
   const moveBy = (delta: number) => { box.top = Math.min(box.max, Math.max(0, box.top + delta)); };
-  const fc = fakeChrome({
-    debugger: {
-      ...(attach ? { attach } : {}),
-      commands: {
-        'Emulation.setFocusEmulationEnabled': {},
-        'Page.enable': {},
-        'Input.dispatchMouseEvent': (p: any) => {
-          wheels.push(p);
-          if (p.type === 'mouseWheel' && wheelMoves) moveBy(p.deltaY);
-          return {};
-        }
+  const debuggerCfg: DebuggerOptions = {
+    commands: {
+      'Emulation.setFocusEmulationEnabled': {},
+      'Page.enable': {},
+      'Input.dispatchMouseEvent': (p: any) => {
+        wheels.push(p);
+        if (p.type === 'mouseWheel' && wheelMoves) moveBy(p.deltaY);
+        return {};
       }
-    },
+    }
+  };
+  if (attach) debuggerCfg.attach = attach;
+  const fc = fakeChrome({
+    debugger: debuggerCfg,
     tabs: { list: [{ id: 101, url: 'https://lab.example.com/notebook' }] },
     scripting: { executeScript: [{ result: 800 }] },
     dom: {
@@ -131,7 +133,7 @@ function el(name: string, { overflowY = 'visible', scrollHeight = 100, clientHei
   } as any;
 }
 
-function page({ windowScrolls = false, elements = [] as any[] } = {}) {
+function page({ windowScrolls = false, elements = [] as Array<any> } = {}) {
   const html = { tagName: 'HTML', scrollHeight: windowScrolls ? 4000 : 800, overflowY: windowScrolls ? 'visible' : 'hidden' } as any;
   const body = { tagName: 'BODY', overflowY: windowScrolls ? 'visible' : 'hidden' } as any;
   const doc = { documentElement: html, body, scrollingElement: html, querySelectorAll: () => elements } as any;
@@ -159,7 +161,7 @@ test('on a page that scrolls, the page wins over a small scrolling box', () => {
 });
 
 test('an element is scrolled by the box that holds it, and a point by the box under it', () => {
-  const panel = el('list', { overflowY: 'scroll', scrollHeight: 14000, clientHeight: 700, rect: { left: 0, top: 50, right: 600, bottom: 750 } });
+  const panel = el('list', { overflowY: 'scroll', scrollHeight: 14_000, clientHeight: 700, rect: { left: 0, top: 50, right: 600, bottom: 750 } });
   const row = el('row', { parent: panel, rect: { left: 0, top: 60, right: 600, bottom: 90 } });
   const { doc, win } = page({ elements: [panel, row] });
   assert.equal(scrollBoxAround(row, doc, win), panel);

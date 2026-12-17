@@ -13,7 +13,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  TarkMCPServer, coordinateClickRefusal, normalizeElementId,
+  TarkMCPServer, normalizeElementId,
   observationLine, isLargeChange, shouldAttachActionScreenshot, fieldReadBack,
   ACTION_SCREENSHOT_MIN_CHARS, LARGE_TEXT_CHANGE_CHARS, SAME_PICTURE_NOTE, SAME_TEXT_NOTE
 } from '../../src/background/mcp/server.ts';
@@ -69,7 +69,7 @@ function makeRuntime(tabId: number | null, ownerTabId = 101): RunRuntime {
     } as any,
     emit: { enterNode: () => {}, setPhase: () => {} },
     clock,
-  } as RunRuntime;
+  };
 }
 
 /** A server over a fake page, with the chrome installed for the test. */
@@ -111,7 +111,7 @@ function withPage(t: any, options: { tabId?: number | null; activeTabId?: number
       },
     ],
   });
-  site.attach(fc as any, 101);
+  site.attach(fc, 101);
 
   const runtime = makeRuntime(options.activeTabId === undefined ? 101 : options.activeTabId);
   const server = new TarkMCPServer();
@@ -144,7 +144,7 @@ test('read_page on a page with no text says so, instead of returning nothing', a
   const restore = fc.install();
   t.after(restore);
   const site = fakeDom({ pages: [{ url: 'https://shop.test/blank', title: 'Blank', text: [] }] });
-  site.attach(fc as any, 101);
+  site.attach(fc, 101);
   const server = new TarkMCPServer();
   server.setRuntime(makeRuntime(101));
   const result = await server.callTool('read_page', {});
@@ -175,7 +175,7 @@ test('read_page reads the part it is asked for, says which part it is, and refus
   const restore = fc.install();
   t.after(restore);
   const lines = Array.from({ length: 300 }, (_, i) => `Offer ${i + 1}: seller, price and shipping`);
-  fakeDom({ pages: [{ url: 'https://shop.test/long', title: 'Long', text: lines }] }).attach(fc as any, 101);
+  fakeDom({ pages: [{ url: 'https://shop.test/long', title: 'Long', text: lines }] }).attach(fc, 101);
   const server = new TarkMCPServer();
   server.setRuntime(makeRuntime(101));
   const def = await server.callTool('read_page', {});
@@ -215,7 +215,7 @@ test('scroll says what moved and how far, measured: never a "Scrolled" that is n
   });
   const restore = fc.install();
   t.after(async () => { await cdp.detachAll(); restore(); });
-  fakeDom({ pages: [{ url: 'https://shop.test/long', title: 'Long', pageHeight: 2000, text: ['A long page'] }] }).attach(fc as any, 101);
+  fakeDom({ pages: [{ url: 'https://shop.test/long', title: 'Long', pageHeight: 2000, text: ['A long page'] }] }).attach(fc, 101);
   const server = new TarkMCPServer();
   server.setRuntime(makeRuntime(101));
   // The fake debugger does not scroll, so the wheel moves nothing and the page is scrolled directly.
@@ -356,7 +356,7 @@ test('finish returns the answer marked as the end of the task', async (t) => {
 
 test('a wait waits for the time the model asked for, and the clock is the one of the runtime', async (t) => {
   const { server, runtime } = withPage(t);
-  const slept: number[] = [];
+  const slept: Array<number> = [];
   runtime.clock.sleep = async (ms: number) => { slept.push(ms); };
   const result = await server.callTool('wait', { amount: 3 });
   assert.equal(result.isError, undefined);
@@ -366,11 +366,11 @@ test('a wait waits for the time the model asked for, and the clock is the one of
 
 test('a wait goes through the dispatcher, so its 1 to 30 s clamp applies to a huge amount', async (t) => {
   const { server, runtime } = withPage(t);
-  const slept: number[] = [];
+  const slept: Array<number> = [];
   runtime.clock.sleep = async (ms: number) => { slept.push(ms); };
   const result = await server.callTool('wait', { amount: 600 });
   assert.equal(result.isError, undefined, result.text);
-  assert.deepEqual(slept, [30000], 'the dispatcher clamps the wait at 30 s');
+  assert.deepEqual(slept, [30_000], 'the dispatcher clamps the wait at 30 s');
   assert.match(textOf(result), /Waited 30s/, 'the answer says what really waited');
   assert.doesNotMatch(textOf(result), /600/, 'and never claims the clamped amount');
 });
@@ -392,7 +392,7 @@ test('an aborted step signal ends the wait at once, as an error the model reads'
 
 test('a wait without an amount waits one second, and never answers "Waited NaNs"', async (t) => {
   const { server, runtime } = withPage(t);
-  const slept: number[] = [];
+  const slept: Array<number> = [];
   runtime.clock.sleep = async (ms: number) => { slept.push(ms); };
   const result = await server.callTool('wait', {});
   assert.equal(result.isError, undefined, result.text);
@@ -445,12 +445,12 @@ test('take_screenshot returns a text block AND a picture, and the text names the
   assert.match(result.text, /Captured the visible page \(1280x720, image\/jpeg\)/);
   assert.match(result.text, /pixels in this picture/, 'the model is told the frame');
   assert.ok(result.image, 'the picture travels with the result');
-  assert.equal(result.image!.type, 'image');
-  assert.equal(result.image!.mediaType, 'image/jpeg');
-  assert.equal(result.image!.imageWidth, 1280);
-  assert.equal(result.image!.imageHeight, 720);
-  assert.equal(result.image!.data, jpegBase64(1280, 720), 'the bytes the capture produced');
-  assert.ok(result.image!.imageId.length > 0, 'the panel fetches the picture by this id');
+  assert.equal(result.image.type, 'image');
+  assert.equal(result.image.mediaType, 'image/jpeg');
+  assert.equal(result.image.imageWidth, 1280);
+  assert.equal(result.image.imageHeight, 720);
+  assert.equal(result.image.data, jpegBase64(1280, 720), 'the bytes the capture produced');
+  assert.ok(result.image.imageId.length > 0, 'the panel fetches the picture by this id');
 });
 
 test('a capture that fails comes back as an error the model can act on, not as a thrown exception', async (t) => {
@@ -496,7 +496,7 @@ test('finish accepts an optional table alongside the answer', async (t) => {
   assert.equal(result.isError, undefined, 'a finish with a table is not an error');
   assert.match(result.text, /TASK_COMPLETE: The cheapest shop is A\./);
   assert.ok(result.table, 'the table travels with finish');
-  assert.deepEqual(result.table!.columns, ['Shop', 'Price']);
+  assert.deepEqual(result.table.columns, ['Shop', 'Price']);
 });
 
 test('a click with neither an element nor coordinates says what click needs', async (t) => {
@@ -524,9 +524,9 @@ test('the frame of a screenshot is remembered per tab, for the next coordinate c
   await server.callTool('take_screenshot', {});
   const frame = server.frameFor(101);
   assert.ok(frame, 'the frame is stored');
-  assert.equal(frame!.imageWidth, 1280);
-  assert.equal(frame!.imageHeight, 720);
-  assert.equal(frame!.viewportWidth, 1280);
+  assert.equal(frame.imageWidth, 1280);
+  assert.equal(frame.imageHeight, 720);
+  assert.equal(frame.viewportWidth, 1280);
 });
 
 test('after a provider refused a picture, the tool answers honestly and takes nothing', async (t) => {
@@ -564,7 +564,7 @@ test('a refusal is for that one call: the coordinate path stays open, and a fres
 test('the action delay from Settings is applied after a page action', async (t) => {
   const { server, runtime } = withPage(t);
   (runtime as any).settings = async () => ({ actionDelayMs: 150 });
-  const slept: number[] = [];
+  const slept: Array<number> = [];
   (runtime as any).clock = { now: () => 0, sleep: async (ms: number) => { slept.push(ms); } };
   await server.callTool('get_page_elements', {});
   const result = await server.callTool('click', { element_id: 1 });
@@ -637,7 +637,7 @@ test('the far edge of the 0-1000 scale is the last pixel, not one past the pictu
 
 /** The rig's tab load, like Chrome's: done once the fake has opened the new page. */
 function realisticLoads(runtime: RunRuntime): void {
-  (runtime.browser as any).waitForTabComplete = () => new Promise((resolve) => setTimeout(resolve, 5));
+  (runtime.browser as any).waitForTabComplete = () => new Promise<void>((resolve) => { setTimeout(resolve, 5); });
 }
 
 test('navigate returns the text of the page it opened, so the model needs no read_page round', async (t) => {
@@ -756,7 +756,10 @@ function withProbe(t: any, detail: EffectDetail | null) {
         VERIFY_CLICK_POINT: () => ({ success: true, what: 'button "Run"', hitTag: 'button', withinTarget: true }),
         SHOW_CLICK_ANIMATION: () => ({ success: true }),
         EFFECT_PROBE_BEGIN: () => ({ success: true, baseline: { url: PAGE_URL, focus: detail?.focus ?? null } }),
-        EFFECT_PROBE_END: () => ({ success: true, effect: 'dom_changed', ...(detail ? { detail } : {}) })
+        EFFECT_PROBE_END: () => {
+          if (detail) return { success: true, effect: 'dom_changed', detail };
+          return { success: true, effect: 'dom_changed' };
+        }
       }
     }
   });
@@ -1092,14 +1095,16 @@ test('pinScreenshot keeps the opening image across > PICTURE_KEEP subsequent scr
   const pinnedId = first.image!.imageId;
   server.pinScreenshot(pinnedId);
 
-  const laterIds: string[] = [];
+  const laterIds: Array<string> = [];
   for (let i = 0; i < 12; i++) {
     const shot = await server.callTool('take_screenshot', {});
     laterIds.push(shot.image!.imageId);
   }
 
   assert.ok(server.getScreenshot(pinnedId), 'pinned opening screenshot survives eviction');
-  assert.ok(server.getScreenshot(laterIds[laterIds.length - 1]), 'newest screenshot is kept');
+  const newestId = laterIds.at(-1);
+  assert.ok(newestId);
+  assert.ok(server.getScreenshot(newestId), 'newest screenshot is kept');
   assert.equal(server.getScreenshot(laterIds[0]), null, 'oldest unpinned screenshots are evicted within PICTURE_KEEP + 1');
 });
 
@@ -1223,4 +1228,29 @@ test('wait on a background tab falls back to pagePreview text when updated, hand
     const submitType = await server.callTool('type', { text: 'query', submit: true });
     assert.ok(submitType.image, 'submit:true type still attaches a screenshot when the view changes');
   }
+});
+
+test('describePointOnPage times out when tab never answers, and handlePendingChildTab cancels lost race', async (t) => {
+  const { server } = withPage(t);
+  let cancelled = false;
+  const origSend = chrome.tabs.sendMessage;
+  chrome.tabs.sendMessage = ((_tabId: number, _msg: any, _opts: any, _cb: any) => {}) as any;
+  t.after(() => { chrome.tabs.sendMessage = origSend; });
+
+  const timed = await Promise.race([
+    (server as any).describePointOnPage(101, { x: 10, y: 10 }),
+    new Promise<string>((resolve) => { setTimeout(() => resolve('still-hanging'), 8500); })
+  ]);
+  assert.deepEqual(timed, { what: '', interactive: false });
+
+  const rt = (server as any).runtime;
+  rt.consumeChildTab = () => ({
+    tabId: 202,
+    ready: new Promise(() => {}),
+    cancel: () => { cancelled = true; }
+  });
+  rt.clock.sleep = async () => {};
+  const outcome = await (server as any).handlePendingChildTab(101, rt, 'done');
+  assert.equal(outcome, null);
+  assert.equal(cancelled, true);
 });

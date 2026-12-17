@@ -5,8 +5,8 @@ import { CDPManager } from '../../src/background/browser/cdp.ts';
 import { InputDispatcher } from '../../src/background/browser/input.ts';
 
 test('InputDispatcher: click dispatches CDP mouse sequence and returns via cdp', async () => {
-  const sentMessages: any[] = [];
-  const cdpCommands: any[] = [];
+  const sentMessages: Array<any> = [];
+  const cdpCommands: Array<any> = [];
 
   const fc = fakeChrome({
     debugger: {
@@ -74,7 +74,7 @@ test('InputDispatcher: click dispatches CDP mouse sequence and returns via cdp',
 });
 
 test('InputDispatcher: click ensures mouseReleased if aborted after mousePressed', async () => {
-  const cdpCommands: any[] = [];
+  const cdpCommands: Array<any> = [];
   const controller = new AbortController();
 
   const fc = fakeChrome({
@@ -246,7 +246,7 @@ test('InputDispatcher: click on select element falls back to synthetic', async (
 });
 
 test('InputDispatcher: type uses CDP focus, selectAll, insertText and Enter submit', async () => {
-  const cdpEvents: any[] = [];
+  const cdpEvents: Array<any> = [];
 
   const fc = fakeChrome({
     debugger: {
@@ -600,4 +600,39 @@ test('InputDispatcher: an action on a tab that never answers ends as an action e
   assert.equal(res.success, false);
   assert.match(res.error || '', /did not answer/, 'the model reads why: the page never answered');
   assert.doesNotMatch(res.error || '', /Receiving end/, 'this is a timeout, not a missing content script');
+});
+
+test('InputDispatcher: clickCoordinates completes even if SHOW_CLICK_ANIMATION never answers', async (t) => {
+  const cdpCommands: Array<any> = [];
+  const fc = fakeChrome({
+    debugger: {
+      commands: {
+        'Emulation.setFocusEmulationEnabled': {},
+        'Input.dispatchMouseEvent': (params: any) => { cdpCommands.push(params); return {}; }
+      }
+    },
+    tabs: {
+      list: [{ id: 101, url: 'https://example.com' }],
+      methods: {
+        sendMessage: (_tabId: unknown, msg: any) => {
+          if (msg?.action === 'SHOW_CLICK_ANIMATION') return new Promise(() => {});
+          if (msg?.action === 'VERIFY_CLICK_POINT') {
+            return { success: true, what: 'button "Go"', hitTag: 'button' };
+          }
+          return undefined;
+        }
+      }
+    },
+    scripting: { executeScript: [{ result: 800 }] }
+  });
+  const restore = fc.install();
+  t.after(() => { restore(); });
+
+  const dispatcher = new InputDispatcher(new CDPManager(), { tabAnswerMs: 5000 });
+  const outcome = await Promise.race([
+    dispatcher.clickCoordinates(101, 50, 60, undefined, async () => {}).then(() => 'clicked'),
+    new Promise((resolve) => { setTimeout(() => resolve('stalled'), 500); })
+  ]);
+  assert.equal(outcome, 'clicked');
+  assert.equal(cdpCommands.filter((c) => c.type === 'mousePressed').length, 1);
 });

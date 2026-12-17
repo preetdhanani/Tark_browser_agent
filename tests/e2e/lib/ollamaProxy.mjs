@@ -22,62 +22,64 @@ const CORS = {
   'Access-Control-Allow-Headers': 'Content-Type, Authorization'
 };
 
-export function startOllamaProxy({ host = '127.0.0.1', port = 11435, target = 'http://127.0.0.1:11434', onCall = () => {} } = {}) {
+export function startOllamaProxy({ host = '127.0.0.1', port = 11_435, target = 'http://127.0.0.1:11434', onCall = () => {} } = {}) {
   const calls = [];
 
-  const server = http.createServer(async (req, res) => {
-    if (req.method === 'OPTIONS') {
-      res.writeHead(204, CORS).end();
-      return;
-    }
+  const server = http.createServer((req, res) => {
+    void (async () => {
+      if (req.method === 'OPTIONS') {
+        res.writeHead(204, CORS).end();
+        return;
+      }
 
-    const chunks = [];
-    for await (const chunk of req) chunks.push(chunk);
-    const reqBody = Buffer.concat(chunks);
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const reqBody = Buffer.concat(chunks);
 
-    // Abort the upstream call when the extension gives up (Pause or Stop abort the fetch),
-    // so Ollama does not keep generating for a reply nobody reads.
-    const upstreamAbort = new AbortController();
-    res.on('close', () => { if (!res.writableEnded) upstreamAbort.abort(); });
+      // Abort the upstream call when the extension gives up (Pause or Stop abort the fetch),
+      // so Ollama does not keep generating for a reply nobody reads.
+      const upstreamAbort = new AbortController();
+      res.on('close', () => { if (!res.writableEnded) upstreamAbort.abort(); });
 
-    const startedAt = Date.now();
-    let upstream;
-    try {
-      upstream = await fetch(target + req.url, {
-        method: req.method,
-        headers: req.headers['content-type'] ? { 'Content-Type': req.headers['content-type'] } : {},
-        body: reqBody.length ? reqBody : undefined,
-        signal: upstreamAbort.signal
+      const startedAt = Date.now();
+      let upstream;
+      try {
+        upstream = await fetch(target + req.url, {
+          method: req.method,
+          headers: req.headers['content-type'] ? { 'Content-Type': req.headers['content-type'] } : {},
+          body: reqBody.length ? reqBody : undefined,
+          signal: upstreamAbort.signal
+        });
+      } catch (error) {
+        res.writeHead(502, { 'Content-Type': 'text/plain', ...CORS }).end(`proxy error: ${error.message}`);
+        return;
+      }
+      const respBody = Buffer.from(await upstream.arrayBuffer());
+
+      if (req.url.startsWith('/api/chat')) {
+        let sent = {};
+        try { sent = JSON.parse(reqBody.toString('utf8')); } catch { /* not JSON */ }
+        // ChatOllama streams, so the answer is NDJSON; the record wants it as one object.
+        const got = collapseChatResponse(respBody.toString('utf8'));
+        const call = buildCallRecord({
+          n: calls.length + 1,
+          status: upstream.status,
+          ms: Date.now() - startedAt,
+          requestBytes: reqBody.length,
+          responseBytes: respBody.length,
+          sent,
+          got
+        });
+        calls.push(call);
+        onCall(call);
+      }
+
+      res.writeHead(upstream.status, {
+        'Content-Type': upstream.headers.get('content-type') || 'application/json',
+        ...CORS
       });
-    } catch (err) {
-      res.writeHead(502, { 'Content-Type': 'text/plain', ...CORS }).end(`proxy error: ${err.message}`);
-      return;
-    }
-    const respBody = Buffer.from(await upstream.arrayBuffer());
-
-    if (req.url.startsWith('/api/chat')) {
-      let sent = {};
-      try { sent = JSON.parse(reqBody.toString('utf8')); } catch { /* not JSON */ }
-      // ChatOllama streams, so the answer is NDJSON; the record wants it as one object.
-      const got = collapseChatResponse(respBody.toString('utf8'));
-      const call = buildCallRecord({
-        n: calls.length + 1,
-        status: upstream.status,
-        ms: Date.now() - startedAt,
-        requestBytes: reqBody.length,
-        responseBytes: respBody.length,
-        sent,
-        got
-      });
-      calls.push(call);
-      onCall(call);
-    }
-
-    res.writeHead(upstream.status, {
-      'Content-Type': upstream.headers.get('content-type') || 'application/json',
-      ...CORS
-    });
-    res.end(respBody);
+      res.end(respBody);
+    })();
   });
 
   return new Promise((resolve, reject) => {

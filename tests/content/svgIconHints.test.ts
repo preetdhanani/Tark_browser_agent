@@ -37,7 +37,7 @@ function elNode(opts: {
   tag: string;
   text?: string;
   attrs?: Record<string, string>;
-  svgs?: any[];
+  svgs?: Array<any>;
   labels?: Array<{ textContent: string }>;
   ownerDoc?: any;
 }) {

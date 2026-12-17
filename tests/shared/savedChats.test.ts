@@ -12,18 +12,20 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import type { JsonObject } from '../../src/shared/json.ts';
+import { isJsonObject } from '../../src/shared/json.ts';
 
-const data: Record<string, unknown> = {};
+const data: JsonObject = {};
 globalThis.chrome = {
   storage: {
     local: {
-      get: (keys: string[], cb: (items: Record<string, unknown>) => void) => {
-        const out: Record<string, unknown> = {};
+      get: (keys: Array<string>, cb: (items: JsonObject) => void) => {
+        const out: JsonObject = {};
         for (const k of keys) if (data[k] !== undefined) out[k] = structuredClone(data[k]);
         cb(out);
       },
-      set: (items: Record<string, unknown>, cb?: () => void) => { Object.assign(data, structuredClone(items)); cb?.(); },
-      remove: (keys: string[], cb?: () => void) => { for (const k of keys) delete data[k]; cb?.(); }
+      set: (items: JsonObject, cb?: () => void) => { Object.assign(data, structuredClone(items)); cb?.(); },
+      remove: (keys: Array<string>, cb?: () => void) => { for (const k of keys) delete data[k]; cb?.(); }
     }
   }
 } as unknown as typeof chrome;
@@ -69,7 +71,7 @@ test('the old saved_sessions list is moved once: each chat to its own key, then 
   const index = await Storage.getSessions();
   assert.deepEqual(index.map((s) => s.id), ['old1', 'old2'], 'the order is kept');
   assert.equal(data[LEGACY_SESSIONS_KEY], undefined, 'the old array is gone');
-  assert.deepEqual((data[CHAT_INDEX_KEY] as any[]).map((s) => s.id), ['old1', 'old2']);
+  assert.deepEqual((data[CHAT_INDEX_KEY] as Array<any>).map((s) => s.id), ['old1', 'old2']);
   assert.equal((await Storage.getChat('old2'))?.task, 'Old 2');
 });
 
@@ -109,4 +111,51 @@ test('the legacy migration writes a chat key only for a chat that survives the i
     else assert.equal(data[chatKey(chat.id)], undefined, `${chat.id} fell past the cut and got no key`);
   }
   assert.equal(data[LEGACY_SESSIONS_KEY], undefined, 'the old array is gone either way');
+});
+
+test('non-array chat storage is ignored without crashing or touching saved chat keys', async () => {
+  clear();
+  data[CHAT_INDEX_KEY] = { not: 'an array' };
+  data[LEGACY_SESSIONS_KEY] = 'not an array';
+  data[chatKey('corrupt')] = { id: 'corrupt', history: 'bad', savedAt: 'later' };
+  assert.deepEqual(await Storage.getSessions(), [], 'non-array storage reads as an empty list');
+  assert.equal(await Storage.getChat('corrupt'), null, 'a malformed chat record is rejected');
+  assert.deepEqual(await Storage.deleteSession('missing'), []);
+});
+
+test('malformed entries are dropped while valid chats survive in the index and legacy list', async () => {
+  clear();
+  data[CHAT_INDEX_KEY] = [
+    { id: 'index-good', task: 'Index good', timestamp: 't', model: 'm', provider: 'p', status: 'idle', savedAt: 100 },
+    { id: 42, task: 'bad id' },
+    null,
+    'not an object',
+    { id: 'bad-task', task: 7 },
+    { id: 'bad-goal', goal: { prompt: 'wrong shape' } },
+    { id: 'bad-timestamp', timestamp: false },
+    { id: 'bad-status', status: [] },
+    { id: 'bad-model', model: {} },
+    { id: 'bad-provider', provider: 1 },
+    { id: 'bad-pageUrl', pageUrl: [] },
+    { id: 'bad-savedAt', savedAt: '100' }
+  ];
+  data[LEGACY_SESSIONS_KEY] = [
+    { id: 'legacy-good', task: 'Legacy good', timestamp: 't', model: 'm', provider: 'p', status: 'idle', history: [], planSteps: [], records: [], pageUrl: 'https://x.test/', savedAt: 200 },
+    { id: 'bad-history', history: 'not an array' },
+    { id: 'bad-planSteps', planSteps: { text: 'x' } },
+    { id: 'bad-records', records: 'not an array' },
+    { id: 'bad-legacy-task', task: 5 },
+    null,
+    17
+  ];
+  const index = await Storage.getSessions();
+  assert.deepEqual(index.map((s) => s.id), ['index-good', 'legacy-good']);
+  assert.equal(data[LEGACY_SESSIONS_KEY], undefined, 'the legacy list is removed after migration');
+  assert.deepEqual((data[CHAT_INDEX_KEY] as Array<any>).map((s) => s.id), ['index-good', 'legacy-good']);
+  assert.equal((await Storage.getChat('legacy-good'))?.task, 'Legacy good');
+  const movedChat = data[chatKey('legacy-good')];
+  assert.equal(isJsonObject(movedChat) ? movedChat.id : null, 'legacy-good', 'the valid legacy chat is moved to its own key');
+  for (const id of ['bad-history', 'bad-planSteps', 'bad-records', 'bad-legacy-task']) {
+    assert.equal(data[chatKey(id)], undefined, `${id} is not migrated`);
+  }
 });

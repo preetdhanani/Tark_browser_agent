@@ -78,7 +78,7 @@ const configuratorText = () =>
 // ---------------------------------------------------------------------------------------------
 
 test('the fixture keeps the shape of the live page: the batch text alone is more than twice the cap', () => {
-  const batchText = configuratorBody.querySelectorAll('li').map((n) => n.textContent.replace(/\s+/g, ' ')).join(' ');
+  const batchText = configuratorBody.querySelectorAll('li').map((n) => n.textContent.replaceAll(/\s+/g, ' ')).join(' ');
   assert.ok(batchText.length > CAP * 2, `the option <li>s hold ${batchText.length} characters, which must stay well above the cap of ${CAP}`);
   assert.ok((batchText.match(/Batch \d+ Shipped/g) || []).length > 200, 'and most of it is the repeated batch list');
 });
@@ -233,7 +233,7 @@ test('a cycle that repeats fewer than four times is left alone (only its runs co
 
 /** n different words made of letters only, so that no two of them are the same after masking digits. */
 function distinctWords(n) {
-  return Array.from({ length: n }, (_, i) => `w${i.toString(26).replace(/\d/g, (d) => 'qrstuvwxyz'[d])}`);
+  return Array.from({ length: n }, (_, i) => `w${i.toString(26).replaceAll(/\d/g, (d) => 'qrstuvwxyz'[d])}`);
 }
 
 /** Paragraph number i: thirty words that appear nowhere else. */
@@ -284,7 +284,7 @@ test('a raw text page is never collapsed, it is the content itself, but it is ca
   assert.equal(github, few);
 });
 
-test('a huge page text is handled in bounded time, and a cut before the cap is still marked', { timeout: 20000 }, () => {
+test('a huge page text is handled in bounded time, and a cut before the cap is still marked', { timeout: 20_000 }, () => {
   // 1.2 million characters of words that never repeat: nothing collapses and the scan is cut.
   const distinct = distinctWords(200_000).join(' ');
   assert.ok(distinct.length > 1_000_000);

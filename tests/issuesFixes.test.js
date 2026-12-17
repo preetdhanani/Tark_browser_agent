@@ -18,7 +18,7 @@ test('isValidWebTab - rejects Chrome Web Store and restricted protocols', () => 
 // Test 2: doClick dispatch logic
 test('doClick - dispatches single click event without duplicate click MouseEvent', () => {
   let clickCount = 0;
-  let mouseEventTypes = [];
+  const mouseEventTypes = [];
 
   const mockElement = {
     scrollIntoView() {},
@@ -58,7 +58,6 @@ test('extractPageText - fallback preserves main content nodes over footer slice'
     getBoundingClientRect: () => ({ top: 3000 + i * 20, bottom: 3020 + i * 20 })
   }));
 
-  const windowScrollY = 500;
   const vHeight = 800;
 
   // Simulate sparse viewport match

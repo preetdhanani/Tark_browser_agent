@@ -1,11 +1,13 @@
 
+import { isJsonObject, readJsonBoolean, readJsonString } from '../../shared/json.ts';
+import type { JsonObject } from '../../shared/json.ts';
 import { baseUrlOf, providerOf } from './settings.ts';
 import { Logger } from '../../shared/logger.ts';
 import type { LlmSettings } from './types.ts';
 
 export type EffortLevel = 'auto' | 'off' | 'low' | 'medium' | 'high' | 'max';
 
-export const EFFORT_LEVELS: EffortLevel[] = ['auto', 'off', 'low', 'medium', 'high', 'max'];
+export const EFFORT_LEVELS: Array<EffortLevel> = ['auto', 'off', 'low', 'medium', 'high', 'max'];
 
 export type EffortDialect =
   | 'openai' | 'anthropic-budget' | 'anthropic-adaptive' | 'gemini-budget' | 'gemini-level'
@@ -15,8 +17,8 @@ export type EffortSource = 'endpoint' | 'registry' | 'learned' | 'custom' | 'non
 
 export interface EffortSupport {
   dialect: EffortDialect;
-  levels: EffortLevel[];
-  values?: string[];
+  levels: Array<EffortLevel>;
+  values?: Array<string>;
   source: EffortSource;
   note: string;
 }
@@ -24,16 +26,19 @@ export interface EffortSupport {
 export function normalizeEffort(raw: unknown): EffortLevel {
   const value = String(raw ?? '').trim().toLowerCase();
   if (value === 'xhigh') return 'max';
-  return (EFFORT_LEVELS as string[]).includes(value) ? (value as EffortLevel) : 'auto';
+  for (const level of EFFORT_LEVELS) {
+    if (level === value) return level;
+  }
+  return 'auto';
 }
 
-const THINKING_LEVELS: EffortLevel[] = ['low', 'medium', 'high', 'max'];
+const THINKING_LEVELS: Array<EffortLevel> = ['low', 'medium', 'high', 'max'];
 
-export function nearestSupportedLevel(level: EffortLevel, levels: EffortLevel[]): EffortLevel {
+export function nearestSupportedLevel(level: EffortLevel, levels: Array<EffortLevel>): EffortLevel {
   if (levels.includes(level)) return level;
   const thinking = levels.filter((l) => l !== 'auto' && (level === 'off' || l !== 'off'));
   if (level === 'auto' || thinking.length === 0) return 'auto';
-  const order: EffortLevel[] = ['off', 'low', 'medium', 'high', 'max'];
+  const order: Array<EffortLevel> = ['off', 'low', 'medium', 'high', 'max'];
   const want = order.indexOf(level);
   return thinking.reduce((best, l) => (Math.abs(order.indexOf(l) - want) < Math.abs(order.indexOf(best) - want) ? l : best), thinking[0]);
 }
@@ -51,24 +56,28 @@ function rank(value: string): number {
   return VALUE_LADDER.indexOf(value.toLowerCase());
 }
 
-function cleanValues(values: unknown[]): string[] {
-  const known = values.map((v) => String(v).toLowerCase()).filter((v) => rank(v) >= 0);
-  return [...new Set(known)].sort((a, b) => rank(a) - rank(b));
+function cleanValues(values: Array<unknown>): Array<string> {
+  const seen = new Set<string>();
+  for (const value of values) {
+    const normalized = String(value).toLowerCase();
+    if (rank(normalized) >= 0) seen.add(normalized);
+  }
+  return [...seen].sort((a, b) => rank(a) - rank(b));
 }
 
-export function nativeValue(level: EffortLevel, values: string[]): string | null {
+export function nativeValue(level: EffortLevel, values: Array<string>): string | null {
   if (level === 'auto' || values.length === 0) return null;
   if (level === 'off') return OFF_VALUES.find((v) => values.includes(v)) ?? null;
   const thinking = values.filter((v) => !OFF_VALUES.includes(v));
   if (thinking.length === 0) return null;
-  if (level === 'max') return thinking[thinking.length - 1];
+  if (level === 'max') return thinking.at(-1) ?? null;
   if (thinking.includes(level)) return level;
   const want = rank(level);
   return thinking.reduce((best, v) => (Math.abs(rank(v) - want) < Math.abs(rank(best) - want) ? v : best), thinking[0]);
 }
 
-function levelsFromValues(values: string[]): EffortLevel[] {
-  const levels: EffortLevel[] = ['auto'];
+function levelsFromValues(values: Array<string>): Array<EffortLevel> {
+  const levels: Array<EffortLevel> = ['auto'];
   const seen = new Set<string>();
   for (const level of EFFORT_LEVELS.slice(1)) {
     const value = nativeValue(level, values);
@@ -83,19 +92,72 @@ function levelsFromValues(values: string[]): EffortLevel[] {
 export interface DiscoveredReasoning {
   reasoning: boolean;
   dialect?: EffortDialect;
-  values?: string[];
+  values?: Array<string>;
 }
 
 const discovered = new Map<string, DiscoveredReasoning>();
 
-const refused = new Set<string>();
+const REFUSED_TTL_MS = 5 * 60 * 1000;
+
+const refused = new Map<string, number>();
+
+function isRefused(key: string): boolean {
+  const until = refused.get(key);
+  if (until === undefined) return false;
+  if (until <= Date.now()) {
+    refused.delete(key);
+    return false;
+  }
+  return true;
+}
 
 export function effortKey(settings: LlmSettings, model = settings.model || ''): string {
   return `${providerOf(settings)}|${baseUrlOf(settings) || 'default'}|${String(model).trim()}`;
 }
 
+const EFFORT_DIALECTS: ReadonlyArray<EffortDialect> = [
+  'openai',
+  'anthropic-budget',
+  'anthropic-adaptive',
+  'gemini-budget',
+  'gemini-level',
+  'ollama-bool',
+  'ollama-level',
+  'nemotron',
+  'openrouter',
+  'none'
+];
+
+function parseEffortDialect(raw: string | undefined): EffortDialect | undefined {
+  if (!raw) return undefined;
+  for (const dialect of EFFORT_DIALECTS) {
+    if (dialect === raw) return dialect;
+  }
+  return undefined;
+}
+
+function parseDiscoveredReasoning(raw: unknown): DiscoveredReasoning | null {
+  if (!isJsonObject(raw)) return null;
+  const reasoning = readJsonBoolean(raw, 'reasoning');
+  if (reasoning === undefined) return null;
+  const entry: DiscoveredReasoning = { reasoning };
+  const dialect = parseEffortDialect(readJsonString(raw, 'dialect'));
+  if (dialect !== undefined) entry.dialect = dialect;
+  if (Array.isArray(raw.values)) {
+    const vals: Array<string> = [];
+    for (const v of raw.values) {
+      if (typeof v === 'string') vals.push(v);
+    }
+    entry.values = vals;
+  }
+  return entry;
+}
+
 export function rememberDiscovered(settings: LlmSettings, model: string, found: DiscoveredReasoning): void {
-  discovered.set(effortKey(settings, model), { ...found, ...(found.values ? { values: cleanValues(found.values) } : {}) });
+  const entry: DiscoveredReasoning = { reasoning: found.reasoning };
+  if (found.dialect !== undefined) entry.dialect = found.dialect;
+  if (found.values) entry.values = cleanValues(found.values);
+  discovered.set(effortKey(settings, model), entry);
   scheduleSave();
 }
 
@@ -112,11 +174,13 @@ export function loadDiscovered(): Promise<void> {
   const area = storageArea();
   loaded = !area ? Promise.resolve() : new Promise<void>((resolve) => {
     try {
-      area.get([STORAGE_KEY], (res: Record<string, any>) => {
+      area.get([STORAGE_KEY], (res: JsonObject) => {
         const kept = res?.[STORAGE_KEY];
-        if (kept && typeof kept === 'object') {
+        if (isJsonObject(kept)) {
           for (const [key, value] of Object.entries(kept)) {
-            if (!discovered.has(key) && value && typeof (value as DiscoveredReasoning).reasoning === 'boolean') discovered.set(key, value as DiscoveredReasoning);
+            if (discovered.has(key)) continue;
+            const parsed = parseDiscoveredReasoning(value);
+            if (parsed) discovered.set(key, parsed);
           }
         }
         resolve();
@@ -135,17 +199,18 @@ function scheduleSave(): void {
   void loadDiscovered().then(() => {
     saveQueued = false;
     try {
-      area.set({ [STORAGE_KEY]: Object.fromEntries(discovered) });
-    } catch {
+      void area.set({ [STORAGE_KEY]: Object.fromEntries(discovered) });
+    } catch (error) {
+      Logger.debug('ApiClients', `[EFFORT] Failed to save capabilities: ${error instanceof Error ? error.message : String(error)}`);
     }
   });
 }
 
 export function rememberRefused(settings: LlmSettings): void {
   const key = effortKey(settings);
-  if (refused.has(key)) return;
-  refused.add(key);
-  Logger.info('ApiClients', `[EFFORT] ${key} refused the reasoning fields; they are not sent to this model again.`);
+  if (isRefused(key)) return;
+  refused.set(key, Date.now() + REFUSED_TTL_MS);
+  Logger.info('ApiClients', `[EFFORT] ${key} refused the reasoning fields; skipping them temporarily for this model.`);
 }
 
 export function learnValuesFromError(settings: LlmSettings, dialect: EffortDialect, text: string, sentValue: string): boolean {
@@ -213,7 +278,7 @@ export function registryDialect(provider: string, model: string, baseUrl = ''): 
   }
 }
 
-function registryValues(dialect: EffortDialect, model: string): string[] | undefined {
+function registryValues(dialect: EffortDialect, model: string): Array<string> | undefined {
   const m = model.toLowerCase();
   switch (dialect) {
     case 'openai':
@@ -243,7 +308,7 @@ function isValueDialect(dialect: EffortDialect): boolean {
 
 const NOTE_REASONS = 'This model can reason. Effort sets how much it thinks before each step.';
 
-function supportOf(dialect: EffortDialect, source: EffortSource, note: string, values: string[] | undefined, model: string): EffortSupport {
+function supportOf(dialect: EffortDialect, source: EffortSource, note: string, values: Array<string> | undefined, model: string): EffortSupport {
   if (dialect === 'none') return { dialect, levels: ['auto'], source, note };
   if (isValueDialect(dialect) && values?.length) {
     const withOff = dialect === 'anthropic-adaptive' && !values.includes('none') ? ['none', ...values] : values;
@@ -262,7 +327,7 @@ export function effortSupportOf(settings: LlmSettings): EffortSupport {
   }
   if (!model) return supportOf('none', 'none', 'Pick a model first.', undefined, model);
   const key = effortKey(settings, model);
-  if (refused.has(key)) {
+  if (isRefused(key)) {
     return supportOf('none', 'learned', 'This model refused the reasoning setting, so nothing is sent.', undefined, model);
   }
   const found = discovered.get(key);
@@ -292,7 +357,7 @@ function defaultDialectOf(provider: string): EffortDialect {
 
 const ollamaAsked = new Map<string, number>();
 const OLLAMA_ASK_AGAIN_MS = 5 * 60 * 1000;
-const OLLAMA_SHOW_TIMEOUT_MS = 5000;
+export const OLLAMA_SHOW_TIMEOUT_MS = 5000;
 
 export async function resolveEffortSupport(settings: LlmSettings, signal?: AbortSignal): Promise<EffortSupport> {
   await loadDiscovered();
@@ -310,14 +375,53 @@ export async function resolveEffortSupport(settings: LlmSettings, signal?: Abort
   return effortSupportOf(settings);
 }
 
-export function readOllamaShow(data: any, model: string): DiscoveredReasoning | null {
-  const values: unknown[] | undefined = Array.isArray(data?.thinking?.values) ? data.thinking.values : undefined;
+export interface OllamaShowPayload {
+  thinking?: { values?: Array<string | boolean> } | null;
+  capabilities?: Array<string> | null;
+}
+
+export interface OpenRouterModelCapability {
+  id?: string;
+  supported_parameters?: Array<string>;
+  reasoning?: { supported_efforts?: Array<string> } | null;
+}
+
+export interface GeminiModelCapability {
+  name?: string;
+  thinking?: boolean;
+}
+
+export interface AnthropicEffortSupportMap {
+  [level: string]: { supported?: boolean } | undefined;
+}
+
+export interface AnthropicModelCapability {
+  id?: string;
+  capabilities?: {
+    thinking?: {
+      supported?: boolean;
+      types?: {
+        adaptive?: { supported?: boolean };
+        enabled?: { supported?: boolean };
+      };
+    };
+    effort?: AnthropicEffortSupportMap;
+  };
+}
+
+export function readOllamaShow(data: OllamaShowPayload | JsonObject | null | undefined, model: string): DiscoveredReasoning | null {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  const thinkingObj = data.thinking && typeof data.thinking === 'object' && !Array.isArray(data.thinking) ? data.thinking : null;
+  const values = thinkingObj && Array.isArray(thinkingObj.values) ? thinkingObj.values : undefined;
   if (values) {
-    const levels = values.filter((v) => typeof v === 'string') as string[];
+    const levels: Array<string> = [];
+    for (const v of values) {
+      if (typeof v === 'string') levels.push(v);
+    }
     if (levels.length) return { reasoning: true, dialect: 'ollama-level', values: levels };
     return values.includes(true) ? { reasoning: true, dialect: 'ollama-bool' } : { reasoning: false };
   }
-  if (!Array.isArray(data?.capabilities)) return null;
+  if (!Array.isArray(data.capabilities)) return null;
   if (!data.capabilities.includes('thinking')) return { reasoning: false };
   return { reasoning: true, dialect: /gpt-oss/i.test(model) ? 'ollama-level' : 'ollama-bool' };
 }
@@ -333,43 +437,69 @@ async function probeOllamaThinking(settings: LlmSettings, model: string, signal?
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout
     });
     if (!res.ok) return null;
-    return readOllamaShow(await res.json(), model);
+    const raw: unknown = await res.json();
+    return isJsonObject(raw) ? readOllamaShow(raw, model) : null;
   } catch {
     return null;
   }
 }
 
-export function rememberOpenRouterList(settings: LlmSettings, entries: any[]): void {
+export function rememberOpenRouterList(settings: LlmSettings, entries: Array<OpenRouterModelCapability | JsonObject> | null | undefined): void {
   for (const entry of entries || []) {
-    if (typeof entry?.id !== 'string' || !Array.isArray(entry.supported_parameters)) continue;
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    if (typeof entry.id !== 'string' || !Array.isArray(entry.supported_parameters)) continue;
     const reasoning = entry.supported_parameters.includes('reasoning');
-    const efforts = Array.isArray(entry.reasoning?.supported_efforts) ? entry.reasoning.supported_efforts : undefined;
-    rememberDiscovered(settings, entry.id, { reasoning, dialect: 'openrouter', ...(efforts?.length ? { values: efforts } : {}) });
+    const reasoningObj = entry.reasoning && typeof entry.reasoning === 'object' && !Array.isArray(entry.reasoning) ? entry.reasoning : null;
+    const rawEfforts = reasoningObj && Array.isArray(reasoningObj.supported_efforts) ? reasoningObj.supported_efforts : undefined;
+    const efforts: Array<string> = [];
+    if (rawEfforts) {
+      for (const item of rawEfforts) {
+        if (typeof item === 'string') efforts.push(item);
+      }
+    }
+    const found: DiscoveredReasoning = { reasoning, dialect: 'openrouter' };
+    if (efforts.length) found.values = efforts;
+    rememberDiscovered(settings, entry.id, found);
   }
 }
 
-export function rememberGeminiList(settings: LlmSettings, entries: any[]): void {
+export function rememberGeminiList(settings: LlmSettings, entries: Array<string | GeminiModelCapability | JsonObject> | null | undefined): void {
   for (const entry of entries || []) {
-    if (typeof entry?.name !== 'string' || typeof entry.thinking !== 'boolean') continue;
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    if (typeof entry.name !== 'string' || typeof entry.thinking !== 'boolean') continue;
     const id = entry.name.replace(/^models\//, '');
     const dialect: EffortDialect = /gemini-(?:[3-9])/i.test(id) ? 'gemini-level' : 'gemini-budget';
     rememberDiscovered(settings, id, { reasoning: entry.thinking, dialect });
   }
 }
 
-export function rememberAnthropicList(settings: LlmSettings, entries: any[]): void {
+export function rememberAnthropicList(settings: LlmSettings, entries: Array<AnthropicModelCapability | JsonObject> | null | undefined): void {
   for (const entry of entries || []) {
-    const caps = entry?.capabilities;
-    if (typeof entry?.id !== 'string' || !caps?.thinking || typeof caps.thinking.supported !== 'boolean') continue;
-    if (!caps.thinking.supported) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const caps = entry.capabilities && typeof entry.capabilities === 'object' && !Array.isArray(entry.capabilities) ? entry.capabilities : null;
+    const thinking = caps && caps.thinking && typeof caps.thinking === 'object' && !Array.isArray(caps.thinking) ? caps.thinking : null;
+    if (typeof entry.id !== 'string' || !thinking || typeof thinking.supported !== 'boolean') continue;
+    if (!thinking.supported) {
       rememberDiscovered(settings, entry.id, { reasoning: false });
       continue;
     }
-    const adaptive = caps.thinking.types?.adaptive?.supported === true;
-    const efforts = Object.entries(caps.effort || {}).filter(([, v]: [string, any]) => v?.supported === true).map(([k]) => k);
-    rememberDiscovered(settings, entry.id, adaptive
-      ? { reasoning: true, dialect: 'anthropic-adaptive', ...(efforts.length ? { values: efforts } : {}) }
-      : { reasoning: true, dialect: 'anthropic-budget' });
+    const types = thinking.types && typeof thinking.types === 'object' && !Array.isArray(thinking.types) ? thinking.types : null;
+    const adaptiveObj = types && types.adaptive && typeof types.adaptive === 'object' && !Array.isArray(types.adaptive) ? types.adaptive : null;
+    const adaptive = adaptiveObj?.supported === true;
+    const effortMap = caps?.effort && typeof caps.effort === 'object' && !Array.isArray(caps.effort) ? caps.effort : null;
+    const efforts: Array<string> = [];
+    if (effortMap) {
+      for (const [k, v] of Object.entries(effortMap)) {
+        if (v && typeof v === 'object' && !Array.isArray(v) && v.supported === true) efforts.push(k);
+      }
+    }
+    if (adaptive) {
+      const found: DiscoveredReasoning = { reasoning: true, dialect: 'anthropic-adaptive' };
+      if (efforts.length) found.values = efforts;
+      rememberDiscovered(settings, entry.id, found);
+    } else {
+      rememberDiscovered(settings, entry.id, { reasoning: true, dialect: 'anthropic-budget' });
+    }
   }
 }
 
@@ -377,21 +507,21 @@ export function rememberAnthropicList(settings: LlmSettings, entries: any[]): vo
 export const EFFORT_BUDGET: Record<'low' | 'medium' | 'high' | 'max', number> = {
   low: 1024,
   medium: 4096,
-  high: 12000,
-  max: 24000
+  high: 12_000,
+  max: 24_000
 };
 
 const ANSWER_ROOM = 8192;
 
-const MAX_TOKENS_CAP = 32000;
+const MAX_TOKENS_CAP = 32_000;
 
 function roomFor(budget: number): number {
   return Math.min(budget + ANSWER_ROOM, MAX_TOKENS_CAP);
 }
 
 export interface EffortPatch {
-  set: Record<string, unknown>;
-  remove: string[];
+  set: JsonObject;
+  remove: Array<string>;
   minMaxTokens?: number;
   maxTokensField?: 'max_completion_tokens';
 }
@@ -404,7 +534,7 @@ function budgetOf(level: EffortLevel): number {
   return level === 'off' || level === 'auto' ? 0 : EFFORT_BUDGET[level];
 }
 
-export function effortPatch(dialect: EffortDialect, level: EffortLevel, values: string[] = []): EffortPatch {
+export function effortPatch(dialect: EffortDialect, level: EffortLevel, values: Array<string> = []): EffortPatch {
   if (level === 'auto' || dialect === 'none') return NO_PATCH;
   const thinking = level !== 'off';
   const budget = budgetOf(level);
@@ -421,7 +551,9 @@ export function effortPatch(dialect: EffortDialect, level: EffortLevel, values: 
     case 'anthropic-adaptive': {
       if (!thinking) return { set: { thinking: { type: 'disabled' } }, remove: ['temperature'] };
       const value = nativeValue(level, values.filter((v) => v !== 'none'));
-      return { set: { thinking: { type: 'adaptive' }, ...(value ? { output_config: { effort: value } } : {}) }, remove: ['temperature'], minMaxTokens: roomFor(budget) };
+      const set: JsonObject = { thinking: { type: 'adaptive' } };
+      if (value) set.output_config = { effort: value };
+      return { set, remove: ['temperature'], minMaxTokens: roomFor(budget) };
     }
     case 'nemotron':
       return thinking
@@ -430,7 +562,9 @@ export function effortPatch(dialect: EffortDialect, level: EffortLevel, values: 
     case 'openrouter': {
       const value = nativeValue(level, values);
       if (!value) return NO_PATCH;
-      return { set: { reasoning: { effort: value } }, remove: [], ...(thinking ? { minMaxTokens: roomFor(budget) } : {}) };
+      const patch: EffortPatch = { set: { reasoning: { effort: value } }, remove: [] };
+      if (thinking) patch.minMaxTokens = roomFor(budget);
+      return patch;
     }
     default:
       return NO_PATCH;
@@ -442,7 +576,7 @@ export function openaiReasoningBody(patch: EffortPatch): EffortPatch {
   return { ...patch, remove: [...patch.remove, 'temperature'], maxTokensField: 'max_completion_tokens' };
 }
 
-export function ollamaThink(dialect: EffortDialect, level: EffortLevel, values: string[] = []): boolean | string | undefined {
+export function ollamaThink(dialect: EffortDialect, level: EffortLevel, values: Array<string> = []): boolean | string | undefined {
   if (level === 'auto') return undefined;
   if (dialect === 'ollama-bool') return level !== 'off';
   if (dialect === 'ollama-level') {
@@ -452,21 +586,24 @@ export function ollamaThink(dialect: EffortDialect, level: EffortLevel, values: 
   return undefined;
 }
 
-export function geminiThinkingConfig(dialect: EffortDialect, level: EffortLevel, values: string[] = []): { thinkingBudget?: number; thinkingLevel?: 'LOW' | 'MEDIUM' | 'HIGH' } | undefined {
+export function geminiThinkingConfig(dialect: EffortDialect, level: EffortLevel, values: Array<string> = []): { thinkingBudget?: number; thinkingLevel?: 'LOW' | 'MEDIUM' | 'HIGH' } | undefined {
   if (level === 'auto') return undefined;
   if (dialect === 'gemini-budget') {
     return { thinkingBudget: level === 'off' ? 0 : budgetOf(level) };
   }
   if (dialect === 'gemini-level') {
     const value = nativeValue(level === 'off' ? 'low' : level, values.length ? values : ['low', 'medium', 'high']);
-    return value ? { thinkingLevel: value.toUpperCase() as 'LOW' | 'MEDIUM' | 'HIGH' } : undefined;
+    if (value === 'low') return { thinkingLevel: 'LOW' };
+    if (value === 'medium') return { thinkingLevel: 'MEDIUM' };
+    if (value === 'high') return { thinkingLevel: 'HIGH' };
+    return undefined;
   }
   return undefined;
 }
 
-export function applyEffortPatch(base: Record<string, unknown>, patch: EffortPatch): Record<string, unknown> {
+export function applyEffortPatch(base: JsonObject, patch: EffortPatch): JsonObject {
   if (!Object.keys(patch.set).length && !patch.remove.length && !patch.maxTokensField && !patch.minMaxTokens) return base;
-  const body: Record<string, unknown> = { ...base };
+  const body: JsonObject = { ...base };
   for (const field of patch.remove) delete body[field];
   const current = Number(body.max_tokens) || 0;
   const wanted = Math.max(current, patch.minMaxTokens || 0);
@@ -476,16 +613,20 @@ export function applyEffortPatch(base: Record<string, unknown>, patch: EffortPat
   } else if (wanted) {
     body.max_tokens = wanted;
   }
-  return { ...body, ...patch.set };
+  return Object.assign(body, patch.set);
 }
 
-export function refusedEffortField(status: number | undefined, text: string, sent: Record<string, unknown>, raisedTokens = false): boolean {
+const EFFORT_REFUSAL_PHRASE = /unsupported|not supported|does not support|unrecognized|unknown (?:parameter|field|argument|property|option|variant)|extra[ _](?:inputs?|fields?)|not (?:permitted|allowed)|unexpected (?:keyword|field|parameter|property)|disallowed|invalid (?:parameter|field|option|value|argument)|cannot be (?:used|set)/i;
+
+export function refusedEffortField(status: number | undefined, text: string, sent: JsonObject, raisedTokens = false): boolean {
   if (status !== 400 && status !== 422) return false;
   const body = text || '';
-  for (const field of Object.keys(sent)) {
-    if (new RegExp(`(?<![a-z_])${field}(?![a-z_])`, 'i').test(body)) return true;
+  if (EFFORT_REFUSAL_PHRASE.test(body)) {
+    for (const field of Object.keys(sent)) {
+      if (new RegExp(`(?<![a-z_])${field}(?![a-z_])`, 'i').test(body)) return true;
+    }
   }
-  if (/\bthink\b|does not support thinking/i.test(body) && 'think' in sent) return true;
+  if (/does not support thinking/i.test(body) && 'think' in sent) return true;
   const variant = /unknown variant [`'"]([^`'"]+)[`'"]/i.exec(body)?.[1];
   if (variant && JSON.stringify(sent).toLowerCase().includes(`"${variant.toLowerCase()}"`)) return true;
   return raisedTokens && /max_tokens|max_completion_tokens|max_output_tokens/i.test(body);

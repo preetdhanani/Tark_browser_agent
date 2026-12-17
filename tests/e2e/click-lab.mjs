@@ -25,11 +25,10 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import puppeteer from 'puppeteer-core';
 import { NVIDIA_DEFAULT_MODEL } from './lib/providers.mjs';
 
-const HERE = path.dirname(fileURLToPath(import.meta.url));
+const HERE = import.meta.dirname;
 const REPO = path.resolve(HERE, '../..');
 const args = Object.fromEntries(process.argv.slice(2).map((a) => {
   const [k, ...v] = a.replace(/^--/, '').split('=');
@@ -40,8 +39,8 @@ function dotenv() {
   try {
     return Object.fromEntries(fs.readFileSync(path.join(REPO, '.env'), 'utf8').split('\n')
       .map((l) => l.match(/^\s*([A-Z_][A-Z0-9_]*)\s*=\s*(.*?)\s*$/)).filter(Boolean)
-      .map((m) => [m[1], m[2].replace(/^["']|["']$/g, '')]));
-  } catch (_) {
+      .map((m) => [m[1], m[2].replaceAll(/^["']|["']$/g, '')]));
+  } catch {
     return {};
   }
 }
@@ -196,15 +195,15 @@ async function askModel(picture, image, target) {
     try {
       const res = await fetch(`${BASE_URL}/chat/completions`, {
         method: 'POST',
-        signal: AbortSignal.timeout(90000),
+        signal: AbortSignal.timeout(90_000),
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${KEY}` },
         body
       });
-      if (res.status >= 500 || res.status === 429) { await new Promise((r) => setTimeout(r, 3000 * (attempt + 1))); continue; }
+      if (res.status >= 500 || res.status === 429) { await new Promise((r) => { setTimeout(r, 3000 * (attempt + 1)); }); continue; }
       const json = await res.json();
       const call = json.choices?.[0]?.message?.tool_calls?.[0];
       return JSON.parse(call?.function?.arguments || '{}');
-    } catch (_) { /* a timeout or a bad reply: try again */ }
+    } catch { /* a timeout or a bad reply: try again */ }
   }
   return {};
 }
@@ -232,9 +231,9 @@ async function main() {
     const page = await browser.newPage();
     try {
       if (c.html) await page.setContent(c.html, { waitUntil: 'load' });
-      else { await page.goto(c.url, { waitUntil: 'domcontentloaded', timeout: 30000 }); await new Promise((r) => setTimeout(r, 4500)); }
-    } catch (err) {
-      console.log(`${c.name}: could not load (${err.message})`);
+      else { await page.goto(c.url, { waitUntil: 'domcontentloaded', timeout: 30_000 }); await new Promise((r) => { setTimeout(r, 4500); }); }
+    } catch (error) {
+      console.log(`${c.name}: could not load (${error.message})`);
       await page.close();
       continue;
     }
@@ -260,4 +259,8 @@ async function main() {
   console.log('The scale the extension uses for a model: src/background/llm/coordinates.ts (coordinateSpaceOf).');
 }
 
-main().catch((err) => { console.error(err); process.exit(1); });
+function runCli() {
+  main().catch((error) => { console.error(error); process.exit(1); });
+}
+
+runCli();

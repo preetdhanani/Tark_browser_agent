@@ -132,7 +132,7 @@ test('fetchCapped gives up after the timeout with an honest sentence, and a Stop
   assert.equal(slow.isError, true);
   assert.equal(slow.text, 'Error: https://slow.example/ did not answer within 30 ms.');
   const stop = new AbortController();
-  const pending = fetchUrl({ url: 'https://slow.example/' }, { fetchImpl: hang, timeoutMs: 10000, signal: stop.signal });
+  const pending = fetchUrl({ url: 'https://slow.example/' }, { fetchImpl: hang, timeoutMs: 10_000, signal: stop.signal });
   stop.abort();
   assert.equal((await pending).text, 'Error: the fetch was stopped.');
 });
@@ -146,7 +146,7 @@ test('a redirect is refused before anything is read, and its target is never con
   // The fetch API cannot show the intermediate hops of a followed chain, so fetch_url follows no
   // redirect at all: the opaqueredirect answer is refused with the sentence that names the way
   // out, and no second request exists to be re-wrapped as a generic failure.
-  const calls: string[] = [];
+  const calls: Array<string> = [];
   const fetchImpl = (async (input: string | URL) => {
     calls.push(String(input));
     const res = new Response(null, { status: 200 });
@@ -154,10 +154,10 @@ test('a redirect is refused before anything is read, and its target is never con
     Object.defineProperty(res, 'status', { value: 0 });
     return res;
   }) as unknown as typeof fetch;
-  const error = await fetchCapped('https://public.test/page', { fetchImpl }).then(() => null, (e: Error) => e);
+  const error = await fetchCapped('https://public.test/page', { fetchImpl }).then(() => null, (error_: unknown) => (error_ instanceof Error ? error_ : new Error(String(error_))));
   assert.ok(error instanceof FetchFailure, error?.constructor?.name);
   assert.equal(
-    error!.message,
+    error.message,
     'https://public.test/page answered a redirect, and fetch_url does not follow redirects: the worker only calls addresses it has checked. Open the address in the tab with navigate, or find the direct address of the document and fetch that.'
   );
   assert.deepEqual(calls, ['https://public.test/page'], 'the redirect target was never contacted');
@@ -196,4 +196,36 @@ test('the search backends still follow redirects (their address is the user sett
   const fetch = stubFetch({ 'https://ollama.com/install.sh': { body: SCRIPT, type: 'text/x-sh' } });
   await fetchCapped('https://ollama.com/install.sh', { fetchImpl: fetch.impl, redirects: 'follow' });
   assert.equal(fetch.requests[0].init.redirect, 'follow', 'the explicit opt-in for the search backends');
+});
+
+test('fetchCapped keeps healthy streaming bodies alive across total duration > timeoutMs while aborting stalled streams', async () => {
+  const enc = new TextEncoder();
+  const slowHealthyFetch = (async () => {
+    const stream = new ReadableStream({
+      async start(controller) {
+        for (let i = 0; i < 4; i++) {
+          await new Promise<void>((r) => { setTimeout(r, 35); });
+          controller.enqueue(enc.encode(`chunk-${i} `));
+        }
+        controller.close();
+      }
+    });
+    return new Response(stream, { status: 200, headers: { 'content-type': 'text/plain' } });
+  }) as unknown as typeof fetch;
+  const healthy = await fetchCapped('https://public.test/stream', { fetchImpl: slowHealthyFetch, timeoutMs: 70 });
+  assert.equal(healthy.text, 'chunk-0 chunk-1 chunk-2 chunk-3 ');
+
+  const stalledFetch = ((_url: string, init?: RequestInit) => {
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(enc.encode('start'));
+        init?.signal?.addEventListener('abort', () => controller.error(new DOMException('Aborted', 'AbortError')));
+      }
+    });
+    return Promise.resolve(new Response(stream, { status: 200, headers: { 'content-type': 'text/plain' } }));
+  }) as unknown as typeof fetch;
+  await assert.rejects(
+    () => fetchCapped('https://public.test/stall', { fetchImpl: stalledFetch, timeoutMs: 40 }),
+    /did not answer/
+  );
 });

@@ -1,4 +1,9 @@
+import { isJsonObject, readJsonString } from '../../shared/json.ts';
+import type { JsonObject, JsonValue } from '../../shared/json.ts';
+import { Logger } from '../../shared/logger.ts';
 import { ProviderError, classifyProviderFailure, describeFailure, retryAfterOf, scrubKey, wrapFailure } from './errors.ts';
+import { normalizeFinishReason } from './completionPolicy.ts';
+import type { NormalizedFinishReason } from './completionPolicy.ts';
 import { refusedEffortField, rememberRefused } from './effort.ts';
 import type { EffortLevel, EffortSupport } from './effort.ts';
 import { assertSecureEndpointTransport, watchFetch } from './factory.ts';
@@ -6,19 +11,13 @@ import { DEFAULT_MAX_TOKENS, baseUrlOf, endpointOriginOf, getApiKey, maxTokensOf
 import { readGeminiStream } from './stream.ts';
 import type { CompletionOptions, LlmSettings, TokenUsage } from './types.ts';
 
-type JsonValue = string | number | boolean | null | JsonObject | JsonValue[];
-
-interface JsonObject {
-  [key: string]: JsonValue | undefined;
-}
-
 interface ContentPart {
   type?: string;
   text?: string;
   image_url?: { url?: string };
 }
 
-type MessageContent = string | ContentPart[] | null | undefined;
+type MessageContent = string | Array<ContentPart> | null | undefined;
 
 interface ToolCallInput {
   id?: string;
@@ -28,7 +27,7 @@ interface ToolCallInput {
 interface ToolMessage {
   role?: string;
   content?: MessageContent;
-  tool_calls?: ToolCallInput[];
+  tool_calls?: Array<ToolCallInput>;
   tool_call_id?: string;
 }
 
@@ -43,12 +42,21 @@ interface EffortContext {
   level: EffortLevel;
 }
 
+interface EffortSentInfo {
+  dialect: string;
+  level: EffortLevel;
+  source: string;
+  fields: JsonObject;
+}
+
 interface GeminiToolResult {
   text?: string;
   tool_calls?: Array<{ id: string; function: { name: string; arguments: string } }>;
   reasoning?: string;
-  effortSent?: { dialect: string; level: EffortLevel; source: string; fields: Record<string, unknown> } | null;
+  effortSent?: EffortSentInfo | null;
   usage?: TokenUsage;
+  finishReason?: NormalizedFinishReason;
+  rawFinishReason?: string;
 }
 
 type GeminiPart =
@@ -59,15 +67,47 @@ type GeminiPart =
 
 interface GeminiContent {
   role: 'user' | 'model';
-  parts: GeminiPart[];
+  parts: Array<GeminiPart>;
+}
+
+export interface GeminiContentsPayload {
+  systemInstruction?: { parts: Array<{ text: string }> };
+  contents: Array<GeminiContent>;
+}
+
+interface GeminiToolDeclaration {
+  name: string;
+  description: string;
+  parameters: JsonObject;
+}
+
+interface GeminiGenerationConfig {
+  temperature: number;
+  maxOutputTokens: number;
+  thinkingConfig?: CompletionOptions['thinkingConfig'];
+}
+
+interface GeminiToolsRequestBody {
+  systemInstruction?: { parts: Array<{ text: string }> };
+  contents: Array<GeminiContent>;
+  tools?: Array<{ functionDeclarations: Array<GeminiToolDeclaration> }>;
+  toolConfig?: { functionCallingConfig: { mode: 'NONE' | 'AUTO' } };
+  generationConfig: GeminiGenerationConfig;
+}
+
+function toThinkingConfigJson(cfg: NonNullable<CompletionOptions['thinkingConfig']>): JsonObject {
+  const out: JsonObject = {};
+  if (cfg.thinkingBudget !== undefined) out.thinkingBudget = cfg.thinkingBudget;
+  if (cfg.thinkingLevel !== undefined) out.thinkingLevel = cfg.thinkingLevel;
+  return out;
 }
 
 function parseJsonObject(raw: string | JsonObject | undefined): JsonObject {
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw;
   if (typeof raw !== 'string') return {};
   try {
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    const parsed: unknown = JSON.parse(raw);
+    return isJsonObject(parsed) ? parsed : {};
   } catch {
     return {};
   }
@@ -82,10 +122,10 @@ function textOnlyOf(content: MessageContent): string {
     .join('\n\n');
 }
 
-function toGeminiParts(content: MessageContent): GeminiPart[] {
+function toGeminiParts(content: MessageContent): Array<GeminiPart> {
   if (typeof content === 'string') return content ? [{ text: content }] : [];
   if (!Array.isArray(content)) return [];
-  const parts: GeminiPart[] = [];
+  const parts: Array<GeminiPart> = [];
   for (const block of content) {
     if (!block || typeof block !== 'object') continue;
     if (block.type === 'text' && typeof block.text === 'string' && block.text) {
@@ -100,24 +140,20 @@ function toGeminiParts(content: MessageContent): GeminiPart[] {
   return parts;
 }
 
-function isPlainRecord(val: JsonValue | undefined): val is JsonObject {
-  return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
-}
-
 export function sanitizeGeminiSchema(schema: JsonObject): JsonObject {
   const out: JsonObject = {};
   for (const [key, value] of Object.entries(schema || {})) {
     if (key === 'additionalProperties' || key === '$schema') continue;
-    if (key === 'properties' && isPlainRecord(value)) {
+    if (key === 'properties' && isJsonObject(value)) {
       const props: JsonObject = {};
       for (const [pKey, pVal] of Object.entries(value)) {
-        props[pKey] = isPlainRecord(pVal) ? sanitizeGeminiSchema(pVal) : pVal;
+        props[pKey] = isJsonObject(pVal) ? sanitizeGeminiSchema(pVal) : pVal;
       }
       out.properties = props;
-    } else if (key === 'items' && isPlainRecord(value)) {
+    } else if (key === 'items' && isJsonObject(value)) {
       out.items = sanitizeGeminiSchema(value);
     } else if ((key === 'anyOf' || key === 'oneOf' || key === 'allOf') && Array.isArray(value)) {
-      out[key] = value.map((item) => (isPlainRecord(item) ? sanitizeGeminiSchema(item) : item));
+      out[key] = value.map((item): JsonValue => (isJsonObject(item) ? sanitizeGeminiSchema(item) : item));
     } else {
       out[key] = value;
     }
@@ -125,17 +161,14 @@ export function sanitizeGeminiSchema(schema: JsonObject): JsonObject {
   return out;
 }
 
-export function toGeminiContentsPayload(messages: ToolMessage[]): {
-  systemInstruction?: { parts: Array<{ text: string }> };
-  contents: GeminiContent[];
-} {
-  const systemParts: string[] = [];
-  const contents: GeminiContent[] = [];
+export function toGeminiContentsPayload(messages: Array<ToolMessage>): GeminiContentsPayload {
+  const systemParts: Array<string> = [];
+  const contents: Array<GeminiContent> = [];
   const callNames = new Map<string, string>();
 
-  const pushUserParts = (parts: GeminiPart[]) => {
+  const pushUserParts = (parts: Array<GeminiPart>) => {
     if (parts.length === 0) return;
-    const prev = contents[contents.length - 1];
+    const prev = contents.at(-1);
     if (prev && prev.role === 'user') {
       prev.parts.push(...parts);
     } else {
@@ -184,16 +217,15 @@ export function toGeminiContentsPayload(messages: ToolMessage[]): {
   }
 
   const systemText = systemParts.join('\n\n');
-  return {
-    ...(systemText ? { systemInstruction: { parts: [{ text: systemText }] } } : {}),
-    contents
-  };
+  const out: GeminiContentsPayload = { contents };
+  if (systemText) out.systemInstruction = { parts: [{ text: systemText }] };
+  return out;
 }
 
 export async function callGeminiWithTools(
   settings: LlmSettings,
-  messages: ToolMessage[],
-  tools: ToolDefLike[] | undefined,
+  messages: Array<ToolMessage>,
+  tools: Array<ToolDefLike> | undefined,
   toolChoice: 'auto' | 'none',
   signal: AbortSignal,
   effort: EffortContext | null,
@@ -208,7 +240,7 @@ export async function callGeminiWithTools(
 
   assertSecureEndpointTransport(url, apiKey, 'gemini');
 
-  const declarations = (tools || []).map((t) => ({
+  const declarations: Array<GeminiToolDeclaration> = (tools || []).map((t) => ({
     name: t.name,
     description: t.description || '',
     parameters: sanitizeGeminiSchema(t.inputSchema)
@@ -217,21 +249,20 @@ export async function callGeminiWithTools(
   const { systemInstruction, contents } = toGeminiContentsPayload(messages);
   const maxOutputTokens = maxTokensOf(settings) || DEFAULT_MAX_TOKENS;
 
-  const buildBody = (cfg: CompletionOptions['thinkingConfig'] | undefined) => ({
-    ...(systemInstruction ? { systemInstruction } : {}),
-    contents,
-    ...(declarations.length
-      ? {
-          tools: [{ functionDeclarations: declarations }],
-          toolConfig: { functionCallingConfig: { mode: toolChoice === 'none' ? 'NONE' : 'AUTO' } }
-        }
-      : {}),
-    generationConfig: {
+  const buildBody = (cfg: CompletionOptions['thinkingConfig'] | undefined): GeminiToolsRequestBody => {
+    const generationConfig: GeminiGenerationConfig = {
       temperature: settings.temperature ?? 0.1,
-      maxOutputTokens,
-      ...(cfg ? { thinkingConfig: cfg } : {})
+      maxOutputTokens
+    };
+    if (cfg) generationConfig.thinkingConfig = cfg;
+    const body: GeminiToolsRequestBody = { contents, generationConfig };
+    if (systemInstruction) body.systemInstruction = systemInstruction;
+    if (declarations.length) {
+      body.tools = [{ functionDeclarations: declarations }];
+      body.toolConfig = { functionCallingConfig: { mode: toolChoice === 'none' ? 'NONE' : 'AUTO' } };
     }
-  });
+    return body;
+  };
 
   const watch = watchFetch({
     apiKey,
@@ -239,9 +270,13 @@ export async function callGeminiWithTools(
     refuseForeignRedirects: endpointOriginOf(url) || undefined
   });
 
-  let activeCfg = thinkingConfig;
-  let sent: GeminiToolResult['effortSent'] = activeCfg && effort
-    ? { dialect: effort.support.dialect, level: effort.level, source: effort.support.source, fields: { thinkingConfig: activeCfg } }
+  let sent: GeminiToolResult['effortSent'] = thinkingConfig && effort
+    ? {
+        dialect: effort.support.dialect,
+        level: effort.level,
+        source: effort.support.source,
+        fields: { thinkingConfig: toThinkingConfigJson(thinkingConfig) }
+      }
     : null;
   let response = await watch.fetch(url, {
     method: 'POST',
@@ -249,7 +284,7 @@ export async function callGeminiWithTools(
       'content-type': 'application/json',
       'x-goog-api-key': apiKey
     },
-    body: JSON.stringify(buildBody(activeCfg)),
+    body: JSON.stringify(buildBody(thinkingConfig)),
     signal
   });
 
@@ -265,7 +300,6 @@ export async function callGeminiWithTools(
       thinking: 1
     })) {
       rememberRefused({ ...settings, provider: 'gemini' });
-      activeCfg = undefined;
       sent = null;
       response = await watch.fetch(url, {
         method: 'POST',
@@ -283,10 +317,12 @@ export async function callGeminiWithTools(
     const rawBody = watch.body() ?? scrubKey(await response.text(), apiKey);
     let message = rawBody;
     try {
-      const parsedErr = JSON.parse(rawBody);
-      if (parsedErr?.error?.message) message = scrubKey(parsedErr.error.message, apiKey);
+      const parsedErr: unknown = JSON.parse(rawBody);
+      const errObj = isJsonObject(parsedErr) && isJsonObject(parsedErr.error) ? parsedErr.error : null;
+      const errMsg = errObj ? readJsonString(errObj, 'message') : undefined;
+      if (errMsg) message = scrubKey(errMsg, apiKey);
     } catch {
-      void 0;
+      Logger.debug('ApiClients', '[GEMINI] Error response body was not JSON');
     }
     const error = Object.assign(new Error(message), { status: response.status, headers: response.headers, rawBody });
     const inner = describeFailure('gemini', error, { baseUrl: base, apiKey, rawBody });
@@ -300,21 +336,30 @@ export async function callGeminiWithTools(
   const parsed = await readGeminiStream(response, onActivity);
   watch.recordBody(parsed.raw, response.status);
   const usage = parsed.usage;
-
-  if (parsed.toolCalls.length > 0) {
-    return {
-      tool_calls: parsed.toolCalls,
-      ...(parsed.text ? { text: parsed.text } : {}),
-      ...(parsed.thinking ? { reasoning: parsed.thinking } : {}),
-      effortSent: sent,
-      ...(usage ? { usage } : {})
-    };
+  const finish: Pick<GeminiToolResult, 'finishReason' | 'rawFinishReason'> = {};
+  if (parsed.finishReason !== undefined) {
+    finish.finishReason = normalizeFinishReason(parsed.finishReason);
+    finish.rawFinishReason = parsed.finishReason;
   }
 
-  return {
+  if (parsed.toolCalls.length > 0) {
+    const result: GeminiToolResult = {
+      tool_calls: parsed.toolCalls,
+      effortSent: sent,
+      ...finish
+    };
+    if (parsed.text) result.text = parsed.text;
+    if (parsed.thinking) result.reasoning = parsed.thinking;
+    if (usage) result.usage = usage;
+    return result;
+  }
+
+  const result: GeminiToolResult = {
     text: parsed.text || '',
-    ...(parsed.thinking ? { reasoning: parsed.thinking } : {}),
     effortSent: sent,
-    ...(usage ? { usage } : {})
+    ...finish
   };
+  if (parsed.thinking) result.reasoning = parsed.thinking;
+  if (usage) result.usage = usage;
+  return result;
 }

@@ -28,6 +28,23 @@ import { AIMessage, HumanMessage, SystemMessage, createProviderCall } from '../.
 import type { LlmSettings } from '../../src/background/llm/types.ts';
 import { jsonResponse, spyFetch, textReply } from '../helpers/llmWire.ts';
 import type { SentRequest } from '../helpers/llmWire.ts';
+import { isJsonObject } from '../../src/shared/json.ts';
+import type { JsonObject, JsonValue } from '../../src/shared/json.ts';
+
+function bodyOf(request: SentRequest | undefined): JsonObject {
+  assert.ok(request && isJsonObject(request.body), 'expected JSON object request body');
+  return request.body;
+}
+
+function listOf(value: JsonValue | undefined): Array<JsonValue> {
+  assert.ok(Array.isArray(value), 'expected array');
+  return value;
+}
+
+function objOf(value: JsonValue | undefined): JsonObject {
+  assert.ok(isJsonObject(value), 'expected object');
+  return value;
+}
 
 const OPENAI_BASE = 'https://api.openai.com/v1';
 const GROQ_BASE = 'https://api.groq.com/openai/v1';
@@ -120,7 +137,7 @@ test('a keyless server gets no Authorization and no placeholder key on the wire'
   const sent = spy(t);
   await factoryCall('keyless', 'local');
   assert.equal(sent.at(-1)?.headers.authorization, undefined, 'no Authorization at all');
-  assert.equal(JSON.stringify(sent.at(-1)?.body.messages).includes('unused'), false, 'the placeholder key is not in the body');
+  assert.equal(JSON.stringify(bodyOf(sent.at(-1)).messages).includes('unused'), false, 'the placeholder key is not in the body');
 });
 
 test('the factory sends today\'s body plus stream:true, and nothing else', async (t) => {
@@ -128,14 +145,14 @@ test('the factory sends today\'s body plus stream:true, and nothing else', async
   await factoryCall('openai', 'gpt-4o-mini');
   assert.deepEqual(sent[0].body, { model: 'gpt-4o-mini', temperature: 0.1, stream: true, messages: WIRE_MESSAGES });
   // Every message is a plain string, in the order given, with the system prompt first.
-  assert.equal(typeof sent[0].body.messages[0].content, 'string');
+  assert.equal(typeof objOf(listOf(bodyOf(sent[0]).messages)[0]).content, 'string');
 });
 
 test('reasoning-shaped ids get the role developer instead of system, and no other id does', async (t) => {
   const sent = spy(t);
   const role = async (model: string) => {
     await factoryCall('openai', model);
-    return sent.at(-1)?.body.messages[0].role;
+    return objOf(listOf(bodyOf(sent.at(-1)).messages)[0]).role;
   };
   for (const model of ['o1-pro', 'o3-mini', 'o4-mini', 'gpt-5', 'gpt-5.6', 'gpt-5-codex', 'gpt-6']) assert.equal(await role(model), 'developer', model);
   for (const model of ['gpt-5-chat-latest', 'gpt-4o-mini', 'gpt-4o-pro', 'openai/gpt-5', 'llama-3.3-70b-versatile', 'gpt-oss:20b', 'qwen3.5:9b']) assert.equal(await role(model), 'system', model);

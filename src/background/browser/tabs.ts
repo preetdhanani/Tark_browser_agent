@@ -4,12 +4,12 @@ export function lastRuntimeError(): string | null {
     if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.lastError) {
       return chrome.runtime.lastError.message ?? 'Unknown chrome error';
     }
-  } catch (_) {
+  } catch {
+    return null;
   }
   return null;
 }
 
-// Chrome blocks extensions from scripting internal pages, extension pages and the Web Store.
 export function describeRestrictedUrl(url: string | null | undefined): string | null {
   if (!url) {
     return 'That tab has not finished loading a page yet. Wait for it to load, then start the task again.';
@@ -40,6 +40,15 @@ export function isDisposableTab(tab: { url?: string | null; pendingUrl?: string 
   return url === 'about:blank' || /^(chrome|edge|brave):\/\/(newtab|new-tab-page)\/?$/i.test(url);
 }
 
+function isTabPromise(value: unknown): value is PromiseLike<chrome.tabs.Tab | null | undefined> {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    'then' in value &&
+    typeof value.then === 'function'
+  );
+}
+
 export function getTab(
   tabId: number,
   callback?: (tab: chrome.tabs.Tab | null) => void
@@ -50,17 +59,17 @@ export function getTab(
         resolve(null);
         return;
       }
-      const maybePromise: any = (chrome.tabs.get as any)(tabId, (t: chrome.tabs.Tab) => {
+      const maybePromise: unknown = chrome.tabs.get(tabId, (t: chrome.tabs.Tab) => {
         lastRuntimeError();
         resolve(t || null);
       });
-      if (maybePromise && typeof maybePromise.then === 'function') {
+      if (isTabPromise(maybePromise)) {
         maybePromise.then(
-          (t: chrome.tabs.Tab | null) => resolve(t || null),
+          (t) => resolve(t || null),
           () => resolve(null)
         );
       }
-    } catch (_) {
+    } catch {
       resolve(null);
     }
   });
@@ -76,7 +85,7 @@ export async function liveTabUrl(tabId: number, fallback = ''): Promise<string> 
     if (!tabId || typeof chrome === 'undefined' || !chrome.tabs?.get) return fallback;
     const tab = await getTab(tabId);
     return tab && typeof tab.url === 'string' && tab.url !== '' ? tab.url : fallback;
-  } catch (_) {
+  } catch {
     return fallback;
   }
 }

@@ -44,7 +44,7 @@ function historyWith(table, partial = false) {
 
 function cardOf(table, partial = false) {
   const turns = buildTurns(historyWith(table, partial));
-  return renderFinishCard(turns[turns.length - 1]);
+  return renderFinishCard(turns.at(-1));
 }
 
 test('the finish card renders the table as a real table, header from columns', () => {
@@ -79,8 +79,8 @@ test('the old findings fallback is gone from the markup', () => {
   assert.doesNotMatch(card, /provenance-findings-container|findings-table|btn-copy-findings-table|quality-badge/);
   // A turn whose history row still carries a findings array from an older build renders nothing for it.
   const turns = buildTurns(historyWith(null));
-  turns[turns.length - 1].findings = [{ id: 'f1', value: 'stale' }];
-  const stale = renderFinishCard(turns[turns.length - 1]);
+  turns.at(-1).findings = [{ id: 'f1', value: 'stale' }];
+  const stale = renderFinishCard(turns.at(-1));
   assert.doesNotMatch(stale, /provenance|findings/i, 'no findings renderer output for a stale row');
 });
 

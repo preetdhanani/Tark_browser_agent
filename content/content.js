@@ -11,6 +11,7 @@
 
 
   const reportContentError = (source, err) => {
+    if (typeof chrome === 'undefined' || !chrome.runtime || typeof chrome.runtime.sendMessage !== 'function') return false;
     try {
       chrome.runtime.sendMessage({
         action: 'CLIENT_ERROR',
@@ -20,8 +21,9 @@
           stack: (err && err.stack) || null
         }
       });
-    } catch (_) {
-      // Extension context may already be invalidated (e.g. page navigating away) - ignore.
+      return true;
+    } catch {
+      return false;
     }
   };
 
@@ -111,7 +113,9 @@
         characterData: true
       });
     }
-  } catch (_) {}
+  } catch {
+    window.__tark_mutations = 0;
+  }
 
   function describeElement(el) {
     if (!el || el.nodeType !== 1) return 'unknown';
@@ -123,17 +127,33 @@
     }
 
     if (!isMaskedField(el)) {
-      const text = (typeof el.innerText === 'string' ? el.innerText : (el.textContent || '')).trim().replace(/\s+/g, ' ').slice(0, 30);
+      const text = (typeof el.innerText === 'string' ? el.innerText : (el.textContent || '')).trim().replaceAll(/\s+/g, ' ').slice(0, 30);
       if (text) desc += ` "${text}"`;
     }
     return desc;
   }
 
 
+  function shadowRootOf(el) {
+    const api = typeof chrome !== 'undefined' ? chrome.dom : undefined;
+    if (api && typeof api.openOrClosedShadowRoot === 'function') {
+      let sr;
+      try {
+        sr = api.openOrClosedShadowRoot(el);
+      } catch {
+        sr = null;
+      }
+      if (sr) return sr;
+    }
+    return el.shadowRoot || null;
+  }
+
   function descendShadowPoint(hit, x, y) {
     let cur = hit;
-    for (let depth = 0; cur && cur.shadowRoot && typeof cur.shadowRoot.elementFromPoint === 'function' && depth < 32; depth++) {
-      const inner = cur.shadowRoot.elementFromPoint(x, y);
+    for (let depth = 0; cur && depth < 32; depth++) {
+      const sr = shadowRootOf(cur);
+      if (!sr || typeof sr.elementFromPoint !== 'function') break;
+      const inner = sr.elementFromPoint(x, y);
       if (!inner || inner === cur) break;
       cur = inner;
     }
@@ -201,8 +221,8 @@
     if (typeof tip.closest === 'function' && tip.closest(TOOLTIP_DIALOG_SEL)) return false;
     if (typeof tip.querySelector === 'function' && tip.querySelector(TOOLTIP_INTERACTIVE_DESC_SEL)) return false;
     if (matchedByClass && typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
-      let style = null;
-      try { style = window.getComputedStyle(tip); } catch (_) { style = null; }
+      let style;
+      try { style = window.getComputedStyle(tip); } catch { style = null; }
       const pos = style && style.position;
       if (pos === 'static' || pos === 'relative' || pos === 'sticky') return false;
     }
@@ -220,8 +240,8 @@
       && (isTarkUiNode(initialHit) || isPointerEventsNone(initialHit) || isNonBlockingTooltip(initialHit))
     );
     if (canPierce && typeof document.elementsFromPoint === 'function') {
-      let stack = [];
-      try { stack = document.elementsFromPoint(x, y) || []; } catch (_) { stack = []; }
+      let stack;
+      try { stack = document.elementsFromPoint(x, y) || []; } catch { stack = []; }
       for (let i = 0; i < stack.length; i++) {
         const cand = descendShadowPoint(stack[i], x, y);
         if (!cand) continue;
@@ -280,8 +300,8 @@
 
   function isPointerEventsNone(el) {
     if (!el || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return false;
-    let style = null;
-    try { style = window.getComputedStyle(el); } catch (_) { style = null; }
+    let style;
+    try { style = window.getComputedStyle(el); } catch { style = null; }
     return Boolean(style && style.pointerEvents === 'none');
   }
 
@@ -295,9 +315,9 @@
   }
 
   function hashString(str) {
-    let h = 2166136261 >>> 0;
+    let h = 2_166_136_261 >>> 0;
     for (let i = 0; i < str.length; i++) {
-      h = Math.imul(h ^ str.charCodeAt(i), 16777619) >>> 0;
+      h = Math.imul(h ^ str.charCodeAt(i), 16_777_619) >>> 0;
     }
     return h.toString(16);
   }
@@ -316,13 +336,13 @@
       if (isTarkUiNode(el)) continue;
       if (typeof el.closest === 'function' && el.closest('[role="tooltip"], [role="status"], [role="alert"], [aria-hidden="true"]')) continue;
       if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
-        let style = null;
-        try { style = window.getComputedStyle(el); } catch (_) { style = null; }
-        if (style && (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity) === 0 || style.pointerEvents === 'none')) continue;
+        let style;
+        try { style = window.getComputedStyle(el); } catch { style = null; }
+        if (style && (style.display === 'none' || style.visibility === 'hidden' || Number.parseFloat(style.opacity) === 0 || style.pointerEvents === 'none')) continue;
       }
       if (typeof el.getBoundingClientRect !== 'function') continue;
       let r;
-      try { r = el.getBoundingClientRect(); } catch (_) { continue; }
+      try { r = el.getBoundingClientRect(); } catch { continue; }
       if (!r || r.width <= 0 || r.height <= 0 || r.bottom <= 0 || r.right <= 0 || r.top >= vh || r.left >= vw) continue;
       const tag = String(el.tagName || '').toLowerCase();
       const role = (typeof el.getAttribute === 'function' && el.getAttribute('role')) || tag;
@@ -333,7 +353,7 @@
 
   function getLightPageSignature(wordsToLookFor) {
     const pageText = window.domCompressor ? window.domCompressor.extractPageText() : (document.body ? document.body.innerText : '');
-    const normText = (pageText || '').replace(/\s+/g, ' ').trim().slice(0, 2000);
+    const normText = (pageText || '').replaceAll(/\s+/g, ' ').trim().slice(0, 2000);
     const textHash = hashString(normText);
 
     const interactiveSel = 'a[href], button, input, select, textarea, [role="button"], [role="link"], [role="menuitem"], [role="tab"], [tabindex]:not([tabindex="-1"])';
@@ -381,8 +401,6 @@
 
   const DIFF_MAX_CHARS = 400;
   const LINE_MAX_CHARS = 200;
-  const MAX_TEXT_NODES = 6000;
-  const MAX_LINES = 800;
 
 
   function deepActiveElement() {
@@ -391,7 +409,7 @@
     return el && el !== document.body && el !== document.documentElement ? el : null;
   }
 
-  const NOT_TEXT_INPUTS = ['button', 'submit', 'reset', 'checkbox', 'radio', 'file', 'image', 'range', 'color', 'hidden'];
+  const NOT_TEXT_INPUTS = new Set(['button', 'submit', 'reset', 'checkbox', 'radio', 'file', 'image', 'range', 'color', 'hidden']);
 
 
   const CC_TOKEN_RE = /(?:^|[^a-z0-9])cc[-_ ]?(?:number|num|no|csc|cvv|cvc|exp|expiry|expiration|name|given|family|type)/i;
@@ -430,7 +448,7 @@
   function fieldLabelEvidenceOf(el) {
     const parts = [];
     const push = (v) => {
-      const s = typeof v === 'string' ? v.trim().replace(/\s+/g, ' ') : '';
+      const s = typeof v === 'string' ? v.trim().replaceAll(/\s+/g, ' ') : '';
       if (s) parts.push(s);
     };
     const attr = (name) => (typeof el.getAttribute === 'function' ? el.getAttribute(name) : null);
@@ -440,7 +458,7 @@
     push(attr('aria-label'));
     push(attr('placeholder'));
     push(attr('title'));
-    const labelledBy = String(attr('aria-labelledby') || '').trim().replace(/\s+/g, ' ');
+    const labelledBy = String(attr('aria-labelledby') || '').trim().replaceAll(/\s+/g, ' ');
     if (labelledBy) {
       for (const refId of labelledBy.split(/\s+/)) {
         const refEl = lookupByIdForField(el, refId);
@@ -448,27 +466,29 @@
       }
     }
     if (el.labels && 'length' in el.labels) {
-      const texts = Array.from(el.labels).map((lbl) => String(lbl.textContent || '').trim().replace(/\s+/g, ' ')).filter(Boolean);
+      const texts = Array.from(el.labels).map((lbl) => String(lbl.textContent || '').trim().replaceAll(/\s+/g, ' ')).filter(Boolean);
       if (texts.length) push(texts.join(' '));
     }
     const id = el.id || attr('id') || '';
     const doc = el.ownerDocument || (typeof document !== 'undefined' ? document : null);
     if (id && doc && typeof doc.querySelector === 'function') {
+      let lbl;
       try {
-        const esc = id.replace(/["\\]/g, '\\$&');
-        const lbl = doc.querySelector(`label[for="${esc}"]`);
-        if (lbl) push(lbl.textContent);
-      } catch (err) {
-        void err;
+        const esc = id.replaceAll(/["\\]/g, String.raw`\$&`);
+        lbl = doc.querySelector(`label[for="${esc}"]`);
+      } catch {
+        lbl = null;
       }
+      if (lbl) push(lbl.textContent);
     }
     if (typeof el.closest === 'function') {
+      let parentLabel;
       try {
-        const parentLabel = el.closest('label');
-        if (parentLabel) push(parentLabel.textContent);
-      } catch (err) {
-        void err;
+        parentLabel = el.closest('label');
+      } catch {
+        parentLabel = null;
       }
+      if (parentLabel) push(parentLabel.textContent);
     }
     return parts.join(' ').toLowerCase();
   }
@@ -504,12 +524,12 @@
   }
 
 
-  const MASKED_FIELD_KINDS = ['password', 'cc', 'otp'];
+  const MASKED_FIELD_KINDS = new Set(['password', 'cc', 'otp']);
 
 
   function isMaskedField(el) {
     const kind = computeFieldKindOf(el);
-    return kind !== undefined && MASKED_FIELD_KINDS.includes(kind);
+    return kind !== undefined && MASKED_FIELD_KINDS.has(kind);
   }
 
 
@@ -538,8 +558,8 @@
         if ((url.protocol === 'http:' || url.protocol === 'https:') && url.hostname.toLowerCase() !== base.hostname.toLowerCase()) {
           out.formActionHost = url.hostname.toLowerCase();
         }
-      } catch (_) {
-
+      } catch {
+        delete out.formActionHost;
       }
     }
     const method = (attr(el, 'formmethod') || attr(form, 'method')).toLowerCase();
@@ -551,12 +571,12 @@
   function formHasMaskedFieldOf(el) {
     const form = el && typeof el.closest === 'function' ? el.closest('form') : null;
     if (!form || typeof form.querySelectorAll !== 'function') return false;
-    let fields = [];
+    let fields;
     try {
       fields = Array.from(form.querySelectorAll('input, textarea') || []);
       const extra = Array.from(form.querySelectorAll('[contenteditable], [role="textbox"], [role="searchbox"], [role="combobox"], [role="spinbutton"]') || []);
       if (extra.length) fields = fields.concat(extra);
-    } catch (_) { return false; }
+    } catch { return false; }
     for (const field of fields) {
       if (isMaskedField(field)) return true;
     }
@@ -568,7 +588,7 @@
     if (control.disabled) return false;
     try {
       if (typeof control.closest === 'function' && control.closest('fieldset[disabled]')) return false;
-    } catch (_) {}
+    } catch { return true; }
     return true;
   }
 
@@ -577,9 +597,9 @@
     const tag = String(control.tagName || '').toLowerCase();
     const attr = (name) => String((control.getAttribute && control.getAttribute(name)) || '').trim();
     const text = tag === 'input'
-      ? attr('alt') || String(control.value == null ? '' : control.value)
+      ? attr('alt') || String(control.value === null || control.value === undefined ? '' : control.value)
       : String((typeof control.innerText === 'string' ? control.innerText : (control.textContent || '')) || '');
-    return (attr('aria-label') || text).replace(/\s+/g, ' ').trim().slice(0, 60);
+    return (attr('aria-label') || text).replaceAll(/\s+/g, ' ').trim().slice(0, 60);
   }
 
 
@@ -587,7 +607,7 @@
     const form = el && typeof el.closest === 'function' ? el.closest('form') : null;
     if (!form || typeof form.querySelectorAll !== 'function') return '';
     let controls;
-    try { controls = form.querySelectorAll('button, input'); } catch (_) { return ''; }
+    try { controls = form.querySelectorAll('button, input'); } catch { return ''; }
     for (const control of Array.from(controls || [])) {
       if (!isSubmitControlOf(control)) continue;
       return submitControlPressable(control) ? submitControlLabel(control) : '';
@@ -601,7 +621,7 @@
     const type = tag === 'input' ? String((el.getAttribute && el.getAttribute('type')) || el.type || '') : '';
     const role = el && typeof el.getAttribute === 'function' ? String(el.getAttribute('role') || '').toLowerCase() : '';
     const fieldKind = computeFieldKindOf(el);
-    const masked = Boolean(fieldKind && MASKED_FIELD_KINDS.includes(fieldKind));
+    const masked = Boolean(fieldKind && MASKED_FIELD_KINDS.has(fieldKind));
     return {
       tag,
       type,
@@ -612,7 +632,7 @@
       formHasMaskedField: formHasMaskedFieldOf(el),
       formSubmitLabel: formSubmitLabelOf(el),
       label: el ? labelOfElement(el) : '',
-      text: el && !masked ? String((typeof el.innerText === 'string' ? el.innerText : (el.textContent || '')) || '').trim().replace(/\s+/g, ' ').slice(0, 60) : '',
+      text: el && !masked ? String((typeof el.innerText === 'string' ? el.innerText : (el.textContent || '')) || '').trim().replaceAll(/\s+/g, ' ').slice(0, 60) : '',
     };
   }
 
@@ -621,7 +641,7 @@
     if (!el) return false;
     if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') return null;
     if (el.tagName === 'TEXTAREA') return !el.disabled && !el.readOnly;
-    if (el.tagName === 'INPUT') return !el.disabled && !el.readOnly && !NOT_TEXT_INPUTS.includes(String(el.type || 'text').toLowerCase());
+    if (el.tagName === 'INPUT') return !el.disabled && !el.readOnly && !NOT_TEXT_INPUTS.has(String(el.type || 'text').toLowerCase());
     return !!el.isContentEditable;
   }
 
@@ -638,22 +658,22 @@
     const rawLines = Array.from(editor.querySelectorAll(selector));
     if (rawLines.length === 0) return null;
     const withTop = rawLines.map((line, index) => {
-      const styleTop = line.style && line.style.top ? parseFloat(line.style.top) : NaN;
-      let top = Number.isFinite(styleTop) ? styleTop : NaN;
+      const styleTop = line.style && line.style.top ? Number.parseFloat(line.style.top) : Number.NaN;
+      let top = Number.isFinite(styleTop) ? styleTop : Number.NaN;
       if (!Number.isFinite(top) && typeof line.getBoundingClientRect === 'function') {
-        try { top = line.getBoundingClientRect().top; } catch (_) { top = index; }
+        try { top = line.getBoundingClientRect().top; } catch { top = index; }
       }
       return { line, top: Number.isFinite(top) ? top : index, index };
     });
     withTop.sort((a, b) => a.top - b.top || a.index - b.index);
-    return withTop.map((entry) => String(entry.line.textContent || '').replace(/\u00a0/g, ' ')).join('\n');
+    return withTop.map((entry) => String(entry.line.textContent || '').replaceAll('\u00A0', ' ')).join('\n');
   }
 
   function fieldTextOf(el) {
     if (!el) return null;
     if (isMaskedField(el)) {
       const filled = el.tagName === 'TEXTAREA' || el.tagName === 'INPUT'
-        ? String(el.value == null ? '' : el.value).length > 0
+        ? String(el.value === null || el.value === undefined ? '' : el.value).length > 0
         : String(typeof el.innerText === 'string' ? el.innerText : (el.textContent || '')).trim().length > 0;
       return filled ? REDACTED_MARKER : null;
     }
@@ -669,7 +689,7 @@
         if (text !== null) return text;
       }
     }
-    if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') return String(el.value == null ? '' : el.value);
+    if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') return String(el.value === null || el.value === undefined ? '' : el.value);
     const cm = typeof el.closest === 'function' ? el.closest('.cm-content') : null;
     const host = cm || (el.isContentEditable ? editingHost(el) : null);
     if (!host) return null;
@@ -687,7 +707,7 @@
     }
     if (!name && el.labels && el.labels[0]) name = el.labels[0].innerText || el.labels[0].textContent || '';
     if (!name) name = el.getAttribute('placeholder') || el.getAttribute('title') || el.getAttribute('name') || '';
-    name = String(name).replace(/\s+/g, ' ').trim().slice(0, 60);
+    name = String(name).replaceAll(/\s+/g, ' ').trim().slice(0, 60);
     const role = el.getAttribute('role')
       || (tag === 'textarea' || (tag === 'input' && isEditableElement(el)) || el.isContentEditable ? 'textbox' : tag === 'a' ? 'link' : tag);
     return name ? `${role} "${name}"` : describeElement(el);
@@ -698,9 +718,9 @@
     if (!el) return null;
     if (isMaskedField(el)) return null;
     if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
-      const value = String(el.value == null ? '' : el.value);
+      const value = String(el.value === null || el.value === undefined ? '' : el.value);
       let pos = value.length;
-      try { if (typeof el.selectionStart === 'number') pos = el.selectionStart; } catch (_) {}
+      try { if (typeof el.selectionStart === 'number') pos = el.selectionStart; } catch { pos = value.length; }
       const start = value.lastIndexOf('\n', pos - 1) + 1;
       let end = value.indexOf('\n', pos);
       if (end < 0) end = value.length;
@@ -738,7 +758,9 @@
         const style = window.getComputedStyle(node);
         const scrolls = /(auto|scroll|overlay)/.test(style.overflowY) || /(auto|scroll|overlay)/.test(style.overflowX);
         if (scrolls && (node.scrollHeight > node.clientHeight + 1 || node.scrollWidth > node.clientWidth + 1)) return node;
-      } catch (_) {}
+      } catch {
+        console.debug('tark: scroll container check skipped');
+      }
       const root = typeof node.getRootNode === 'function' ? node.getRootNode() : null;
       node = node.parentElement || (root && root.host) || null;
     }
@@ -756,19 +778,19 @@
       return null;
     }
     const isToggle = tag === 'INPUT' && (type === 'checkbox' || type === 'radio');
-    let style = null;
     if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
-      try { style = window.getComputedStyle(el); } catch (_) { style = null; }
+      let style;
+      try { style = window.getComputedStyle(el); } catch { style = null; }
       if (style && (style.display === 'none' || style.visibility === 'hidden')) return null;
-      if (!isToggle && style && parseFloat(style.opacity) === 0) return null;
+      if (!isToggle && style && Number.parseFloat(style.opacity) === 0) return null;
     }
-    let rect = null;
-    try { rect = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null; } catch (_) { rect = null; }
+    let rect;
+    try { rect = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null; } catch { rect = null; }
     if (!rect || rect.bottom <= 0 || rect.right <= 0 || rect.top >= vh || rect.left >= vw) return null;
     if (!isToggle && (rect.width <= 0 || rect.height <= 0)) return null;
     if (isMaskedField(el)) {
       const filled = tag === 'INPUT' || tag === 'TEXTAREA'
-        ? String(el.value == null ? '' : el.value).length > 0
+        ? String(el.value === null || el.value === undefined ? '' : el.value).length > 0
         : String(typeof el.innerText === 'string' ? el.innerText : (el.textContent || '')).trim().length > 0;
       return filled ? '[field redacted: populated]' : '[field redacted: empty]';
     }
@@ -778,10 +800,10 @@
     if (tag === 'SELECT') {
       const idx = typeof el.selectedIndex === 'number' ? el.selectedIndex : -1;
       const opt = idx >= 0 && el.options ? el.options[idx] : null;
-      const selText = String(opt ? (opt.textContent || opt.label || opt.value || '') : (el.value || '')).replace(/\s+/g, ' ').trim().slice(0, 80);
+      const selText = String(opt ? (opt.textContent || opt.label || opt.value || '') : (el.value || '')).replaceAll(/\s+/g, ' ').trim().slice(0, 80);
       return `[select ${labelOfElement(el).slice(0, 60)}: ${selText}]`;
     }
-    const val = String(el.value == null ? '' : el.value).replace(/\s+/g, ' ').trim().slice(0, 120);
+    const val = String(el.value === null || el.value === undefined ? '' : el.value).replaceAll(/\s+/g, ' ').trim().slice(0, 120);
     return val ? `[input ${labelOfElement(el).slice(0, 60)}: ${val}]` : null;
   }
 
@@ -797,7 +819,7 @@
     const roots = [document.body];
     const seenRoots = new Set([document.body]);
     const MAX_EL_NODES = 3000;
-    const VISIBLE_MAX_TEXT_NODES = 12000;
+    const VISIBLE_MAX_TEXT_NODES = 12_000;
     const VISIBLE_MAX_LINES = 1200;
     let textCount = 0;
     let elCount = 0;
@@ -814,27 +836,27 @@
         if (visible && typeof window.getComputedStyle === 'function') {
           try {
             const style = window.getComputedStyle(parent);
-            visible = !style || (style.visibility !== 'hidden' && style.display !== 'none' && parseFloat(style.opacity) !== 0);
-          } catch (_) { visible = true; }
+            visible = !style || (style.visibility !== 'hidden' && style.display !== 'none' && Number.parseFloat(style.opacity) !== 0);
+          } catch { visible = true; }
         }
         shown.set(parent, visible);
       }
       if (!visible) return;
-      let rect = null;
+      let rect;
       try {
         if (range) { range.selectNodeContents(node); rect = range.getBoundingClientRect(); } else rect = parent.getBoundingClientRect();
-      } catch (_) { rect = null; }
+      } catch { rect = null; }
       if (!rect || rect.width <= 0 || rect.height <= 0 || rect.bottom <= 0 || rect.right <= 0 || rect.top >= vh || rect.left >= vw) return;
       for (const part of text.split('\n')) {
-        const line = part.replace(/\s+/g, ' ').trim();
+        const line = part.replaceAll(/\s+/g, ' ').trim();
         if (line) lines.push(line.slice(0, LINE_MAX_CHARS));
       }
     }
 
     for (let rIdx = 0; rIdx < roots.length && lines.length < VISIBLE_MAX_LINES && textCount < VISIBLE_MAX_TEXT_NODES; rIdx++) {
       const root = roots[rIdx];
-      let walker = null;
-      try { walker = document.createTreeWalker(root, 5); } catch (_) { walker = null; }
+      let walker;
+      try { walker = document.createTreeWalker(root, 5); } catch { walker = null; }
       if (!walker) continue;
       let node;
       while ((node = walker.nextNode()) && lines.length < VISIBLE_MAX_LINES && textCount < VISIBLE_MAX_TEXT_NODES) {
@@ -860,17 +882,17 @@
     if ((lines.length >= VISIBLE_MAX_LINES || textCount >= VISIBLE_MAX_TEXT_NODES || elCount >= MAX_EL_NODES) && typeof document.querySelectorAll === 'function') {
       const lineCap = lines.length + 120;
       const topOverlays = [];
-      let matched = [];
+      let matched;
       try {
         matched = Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open], [role="alert"], [role="status"]'));
-      } catch (_) { matched = []; }
+      } catch { matched = []; }
       for (let i = 0; i < matched.length && lines.length < lineCap; i++) {
         const ov = matched[i];
         if (!ov || isTarkUiNode(ov)) continue;
         if (topOverlays.some((p) => typeof p.contains === 'function' && p.contains(ov))) continue;
         topOverlays.push(ov);
-        let ow = null;
-        try { ow = document.createTreeWalker(ov, 5); } catch (_) { ow = null; }
+        let ow;
+        try { ow = document.createTreeWalker(ov, 5); } catch { ow = null; }
         if (!ow) continue;
         let onode;
         while ((onode = ow.nextNode()) && lines.length < lineCap) {
@@ -996,8 +1018,8 @@
         }
         const elementInfo = snapshot.elementInfo || window.domCompressor.elementInfo || {};
         sendResponse({ success: true, data: { ...snapshot, elementInfo }, docId: window.domCompressor.docId });
-      } catch (err) {
-        sendResponse({ success: false, error: err.message });
+      } catch (error) {
+        sendResponse({ success: false, error: error.message });
       }
       return true;
     }
@@ -1023,7 +1045,7 @@
         if (typeof el.scrollIntoView === 'function') {
           try {
             el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
-          } catch (_) {
+          } catch {
             el.scrollIntoView();
           }
         }
@@ -1059,7 +1081,7 @@
 
             const tag = el.tagName ? el.tagName.toLowerCase() : '';
             const role = typeof el.getAttribute === 'function' ? (el.getAttribute('role') || el.type || undefined) : undefined;
-            const text = (el.innerText || el.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 60);
+            const text = (el.innerText || el.textContent || '').trim().replaceAll(/\s+/g, ' ').slice(0, 60);
 
 
             if (window.actionExecutor) {
@@ -1081,8 +1103,8 @@
 
               ...securityFactsOf(el)
             });
-          } catch (e) {
-            sendResponse({ success: false, error: e.message });
+          } catch (error) {
+            sendResponse({ success: false, error: error.message });
           }
         };
 
@@ -1091,15 +1113,15 @@
         } else {
           setTimeout(proceed, 10);
         }
-      } catch (err) {
-        sendResponse({ success: false, error: err.message });
+      } catch (error) {
+        sendResponse({ success: false, error: error.message });
       }
       return true;
     }
 
     if (action === 'EFFECT_PROBE_BEGIN') {
-      let state = null;
-      try { state = measurePageState(); } catch (_) { state = null; }
+      let state;
+      try { state = measurePageState(); } catch { state = null; }
       const active = deepActiveElement();
       window.__tark_probe_baseline = {
         url: window.location.href,
@@ -1124,7 +1146,7 @@
             formTarget: facts.formTarget,
             formSubmitLabel: facts.formSubmitLabel
           };
-        } catch (_) {
+        } catch {
           focusFacts = null;
         }
       }
@@ -1148,8 +1170,8 @@
     if (action === 'EFFECT_PROBE_END') {
       const base = window.__tark_probe_baseline;
       const active = deepActiveElement();
-      let detail = null;
-      try { detail = effectDetail(base && base.state, base && base.url); } catch (_) { detail = null; }
+      let detail;
+      try { detail = effectDetail(base && base.state, base && base.url); } catch { detail = null; }
       let effect = 'none';
       const valChanged = Boolean(active && 'value' in active && base && String(active.value) !== base.value);
       const checkedChanged = Boolean(active && 'checked' in active && base && base.checked !== null && Boolean(active.checked) !== base.checked);
@@ -1166,7 +1188,9 @@
           effect = 'focus_changed';
         }
       }
-      sendResponse({ success: true, effect, ...(detail ? { detail } : {}) });
+      const probeEndPayload = { success: true, effect };
+      if (detail) probeEndPayload.detail = detail;
+      sendResponse(probeEndPayload);
       return true;
     }
 
@@ -1196,8 +1220,8 @@
           window.actionExecutor.showClickEffect(x, y);
         }
         sendResponse({ success: true });
-      } catch (err) {
-        sendResponse({ success: false, error: err.message });
+      } catch (error) {
+        sendResponse({ success: false, error: error.message });
       }
       return true;
     }
@@ -1208,8 +1232,8 @@
           window.actionExecutor.removeBadges();
         }
         sendResponse({ success: true });
-      } catch (err) {
-        sendResponse({ success: false, error: err.message });
+      } catch (error) {
+        sendResponse({ success: false, error: error.message });
       }
       return true;
     }
@@ -1224,8 +1248,8 @@
         }
         window.actionExecutor.hideAgentUi(request.payload && request.payload.shownFramePaths);
         sendResponse({ success: true });
-      } catch (err) {
-        sendResponse({ success: false, error: err.message });
+      } catch (error) {
+        sendResponse({ success: false, error: error.message });
       }
       return true;
     }
@@ -1236,8 +1260,8 @@
       try {
         const holds = !!(window.actionExecutor && typeof window.actionExecutor.masksHold === 'function' && window.actionExecutor.masksHold());
         sendResponse({ success: holds });
-      } catch (err) {
-        sendResponse({ success: false, error: err.message });
+      } catch (error) {
+        sendResponse({ success: false, error: error.message });
       }
       return true;
     }
@@ -1248,8 +1272,8 @@
           window.actionExecutor.showAgentUi();
         }
         sendResponse({ success: true });
-      } catch (err) {
-        sendResponse({ success: false, error: err.message });
+      } catch (error) {
+        sendResponse({ success: false, error: error.message });
       }
       return true;
     }
@@ -1281,19 +1305,20 @@
             error: window.actionExecutor.maskedFieldRefusal(point.fieldKind)
           });
         }
-        sendResponse({
+        const pointResponse = {
           success: true,
           what: point && point.what,
-          interactive: !!(point && point.interactive),
-          ...(point && point.isSubmitControl ? { isSubmitControl: true } : {}),
-          ...(point && point.formTarget ? { formTarget: point.formTarget } : {}),
-          ...(point && point.formHasMaskedField ? { formHasMaskedField: true } : {}),
-          ...(point && point.frame ? { frame: point.frame } : {}),
-          ...(point && point.frameUnresolvable ? { frameUnresolvable: true } : {}),
-          ...(snap ? { snapped: snap } : {})
-        });
-      } catch (err) {
-        sendResponse({ success: false, error: err.message });
+          interactive: !!(point && point.interactive)
+        };
+        if (point && point.isSubmitControl) pointResponse.isSubmitControl = true;
+        if (point && point.formTarget) pointResponse.formTarget = point.formTarget;
+        if (point && point.formHasMaskedField) pointResponse.formHasMaskedField = true;
+        if (point && point.frame) pointResponse.frame = point.frame;
+        if (point && point.frameUnresolvable) pointResponse.frameUnresolvable = true;
+        if (snap) pointResponse.snapped = snap;
+        sendResponse(pointResponse);
+      } catch (error) {
+        sendResponse({ success: false, error: error.message });
       }
       return true;
     }
@@ -1317,8 +1342,8 @@
         }
         const facts = securityFactsOf(resolved.element);
         sendResponse({ success: true, ...facts });
-      } catch (err) {
-        sendResponse({ success: false, error: err.message });
+      } catch (error) {
+        sendResponse({ success: false, error: error.message });
       }
       return true;
     }
@@ -1331,8 +1356,8 @@
           return true;
         }
         sendResponse({ success: true, hasFocus: true, ...securityFactsOf(active) });
-      } catch (err) {
-        sendResponse({ success: false, error: err.message });
+      } catch (error) {
+        sendResponse({ success: false, error: error.message });
       }
       return true;
     }
@@ -1349,7 +1374,7 @@
         const resolvedFacts = securityFactsOf(hit);
         const facts = hit && initialHit && hit !== initialHit ? {
           tag: resolvedFacts.tag,
-          fieldKind: initialFacts.fieldKind && MASKED_FIELD_KINDS.includes(initialFacts.fieldKind)
+          fieldKind: initialFacts.fieldKind && MASKED_FIELD_KINDS.has(initialFacts.fieldKind)
             ? initialFacts.fieldKind
             : (resolvedFacts.fieldKind || initialFacts.fieldKind),
           isSubmitControl: Boolean(initialFacts.isSubmitControl || resolvedFacts.isSubmitControl),
@@ -1387,7 +1412,7 @@
             ? window.actionExecutor.describePoint(x, y)
             : { frameUnresolvable: true };
         }
-        sendResponse({
+        const verifyResponse = {
           success: true,
           what,
           hitTag: facts.tag,
@@ -1396,13 +1421,14 @@
           formTarget: facts.formTarget,
           formHasMaskedField: facts.formHasMaskedField,
           formSubmitLabel: facts.formSubmitLabel,
-          withinTarget,
-          ...(frameInfo && frameInfo.frame ? { frame: frameInfo.frame } : {}),
-          ...(frameInfo && (frameInfo.frameUnresolvable || !frameInfo.frame) ? { frameUnresolvable: true } : {}),
-          ...(askedForElement && !target ? { targetGone: true } : {})
-        });
-      } catch (err) {
-        sendResponse({ success: false, error: err.message });
+          withinTarget
+        };
+        if (frameInfo && frameInfo.frame) verifyResponse.frame = frameInfo.frame;
+        if (frameInfo && (frameInfo.frameUnresolvable || !frameInfo.frame)) verifyResponse.frameUnresolvable = true;
+        if (askedForElement && !target) verifyResponse.targetGone = true;
+        sendResponse(verifyResponse);
+      } catch (error) {
+        sendResponse({ success: false, error: error.message });
       }
       return true;
     }
@@ -1411,8 +1437,8 @@
       try {
         const sig = getLightPageSignature(payload?.words);
         sendResponse({ success: true, data: sig });
-      } catch (err) {
-        sendResponse({ success: false, error: err.message });
+      } catch (error) {
+        sendResponse({ success: false, error: error.message });
       }
       return true;
     }
@@ -1425,9 +1451,9 @@
 
         window.actionExecutor.execute(payload)
           .then((res) => sendResponse(res))
-          .catch((err) => sendResponse({ success: false, error: err.message }));
-      } catch (err) {
-        sendResponse({ success: false, error: err.message });
+          .catch((error) => sendResponse({ success: false, error: error.message }));
+      } catch (error) {
+        sendResponse({ success: false, error: error.message });
       }
       return true;
     }

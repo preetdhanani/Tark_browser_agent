@@ -37,7 +37,7 @@ const PROVIDERS: Array<[string, LlmSettings, Reply?]> = [
 
 /** Lets the promises that are ready run. setImmediate is not faked here, only setTimeout. */
 async function flush(): Promise<void> {
-  for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+  for (let i = 0; i < 20; i++) await new Promise<void>((resolve) => { setImmediate(resolve); });
 }
 
 for (const [name, settings, reply] of PROVIDERS) {
@@ -48,11 +48,12 @@ for (const [name, settings, reply] of PROVIDERS) {
     let outcome: 'waiting' | string = 'waiting';
     const call = generateCompletion({ ...settings, llmTimeoutMs: 15 * MINUTE }, MESSAGES, 'SYS').then(
       () => { outcome = 'resolved'; },
-      (error: Error) => { outcome = error.message; }
+      (error: unknown) => { outcome = error instanceof Error ? error.message : String(error); }
     );
     await flush();
     assert.equal(sent.length, reply ? 2 : 1, 'the request that never gets an answer is out');
-    const hanging = sent[sent.length - 1];
+    const hanging = sent.at(-1);
+    assert.ok(hanging);
 
     t.mock.timers.tick(11 * MINUTE);
     await flush();

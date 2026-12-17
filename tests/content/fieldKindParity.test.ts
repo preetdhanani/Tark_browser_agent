@@ -16,7 +16,11 @@ import { computeFieldKind } from '../../src/content/perception.ts';
 
 const CONTENT_SRC = fs.readFileSync(new URL('../../content/content.js', import.meta.url), 'utf8');
 
-function makeListener(): { dispatch: (action: string, payload?: any) => Promise<any> } {
+interface ParityListener {
+  dispatch: (action: string, payload?: any) => Promise<any>;
+}
+
+function makeListener(): ParityListener {
   const document: any = {
     title: 'Form',
     body: { innerText: 'Form' },

@@ -43,7 +43,7 @@ test('the click tool and the picture caption ask for the scale the model points 
   assert.equal(clickToolFor(click, 'pixels'), click, 'a pixel model gets the tool unchanged');
   const perMille = clickToolFor(click, 'per-mille');
   assert.match(perMille.description, /0-1000 scale/);
-  assert.match(perMille.inputSchema.properties.x.description, /0 \(left edge\) to 1000/);
+  assert.match(perMille.inputSchema.properties.x.description ?? '', /0 \(left edge\) to 1000/);
   assert.ok(perMille.inputSchema.properties.element_id, 'element ids are still offered');
   assert.match(pictureCaption('per-mille', 1372, 858), /1372x858.*0-1000/);
   assert.match(pictureCaption('pixels', 1372, 858), /pixels in this picture/);

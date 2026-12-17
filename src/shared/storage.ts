@@ -1,14 +1,26 @@
 import { DEFAULT_NVIDIA_LLM_TIMEOUT_MS, endpointHostOf, endpointOriginOf, insecureHttpKeyError, isLoopbackHost } from '../background/llm/settings.ts';
+import { isJsonObject } from './json.ts';
+import type { JsonObject, JsonValue } from './json.ts';
+
+export interface ContextWindowMap {
+  [model: string]: number;
+}
+
+export interface ContextWindowPatch {
+  [model: string]: number | null;
+}
 
 export interface ProviderConfig {
   baseUrl: string;
   apiKey: string;
   model: string;
   llmTimeoutMs?: number;
-  modelContextWindow?: Record<string, number>;
+  modelContextWindow?: ContextWindowMap;
 }
 
-export type ProviderConfigs = Record<string, ProviderConfig>;
+export interface ProviderConfigs {
+  [providerId: string]: ProviderConfig;
+}
 
 export type ProviderProtocol = 'openai' | 'anthropic';
 
@@ -17,7 +29,7 @@ export interface CustomProvider {
   displayName: string;
   protocol: ProviderProtocol;
   baseUrl: string;
-  models: string[];
+  models: Array<string>;
   keyMode: 'apiKey' | 'none';
   llmTimeoutMs?: number;
   allowInsecureHttp?: boolean;
@@ -25,15 +37,17 @@ export interface CustomProvider {
   updatedAt: number;
 }
 
-export type CustomProviders = Record<string, CustomProvider>;
+export interface CustomProviders {
+  [providerId: string]: CustomProvider;
+}
 
 export const CUSTOM_PROVIDER_ID_PATTERN = /^[a-z][a-z0-9-]{1,31}$/;
 
-export const BUILTIN_PROVIDER_IDS: readonly string[] = ['openrouter', 'agent_router', 'gemini', 'ollama', 'openai', 'openai_compatible', 'anthropic', 'nvidia'];
+export const BUILTIN_PROVIDER_IDS: ReadonlyArray<string> = ['openrouter', 'agent_router', 'gemini', 'ollama', 'openai', 'openai_compatible', 'anthropic', 'nvidia'];
 
 export const MAX_CUSTOM_PROVIDERS = 20;
 
-export const DEFAULT_CONTEXT_WINDOW = 128000;
+export const DEFAULT_CONTEXT_WINDOW = 128_000;
 
 export interface Settings {
   provider: string;
@@ -47,7 +61,7 @@ export interface Settings {
   ollamaNumCtx: number;
   ollamaNumPredict: number;
   maxTokens?: number;
-  contextWindow?: Record<string, number>;
+  contextWindow?: ContextWindowMap;
   actionDelayMs: number;
   autoScroll: boolean;
   theme: string;
@@ -89,10 +103,10 @@ export interface SavedSession {
   timestamp?: string;
   model?: string;
   provider?: string;
-  history?: unknown[];
-  planSteps?: unknown[];
+  history?: Array<JsonValue>;
+  planSteps?: Array<JsonValue>;
   status?: string;
-  records?: Array<Record<string, unknown>>;
+  records?: Array<JsonObject>;
   pageUrl?: string;
   savedAt?: number;
 }
@@ -124,46 +138,95 @@ function lastStorageError(): string | null {
   return typeof err.message === 'string' && err.message ? err.message : String(err);
 }
 
-function localGet<T = Record<string, unknown>>(keys: string[]): Promise<T> {
-  const area = localArea();
-  if (!area) return Promise.resolve({} as T);
-  return new Promise((resolve, reject) => area.get(keys, (res: any) => {
-    const err = lastStorageError();
-    if (err) { reject(new Error(err)); return; }
-    resolve((res || {}) as T);
-  }));
+interface LocalStorageItems {
+  agent_settings?: Partial<Settings>;
+  models_cache?: ModelsCache;
+  models_ctx_cache?: ModelsCtxCache;
+  'sf:chats'?: Array<SavedSessionSummary>;
+  saved_sessions?: Array<SavedSession>;
+  [key: string]: JsonValue | Partial<Settings> | ModelsCache | ModelsCtxCache | Array<SavedSessionSummary> | Array<SavedSession> | SavedSession | undefined;
 }
 
-function localSet(items: Record<string, unknown>): Promise<void> {
+function isOptionalString(value: JsonValue | undefined): boolean {
+  return value === undefined || typeof value === 'string';
+}
+
+function isOptionalNumber(value: JsonValue | undefined): boolean {
+  return value === undefined || typeof value === 'number';
+}
+
+function hasValidSessionFields(value: JsonObject): boolean {
+  return isOptionalString(value.goal)
+    && isOptionalString(value.task)
+    && isOptionalString(value.timestamp)
+    && isOptionalString(value.status)
+    && isOptionalString(value.model)
+    && isOptionalString(value.provider)
+    && isOptionalString(value.pageUrl)
+    && isOptionalNumber(value.savedAt);
+}
+
+function isSavedSessionSummary(value: unknown): value is SavedSessionSummary {
+  return isJsonObject(value) && typeof value.id === 'string' && hasValidSessionFields(value);
+}
+
+function isSavedSession(value: unknown): value is SavedSession {
+  return isJsonObject(value)
+    && typeof value.id === 'string'
+    && hasValidSessionFields(value)
+    && (value.history === undefined || Array.isArray(value.history))
+    && (value.planSteps === undefined || Array.isArray(value.planSteps))
+    && (value.records === undefined || Array.isArray(value.records));
+}
+
+function localGet(keys: Array<string>): Promise<LocalStorageItems> {
+  const area = localArea();
+  if (!area) return Promise.resolve({});
+  return new Promise((resolve, reject) => {
+    area.get(keys, (res: LocalStorageItems) => {
+      const err = lastStorageError();
+      if (err) { reject(new Error(err)); return; }
+      resolve(res || {});
+    });
+  });
+}
+
+function localSet(items: LocalStorageItems): Promise<void> {
   const area = localArea();
   if (!area) return Promise.resolve();
-  return new Promise((resolve, reject) => area.set(items, () => {
-    const err = lastStorageError();
-    if (err) { reject(new Error(err)); return; }
-    resolve();
-  }));
+  return new Promise((resolve, reject) => {
+    area.set(items, () => {
+      const err = lastStorageError();
+      if (err) { reject(new Error(err)); return; }
+      resolve();
+    });
+  });
 }
 
-function localRemove(keys: string[]): Promise<void> {
+function localRemove(keys: Array<string>): Promise<void> {
   const area = localArea();
   if (!area || !keys.length) return Promise.resolve();
-  return new Promise((resolve, reject) => area.remove(keys, () => {
-    const err = lastStorageError();
-    if (err) { reject(new Error(err)); return; }
-    resolve();
-  }));
+  return new Promise((resolve, reject) => {
+    area.remove(keys, () => {
+      const err = lastStorageError();
+      if (err) { reject(new Error(err)); return; }
+      resolve();
+    });
+  });
 }
 
-async function chatIndex(): Promise<SavedSessionSummary[]> {
-  const res = await localGet<Record<string, unknown>>([CHAT_INDEX_KEY, LEGACY_SESSIONS_KEY]);
-  const index = Array.isArray(res[CHAT_INDEX_KEY]) ? (res[CHAT_INDEX_KEY] as SavedSessionSummary[]) : null;
-  const legacy = Array.isArray(res[LEGACY_SESSIONS_KEY]) ? (res[LEGACY_SESSIONS_KEY] as SavedSession[]) : null;
+async function chatIndex(): Promise<Array<SavedSessionSummary>> {
+  const res = await localGet([CHAT_INDEX_KEY, LEGACY_SESSIONS_KEY]);
+  const rawIndex = res['sf:chats'];
+  const rawLegacy = res.saved_sessions;
+  const index = Array.isArray(rawIndex) ? rawIndex.filter(isSavedSessionSummary) : null;
+  const legacy = Array.isArray(rawLegacy) ? rawLegacy.filter(isSavedSession) : null;
   if (!legacy) return index || [];
   const moved = legacy.filter((s) => s && typeof s.id === 'string').slice(0, MAX_SAVED_CHATS);
   const known = new Set((index || []).map((s) => s.id));
   const merged = [...(index || []), ...moved.filter((s) => !known.has(s.id)).map(chatSummary)].slice(0, MAX_SAVED_CHATS);
   const surviving = new Set(merged.map((s) => s.id));
-  const items: Record<string, unknown> = { [CHAT_INDEX_KEY]: merged };
+  const items: LocalStorageItems = { [CHAT_INDEX_KEY]: merged };
   for (const chat of moved) if (!known.has(chat.id) && surviving.has(chat.id)) items[chatKey(chat.id)] = chat;
   await localSet(items);
   await localRemove([LEGACY_SESSIONS_KEY]);
@@ -193,15 +256,19 @@ function serializedCache<T>(work: () => Promise<T>): Promise<T> {
 
 interface ModelsCacheEntry {
   timestamp: number;
-  models: string[];
+  models: Array<string>;
 }
 
-type ModelsCache = Record<string, ModelsCacheEntry>;
+interface ModelsCache {
+  [key: string]: ModelsCacheEntry;
+}
 
-type ModelsCtxCache = Record<string, Record<string, number>>;
+interface ModelsCtxCache {
+  [provider: string]: ContextWindowMap;
+}
 
-export function mergeContextWindow(stored: Record<string, number> | undefined, patch: Record<string, number | null> | undefined): Record<string, number> {
-  const out: Record<string, number> = { ...(stored || {}) };
+export function mergeContextWindow(stored: ContextWindowMap | undefined, patch: ContextWindowPatch | undefined): ContextWindowMap {
+  const out: ContextWindowMap = { ...(stored || {}) };
   for (const [key, value] of Object.entries(patch || {})) {
     const n = Number(value);
     if (value !== null && Number.isFinite(n) && n > 0) out[key] = Math.round(n);
@@ -232,8 +299,7 @@ export const DEFAULT_SETTINGS: Settings = {
   customProviders: {},
   temperature: 0.1,
   maxSteps: 250,
-  llmTimeoutMs: 120000,
-  // Ollama defaults to 4096 context tokens and truncates overflow from the front.
+  llmTimeoutMs: 120_000,
   ollamaNumCtx: 8192,
   ollamaNumPredict: 8192,
   actionDelayMs: 1000,
@@ -241,7 +307,7 @@ export const DEFAULT_SETTINGS: Settings = {
   theme: 'system',
   systemInstructions: 'You are Tark, an autonomous web browsing AI agent. Your goal is to help the user complete tasks on the web efficiently and accurately.',
   effortDefault: 'medium',
-  effortAdaptive: true,
+  effortAdaptive: false,
   autoApprove: true,
   modelTier: 'auto',
   screenshots: true,
@@ -250,27 +316,27 @@ export const DEFAULT_SETTINGS: Settings = {
 };
 
 export function sanitizeCustomProviders(raw: unknown): CustomProviders {
-  const source = (raw && typeof raw === 'object') ? (raw as Record<string, unknown>) : {};
+  if (!isJsonObject(raw)) return {};
   const out: CustomProviders = {};
-  for (const [key, value] of Object.entries(source)) {
-    const entry = (value && typeof value === 'object') ? (value as Partial<CustomProvider>) : null;
-    if (!entry) continue;
-    const id = typeof entry.id === 'string' && entry.id ? entry.id : key;
+  for (const [key, value] of Object.entries(raw)) {
+    if (!isJsonObject(value)) continue;
+    const id = typeof value.id === 'string' && value.id ? value.id : key;
     if (!CUSTOM_PROVIDER_ID_PATTERN.test(id)) continue;
-    if ((BUILTIN_PROVIDER_IDS as readonly string[]).includes(id)) continue;
-    if (entry.protocol !== 'openai' && entry.protocol !== 'anthropic') continue;
-    out[id] = {
+    if (BUILTIN_PROVIDER_IDS.includes(id)) continue;
+    if (value.protocol !== 'openai' && value.protocol !== 'anthropic') continue;
+    const item: CustomProvider = {
       id,
-      displayName: typeof entry.displayName === 'string' && entry.displayName.trim() ? entry.displayName.trim() : id,
-      protocol: entry.protocol,
-      baseUrl: typeof entry.baseUrl === 'string' ? entry.baseUrl : '',
-      models: Array.isArray(entry.models) ? entry.models.filter((m): m is string => typeof m === 'string') : [],
-      keyMode: entry.keyMode === 'none' ? 'none' : 'apiKey',
-      ...(typeof entry.llmTimeoutMs === 'number' && entry.llmTimeoutMs > 0 ? { llmTimeoutMs: entry.llmTimeoutMs } : {}),
-      ...(entry.allowInsecureHttp === true ? { allowInsecureHttp: true } : {}),
-      createdAt: typeof entry.createdAt === 'number' ? entry.createdAt : 0,
-      updatedAt: typeof entry.updatedAt === 'number' ? entry.updatedAt : 0
+      displayName: typeof value.displayName === 'string' && value.displayName.trim() ? value.displayName.trim() : id,
+      protocol: value.protocol,
+      baseUrl: typeof value.baseUrl === 'string' ? value.baseUrl : '',
+      models: Array.isArray(value.models) ? value.models.filter((m): m is string => typeof m === 'string') : [],
+      keyMode: value.keyMode === 'none' ? 'none' : 'apiKey',
+      createdAt: typeof value.createdAt === 'number' ? value.createdAt : 0,
+      updatedAt: typeof value.updatedAt === 'number' ? value.updatedAt : 0
     };
+    if (typeof value.llmTimeoutMs === 'number' && value.llmTimeoutMs > 0) item.llmTimeoutMs = value.llmTimeoutMs;
+    if (value.allowInsecureHttp === true) item.allowInsecureHttp = true;
+    out[id] = item;
   }
   return out;
 }
@@ -278,7 +344,7 @@ export function sanitizeCustomProviders(raw: unknown): CustomProviders {
 function resolveStoredProvider(raw: unknown, customProviders: CustomProviders): string {
   const provider = typeof raw === 'string' && raw ? raw : DEFAULT_SETTINGS.provider;
   if (provider === 'agent_router' || provider === 'openai_compatible') return DEFAULT_SETTINGS.provider;
-  if ((BUILTIN_PROVIDER_IDS as readonly string[]).includes(provider)) return provider;
+  if (BUILTIN_PROVIDER_IDS.includes(provider)) return provider;
   if (customProviders[provider]) return provider;
   return DEFAULT_SETTINGS.provider;
 }
@@ -288,7 +354,7 @@ export interface CustomProviderInput {
   displayName?: string;
   protocol: string;
   baseUrl: string;
-  models?: string[];
+  models?: Array<string>;
   apiKey?: string;
   keyMode?: string;
   llmTimeoutMs?: number;
@@ -304,7 +370,7 @@ export async function saveCustomProvider(input: CustomProviderInput): Promise<Sa
   if (!CUSTOM_PROVIDER_ID_PATTERN.test(id)) {
     return { ok: false, error: 'Provider ID must be lowercase letters, digits and dashes, starting with a letter, up to 32 characters.' };
   }
-  if ((BUILTIN_PROVIDER_IDS as readonly string[]).includes(id)) {
+  if (BUILTIN_PROVIDER_IDS.includes(id)) {
     return { ok: false, error: `"${id}" is a built-in provider and cannot be replaced. Choose another ID.` };
   }
   if (input.protocol !== 'openai' && input.protocol !== 'anthropic') {
@@ -322,7 +388,7 @@ export async function saveCustomProvider(input: CustomProviderInput): Promise<Sa
     return { ok: false, error: `Base URL must start with http:// or https:// (got ${parsed.protocol}).` };
   }
 
-  const models: string[] = [];
+  const models: Array<string> = [];
   for (const raw of Array.isArray(input.models) ? input.models : []) {
     if (typeof raw !== 'string') continue;
     const model = raw.trim();
@@ -342,7 +408,7 @@ export async function saveCustomProvider(input: CustomProviderInput): Promise<Sa
     }
 
     const previousConfig = current.providerConfigs?.[id] || {};
-    const originChanged = Boolean(existing) && endpointOriginOf(existing!.baseUrl) !== endpointOriginOf(baseUrl);
+    const originChanged = Boolean(existing && endpointOriginOf(existing.baseUrl) !== endpointOriginOf(baseUrl));
     const keyWillBeCarried = input.keyMode !== 'none'
       && ((typeof input.apiKey === 'string' && input.apiKey.trim() !== '') || (!originChanged && Boolean(previousConfig.apiKey)));
     const allowInsecureHttp = input.allowInsecureHttp === true;
@@ -361,26 +427,27 @@ export async function saveCustomProvider(input: CustomProviderInput): Promise<Sa
       baseUrl,
       models,
       keyMode: input.keyMode === 'none' ? 'none' : 'apiKey',
-      ...(typeof input.llmTimeoutMs === 'number' && input.llmTimeoutMs > 0 ? { llmTimeoutMs: input.llmTimeoutMs } : {}),
-      ...(input.allowInsecureHttp === true ? { allowInsecureHttp: true } : {}),
       createdAt: existing?.createdAt || now,
       updatedAt: now
     };
+    if (typeof input.llmTimeoutMs === 'number' && input.llmTimeoutMs > 0) provider.llmTimeoutMs = input.llmTimeoutMs;
+    if (input.allowInsecureHttp === true) provider.allowInsecureHttp = true;
 
     const customProviders: CustomProviders = { ...(current.customProviders || {}), [id]: provider };
 
     const inputKey = typeof input.apiKey === 'string'
-      ? input.apiKey.trim().replace(/^Bearer\s+/i, '').replace(/^["']|["']$/g, '')
+      ? input.apiKey.trim().replace(/^Bearer\s+/i, '').replaceAll(/^["']|["']$/g, '')
       : undefined;
     const apiKey = originChanged ? '' : (inputKey !== undefined ? inputKey : (previousConfig.apiKey || ''));
+    const nextConfig: ProviderConfig = {
+      baseUrl,
+      apiKey,
+      model: previousConfig.model || ''
+    };
+    if (typeof input.llmTimeoutMs === 'number' && input.llmTimeoutMs > 0) nextConfig.llmTimeoutMs = input.llmTimeoutMs;
     const providerConfigs: ProviderConfigs = {
       ...current.providerConfigs,
-      [id]: {
-        baseUrl,
-        apiKey,
-        model: previousConfig.model || '',
-        ...(typeof input.llmTimeoutMs === 'number' && input.llmTimeoutMs > 0 ? { llmTimeoutMs: input.llmTimeoutMs } : {})
-      }
+      [id]: nextConfig
     };
 
     const settings = await writeSettingsUnlocked({
@@ -393,9 +460,12 @@ export async function saveCustomProvider(input: CustomProviderInput): Promise<Sa
 
 async function readSettingsUnlocked(): Promise<Settings> {
   if (!localArea()) return { ...DEFAULT_SETTINGS };
-  const result = await localGet<{ agent_settings?: Partial<Settings> }>(['agent_settings']);
-  const loaded = { ...(result.agent_settings || {}) };
-  delete (loaded as any).engine;
+  const result = await localGet(['agent_settings']);
+  const rawSettings = result.agent_settings;
+  const loaded: Partial<Settings> = rawSettings && typeof rawSettings === 'object' && !Array.isArray(rawSettings)
+    ? { ...rawSettings }
+    : {};
+  Reflect.deleteProperty(loaded, 'engine');
   if (loaded.maxSteps === 25) {
     loaded.maxSteps = 250;
   }
@@ -439,15 +509,15 @@ async function readSettingsUnlocked(): Promise<Settings> {
     contextWindow: loaded.contextWindow || {},
     screenshots: true
   };
-  delete (settings as any).engine;
-  delete (settings as any).showElementBadges;
-  delete (settings as any).allowExecuteJs;
-  delete (settings as any).allowInsecureHttp;
+  Reflect.deleteProperty(settings, 'engine');
+  Reflect.deleteProperty(settings, 'showElementBadges');
+  Reflect.deleteProperty(settings, 'allowExecuteJs');
+  Reflect.deleteProperty(settings, 'allowInsecureHttp');
   return settings;
 }
 
 async function writeSettingsUnlocked(newSettings: Partial<Settings>): Promise<Settings> {
-  delete (newSettings as any).engine;
+  Reflect.deleteProperty(newSettings, 'engine');
   const current = await readSettingsUnlocked();
   const activeProvider = newSettings.provider || current.provider;
 
@@ -475,10 +545,10 @@ async function writeSettingsUnlocked(newSettings: Partial<Settings>): Promise<Se
     updatedProviderConfigs.nvidia.llmTimeoutMs = newSettings.llmTimeoutMs;
   }
 
-  const activeCfg = (updatedProviderConfigs[activeProvider] || {}) as ProviderConfig;
-  const apiKey = newSettings.apiKey !== undefined ? newSettings.apiKey : activeCfg.apiKey;
-  const baseUrl = newSettings.baseUrl !== undefined ? newSettings.baseUrl : activeCfg.baseUrl;
-  const model = newSettings.model !== undefined ? newSettings.model : activeCfg.model;
+  const activeCfg: Partial<ProviderConfig> = updatedProviderConfigs[activeProvider] || {};
+  const apiKey = (newSettings.apiKey !== undefined ? newSettings.apiKey : activeCfg.apiKey) ?? '';
+  const baseUrl = (newSettings.baseUrl !== undefined ? newSettings.baseUrl : activeCfg.baseUrl) ?? '';
+  const model = (newSettings.model !== undefined ? newSettings.model : activeCfg.model) ?? '';
 
   const updated: Settings = {
     ...current,
@@ -488,10 +558,10 @@ async function writeSettingsUnlocked(newSettings: Partial<Settings>): Promise<Se
     baseUrl,
     model,
     providerConfigs: updatedProviderConfigs,
-    contextWindow: mergeContextWindow(current.contextWindow, newSettings.contextWindow as Record<string, number | null> | undefined),
+    contextWindow: mergeContextWindow(current.contextWindow, newSettings.contextWindow),
     research: normalizeResearch({ ...current.research, ...(newSettings.research || {}) })
   };
-  delete (updated as any).engine;
+  Reflect.deleteProperty(updated, 'engine');
 
   if (activeProvider === 'nvidia' && newSettings.llmTimeoutMs !== undefined) {
     updated.llmTimeoutMs = current.llmTimeoutMs !== undefined ? current.llmTimeoutMs : DEFAULT_SETTINGS.llmTimeoutMs;
@@ -520,22 +590,22 @@ export const Storage = {
     return serializedSettings(() => writeSettingsUnlocked(newSettings));
   },
 
-  async getCachedModels(cacheKey: string): Promise<string[] | null> {
+  async getCachedModels(cacheKey: string): Promise<Array<string> | null> {
     await cacheWrites;
     if (!localArea()) return null;
-    const res = await localGet<{ models_cache?: ModelsCache }>(['models_cache']);
+    const res = await localGet(['models_cache']);
     const entry = (res.models_cache || {})[cacheKey];
-    if (entry && (Date.now() - entry.timestamp < 3600000)) {
+    if (entry && (Date.now() - entry.timestamp < 3_600_000)) {
       return entry.models;
     }
     return null;
   },
 
-  async saveCachedModels(cacheKey: string, models: string[]): Promise<void> {
+  async saveCachedModels(cacheKey: string, models: Array<string>): Promise<void> {
     return serializedCache(async () => {
       if (!localArea()) return;
-      const res = await localGet<{ models_cache?: ModelsCache }>(['models_cache']);
-      const cache = { ...(res.models_cache || {}) };
+      const res = await localGet(['models_cache']);
+      const cache: ModelsCache = { ...(res.models_cache || {}) };
       cache[cacheKey] = {
         timestamp: Date.now(),
         models
@@ -544,18 +614,18 @@ export const Storage = {
     });
   },
 
-  async getCachedContextWindows(provider: string): Promise<Record<string, number> | null> {
+  async getCachedContextWindows(provider: string): Promise<ContextWindowMap | null> {
     await cacheWrites;
     if (!localArea()) return null;
-    const res = await localGet<{ models_ctx_cache?: ModelsCtxCache }>(['models_ctx_cache']);
-    return res?.models_ctx_cache?.[provider] || null;
+    const res = await localGet(['models_ctx_cache']);
+    return res.models_ctx_cache?.[provider] || null;
   },
 
-  async saveCachedContextWindows(provider: string, windows: Record<string, number>): Promise<void> {
+  async saveCachedContextWindows(provider: string, windows: ContextWindowMap): Promise<void> {
     return serializedCache(async () => {
       if (!localArea()) return;
-      const res = await localGet<{ models_ctx_cache?: ModelsCtxCache }>(['models_ctx_cache']);
-      const cache = { ...(res?.models_ctx_cache || {}) };
+      const res = await localGet(['models_ctx_cache']);
+      const cache: ModelsCtxCache = { ...(res.models_ctx_cache || {}) };
       cache[provider] = { ...windows };
       await localSet({ models_ctx_cache: cache });
     });
@@ -564,7 +634,7 @@ export const Storage = {
   async purgeCachedModelsForProvider(providerId: string): Promise<void> {
     return serializedCache(async () => {
       if (!localArea()) return;
-      const res = await localGet<{ models_cache?: ModelsCache; models_ctx_cache?: ModelsCtxCache }>(['models_cache', 'models_ctx_cache']);
+      const res = await localGet(['models_cache', 'models_ctx_cache']);
       const cache = res.models_cache || {};
       const prefix = `${providerId}_`;
       const kept: ModelsCache = {};
@@ -576,7 +646,7 @@ export const Storage = {
         }
         kept[key] = entry;
       }
-      const ctxCache = { ...(res.models_ctx_cache || {}) };
+      const ctxCache: ModelsCtxCache = { ...(res.models_ctx_cache || {}) };
       const ctxRemoved = providerId in ctxCache;
       if (!removed && !ctxRemoved) return;
       if (ctxRemoved) delete ctxCache[providerId];
@@ -612,16 +682,16 @@ export const Storage = {
     return next;
   },
 
-  async getSessions(): Promise<SavedSessionSummary[]> {
+  async getSessions(): Promise<Array<SavedSessionSummary>> {
     return serialized(() => chatIndex());
   },
 
   async getChat(id: string): Promise<SavedSession | null> {
     if (!id) return null;
     await serialized(() => chatIndex());
-    const res = await localGet<Record<string, unknown>>([chatKey(id)]);
-    const chat = res[chatKey(id)] as SavedSession | undefined;
-    return chat && typeof chat === 'object' && chat.id === id ? chat : null;
+    const res = await localGet([chatKey(id)]);
+    const chat = res[chatKey(id)];
+    return isSavedSession(chat) && chat.id === id ? chat : null;
   },
 
   async saveChat(chat: SavedSession): Promise<void> {
@@ -637,7 +707,7 @@ export const Storage = {
     });
   },
 
-  async deleteSession(sessionId: string): Promise<SavedSessionSummary[]> {
+  async deleteSession(sessionId: string): Promise<Array<SavedSessionSummary>> {
     return serialized(async () => {
       const index = await chatIndex();
       const updated = index.filter((s) => s.id !== sessionId);

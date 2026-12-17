@@ -15,7 +15,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { AgentRunner } from '../../src/background/runner/AgentRunner.ts';
-import { fitSnapshot, type RunSnapshot } from '../../src/background/runner/runSnapshot.ts';
+import { fitSnapshot } from '../../src/background/runner/runSnapshot.ts';
+import type { RunSnapshot } from '../../src/background/runner/runSnapshot.ts';
 import { chainBlock } from '../../src/background/mcp/chatChain.ts';
 import { finishEntry } from '../../src/background/mcp/historyEntries.ts';
 import { fakeChrome } from '../helpers/fakeChrome.ts';
@@ -36,13 +37,13 @@ async function runnerWithTurns(t: any, turns: number, answer = 'The page lists 1
     runner.recordEntry({ type: 'user_goal', turn: i, prompt: `Goal ${i}`, timestamp: '10:00', isNewRun: true });
     runner.history.push(finishEntry(answer, '', undefined, 'done'));
   }
-  const asked: string[] = [];
+  const asked: Array<string> = [];
   let reply: (input: string, signal?: AbortSignal) => Promise<string> = async () => 'Summary: the page lists 10 certifications.';
   runner.summarizeChat = async (input: string, signal?: AbortSignal) => { asked.push(input); return reply(input, signal); };
   return { runner, asked, setReply: (fn: typeof reply) => { reply = fn; } };
 }
 
-const rowsOf = (runner: AgentRunner, type: string) => runner.history.filter((r) => r.type === type) as any[];
+const rowsOf = (runner: AgentRunner, type: string) => runner.history.filter((r) => r.type === type) as Array<any>;
 
 test('Compact is refused while a task runs, and when there is no earlier turn', async (t) => {
   const { runner, asked } = await runnerWithTurns(t, 1);
@@ -96,7 +97,7 @@ test('a New chat while the summary is written drops the summary', async (t) => {
   let release!: (text: string) => void;
   setReply(() => new Promise<string>((resolve) => { release = resolve; }));
   const pending = runner.compactChat();
-  await new Promise((r) => setTimeout(r, 5));
+  await new Promise<void>((r) => { setTimeout(r, 5); });
   assert.equal(runner.getState().context.compacting, true, 'the card says it is compacting');
   runner.clearHistory();
   release('A summary of a chat that is gone.');
@@ -109,7 +110,7 @@ test('the meter: 0 when empty, the next request between runs, the last call duri
   const { runner } = await runnerWithTurns(t, 0);
   await runner.refreshContext();
   assert.equal(runner.getState().context.used, 0, 'an empty chat is 0%');
-  assert.equal(runner.getState().context.window, 128000);
+  assert.equal(runner.getState().context.window, 128_000);
   assert.equal(runner.getState().context.windowSource, 'default', 'a cloud model the list named no window for: 128K');
 
   runner.recordEntry({ type: 'user_goal', turn: 1, prompt: 'Goal 1', timestamp: '', isNewRun: true });
@@ -158,7 +159,7 @@ test('the token counts of a task are kept in runStats and in the snapshot', asyn
   assert.equal(runner.getState().context.runTokensIn, 3700);
 
   // Pre-upgrade snapshots without peakCallTokens fall back to lastCall.promptTokens
-  await runner.clearHistory();
+  runner.clearHistory();
   assert.equal(runner.getState().context.lastRunPeak, 0);
 });
 
@@ -184,10 +185,10 @@ test('a Stop while the automatic summary is written cancels it and adds nothing'
   }));
   assert.equal(runner.claimForTask().success, true);
   const pending = (runner as any).autoCompactIfLong();
-  await new Promise((r) => setTimeout(r, 5));
+  await new Promise<void>((r) => { setTimeout(r, 5); });
   assert.equal(runner.stop().success, true, 'the Stop lands on the task being claimed');
   // A summary that is not cancelled would hold the task start forever: give it a moment, not the test's whole timeout.
-  const settled = await Promise.race([pending.then(() => true), new Promise((r) => setTimeout(() => r(false), 500))]);
+  const settled = await Promise.race([pending.then(() => true), new Promise<boolean>((r) => { setTimeout(() => r(false), 500); })]);
   assert.equal(settled, true, 'the task start went on after the Stop');
   runner.releaseTaskClaim();
   assert.equal(sawAbort, true, 'the summary call was cancelled');
@@ -202,10 +203,9 @@ test('COMPACT_CHAT holds the task claim: no Compact while a task is claimed', as
 });
 
 test('the snapshot kept for a worker restart never loses the last chat_compacted row', () => {
-  const history: HistoryEntry[] = [];
+  const history: Array<HistoryEntry> = [];
   const goal = (n: number): HistoryEntry => ({ type: 'user_goal', turn: n, prompt: `Goal ${n}`, timestamp: '', isNewRun: true });
-  history.push(goal(1), finishEntry('a'.repeat(3000)));
-  history.push({ type: 'chat_compacted', summary: 'The summary.', summarizedTurns: 1, timestamp: '' });
+  history.push(goal(1), finishEntry('a'.repeat(3000)), { type: 'chat_compacted', summary: 'The summary.', summarizedTurns: 1, timestamp: '' });
   for (let n = 2; n <= 6; n++) history.push(goal(n), finishEntry(String(n).repeat(3000)));
   const snapshot: RunSnapshot = { status: 'idle', task: 'Goal 6', history, planSteps: [], stepCount: 0, pauseReason: null, stateVersion: 1, savedAt: 0 };
   const fitted = fitSnapshot(snapshot, 9000);
