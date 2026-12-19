@@ -23,6 +23,7 @@ import {
   normalizeEffort,
   ollamaThink,
   oneLevelLower,
+  routineEffortOf,
   readOllamaShow,
   refusedEffortField,
   rememberAnthropicList,
@@ -61,56 +62,77 @@ const NEMOTRON = { provider: 'nvidia', apiKey: 'nvapi-test', model: 'nvidia/nemo
 
 test.beforeEach(() => clearEffortCache());
 
-test('levels: the old xhigh is max, unknown is auto, and a routine step is one level less but never below low', () => {
-  assert.equal(normalizeEffort('xhigh'), 'max');
+test('levels: xhigh is distinct from max, unknown is auto, and a routine step is one level less but never below low', () => {
+  assert.equal(normalizeEffort('xhigh'), 'xhigh');
   assert.equal(normalizeEffort('HIGH'), 'high');
   assert.equal(normalizeEffort('bogus'), 'auto');
   assert.equal(normalizeEffort(undefined), 'auto');
-  assert.equal(oneLevelLower('max'), 'high');
+  assert.equal(oneLevelLower('max'), 'xhigh');
+  assert.equal(oneLevelLower('xhigh'), 'high');
   assert.equal(oneLevelLower('medium'), 'low');
   assert.equal(oneLevelLower('low'), 'low');
   assert.equal(oneLevelLower('off'), 'off');
   assert.equal(oneLevelLower('auto'), 'auto');
+  assert.equal(routineEffortOf('max'), 'medium');
+  assert.equal(routineEffortOf('xhigh'), 'medium');
+  assert.equal(routineEffortOf('high'), 'medium');
+  assert.equal(routineEffortOf('medium'), 'medium');
+  assert.equal(routineEffortOf('low'), 'low');
+  assert.equal(routineEffortOf('off'), 'off');
+  assert.equal(routineEffortOf('auto'), 'auto');
 });
 
-test('a custom endpoint never takes an effort, even with a model name the built-in list knows', () => {
-  const settings = {
+test('custom endpoints and unknown built-in models also expose all effort levels and use their protocol dialect', () => {
+  const openaiCustom = {
     provider: 'my-gw',
-    model: 'gpt-5.5',
+    model: 'custom/model-1',
     customProviders: { 'my-gw': { id: 'my-gw', displayName: 'Gateway', protocol: 'openai', baseUrl: 'https://gw.example/v1', keyMode: 'key', models: [] } }
   } as any;
-  const support = effortSupportOf(settings);
-  assert.equal(support.dialect, 'none');
-  assert.deepEqual(support.levels, ['auto']);
-  assert.match(support.note, /not sent to custom endpoints/);
-  // The built-in "OpenAI compatible" provider pointed at a server Tark does not know is the same.
-  assert.equal(effortSupportOf({ provider: 'openai_compatible', baseUrl: 'http://localhost:8000/v1', model: 'qwen3-32b' }).dialect, 'none');
-  assert.equal(effortSupportOf({ provider: 'openai_compatible', baseUrl: 'https://api.groq.com/openai/v1', model: 'openai/gpt-oss-120b' }).dialect, 'openai', 'Groq is known');
-  assert.equal(effortSupportOf({ provider: 'openai_compatible', model: 'openai/gpt-oss-120b' }).dialect, 'none', 'no base URL: the host is not known, so nothing is assumed');
+  const openaiSupport = effortSupportOf(openaiCustom);
+  assert.equal(openaiSupport.dialect, 'openai');
+  assert.equal(openaiSupport.source, 'custom');
+  assert.deepEqual(openaiSupport.levels, ['auto', 'off', 'low', 'medium', 'high', 'xhigh', 'max']);
+
+  const antCustom = {
+    provider: 'my-ant',
+    model: 'claude-proxy',
+    customProviders: { 'my-ant': { id: 'my-ant', displayName: 'Ant', protocol: 'anthropic', baseUrl: 'https://ant.example/v1', keyMode: 'key', models: [] } }
+  } as any;
+  const antSupport = effortSupportOf(antCustom);
+  assert.equal(antSupport.dialect, 'anthropic-budget');
+  assert.equal(antSupport.source, 'custom');
+  assert.deepEqual(antSupport.levels, ['auto', 'off', 'low', 'medium', 'high', 'xhigh', 'max']);
+
+  assert.equal(effortSupportOf({ provider: 'openai_compatible', baseUrl: 'http://localhost:8000/v1', model: 'qwen3-32b' }).dialect, 'openai');
+  assert.equal(effortSupportOf({ provider: 'openai_compatible', baseUrl: 'https://api.groq.com/openai/v1', model: 'openai/gpt-oss-120b' }).dialect, 'openai');
+  assert.equal(effortSupportOf({ provider: 'openai_compatible', model: 'openai/gpt-oss-120b' }).dialect, 'openai');
 });
 
-test('the built-in list: each provider and model family gets its dialect and the levels it can take', () => {
+test('all models with a reasoning dialect expose all 7 UI effort options while mapping wire values accurately', () => {
   const of = (settings: any) => effortSupportOf(settings);
+  const ALL_SEVEN = ['auto', 'off', 'low', 'medium', 'high', 'xhigh', 'max'];
   assert.equal(of(NEMOTRON).dialect, 'nemotron');
-  assert.deepEqual(of(NEMOTRON).levels, ['auto', 'off', 'low', 'medium', 'high', 'max']);
-  assert.equal(of({ provider: 'nvidia', model: 'meta/llama-3.3-70b-instruct' }).dialect, 'none');
+  assert.deepEqual(of(NEMOTRON).levels, ALL_SEVEN);
+  assert.equal(of({ provider: 'nvidia', model: 'meta/llama-3.3-70b-instruct' }).dialect, 'openai');
   assert.equal(of({ provider: 'nvidia', model: 'openai/gpt-oss-120b' }).dialect, 'openai');
-  assert.deepEqual(of({ provider: 'nvidia', model: 'openai/gpt-oss-120b' }).levels, ['auto', 'low', 'medium', 'high'], 'gpt-oss cannot stop thinking and has nothing above high');
-  assert.equal(of({ provider: 'openai', model: 'gpt-4o-mini' }).dialect, 'none');
-  assert.deepEqual(of({ provider: 'openai', model: 'o3' }).levels, ['auto', 'low', 'medium', 'high']);
-  assert.deepEqual(of({ provider: 'openai', model: 'gpt-5' }).levels, ['auto', 'off', 'low', 'medium', 'high'], 'gpt-5: off is minimal');
-  assert.deepEqual(of({ provider: 'openai', model: 'gpt-5.5' }).levels, ['auto', 'off', 'low', 'medium', 'high', 'max']);
+  assert.deepEqual(of({ provider: 'nvidia', model: 'openai/gpt-oss-120b' }).levels, ALL_SEVEN);
+  assert.deepEqual(of({ provider: 'nvidia', model: 'openai/gpt-oss-120b' }).values, ['low', 'medium', 'high']);
+  assert.equal(of({ provider: 'openai', model: 'gpt-4o-mini' }).dialect, 'openai');
+  assert.deepEqual(of({ provider: 'openai', model: 'o3' }).levels, ALL_SEVEN);
+  assert.deepEqual(of({ provider: 'openai', model: 'gpt-5' }).values, ['minimal', 'low', 'medium', 'high']);
+  assert.deepEqual(of({ provider: 'openai', model: 'gpt-5.5' }).levels, ALL_SEVEN);
   assert.equal(of({ provider: 'anthropic', model: 'claude-sonnet-4-5-20250929' }).dialect, 'anthropic-budget');
   assert.equal(of({ provider: 'anthropic', model: 'claude-opus-5-5' }).dialect, 'anthropic-adaptive');
   assert.equal(of({ provider: 'anthropic', model: 'claude-opus-4-7' }).dialect, 'anthropic-adaptive');
-  assert.equal(of({ provider: 'anthropic', model: 'claude-3-5-sonnet-20241022' }).dialect, 'none');
+  assert.equal(of({ provider: 'anthropic', model: 'claude-3-5-sonnet-20241022' }).dialect, 'anthropic-budget');
   assert.equal(of({ provider: 'gemini', model: 'gemini-2.5-flash' }).dialect, 'gemini-budget');
-  assert.deepEqual(of({ provider: 'gemini', model: 'gemini-2.5-pro' }).levels, ['auto', 'low', 'medium', 'high', 'max'], '2.5 Pro cannot stop thinking');
+  assert.deepEqual(of({ provider: 'gemini', model: 'gemini-2.5-pro' }).levels, ALL_SEVEN);
+  assert.deepEqual(of({ provider: 'gemini', model: 'gemini-2.5-pro' }).values, ['low', 'medium', 'high', 'xhigh', 'max']);
   assert.equal(of({ provider: 'gemini', model: 'gemini-3-pro' }).dialect, 'gemini-level');
-  assert.equal(of({ provider: 'gemini', model: 'gemini-1.5-flash' }).dialect, 'none');
+  assert.equal(of({ provider: 'gemini', model: 'gemini-1.5-flash' }).dialect, 'gemini-budget');
   assert.equal(of({ provider: 'ollama', model: 'gpt-oss:20b' }).dialect, 'ollama-level');
-  assert.equal(of({ provider: 'ollama', model: 'llama3.1:8b' }).dialect, 'none');
-  assert.equal(of({ provider: 'agent_router', model: 'claude-3-5-sonnet' }).dialect, 'none');
+  assert.equal(of({ provider: 'ollama', model: 'llama3.1:8b' }).dialect, 'ollama-bool');
+  assert.equal(of({ provider: 'agent_router', model: 'claude-3-5-sonnet' }).dialect, 'openai');
 });
 
 test('a level maps onto the values a model accepts: same value, else the nearest, max is the strongest, off is none or minimal', () => {
@@ -175,21 +197,33 @@ test('wire: NVIDIA Nemotron gets enable_thinking and a reasoning budget, and its
   assert.equal(auto.effortSent, null);
 });
 
-test('wire: a custom endpoint gets no reasoning field at any level', async (t) => {
-  const sent = spyFetch(t, () => openaiReply());
+test('wire: a custom OpenAI endpoint gets reasoning_effort (both xhigh and max), learns supported values, and falls back cleanly if refused', async (t) => {
+  let calls = 0;
+  const sent = spyFetch(t, () => {
+    calls += 1;
+    if (calls === 2) return jsonResponse({ error: { message: "Invalid value: 'max'. Supported values are: 'low', 'medium', 'high', 'xhigh'." } }, 400);
+    if (calls === 4) return jsonResponse({ error: { message: 'Unsupported parameter: reasoning_effort' } }, 400);
+    return openaiReply();
+  });
   const settings = {
     provider: 'my-gw',
-    model: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+    model: 'custom/reasoner',
     apiKey: 'k',
     customProviders: { 'my-gw': { id: 'my-gw', displayName: 'Gateway', protocol: 'openai', baseUrl: 'https://gw.example/v1', keyMode: 'key', models: [] } }
   } as any;
-  const reply = await callProviderWithTools('my-gw', settings, HISTORY, '', { tools: TOOLS, effort: 'max' });
-  const body = bodyOf(sent[0]);
-  for (const field of ['chat_template_kwargs', 'reasoning_budget', 'reasoning_effort', 'thinking', 'reasoning', 'output_config']) {
-    assert.equal(field in body, false, `no ${field}`);
-  }
-  assert.equal('max_tokens' in body, false);
-  assert.equal(reply.effortSent, null);
+  const replyXHigh = await callProviderWithTools('my-gw', settings, HISTORY, '', { tools: TOOLS, effort: 'xhigh' });
+  assert.equal(bodyOf(sent[0]).reasoning_effort, 'xhigh');
+  assert.equal(replyXHigh.effortSent?.level, 'xhigh');
+
+  const replyMax = await callProviderWithTools('my-gw', settings, HISTORY, '', { tools: TOOLS, effort: 'max' });
+  assert.equal(bodyOf(sent[1]).reasoning_effort, 'max');
+  assert.equal(bodyOf(sent[2]).reasoning_effort, 'xhigh', 'learned Supported values are and retried with xhigh');
+  assert.equal(replyMax.effortSent?.fields.reasoning_effort, 'xhigh');
+
+  const replyFallback = await callProviderWithTools('my-gw', settings, HISTORY, '', { tools: TOOLS, effort: 'high' });
+  assert.equal('reasoning_effort' in bodyOf(sent[4]), false, 'refused effort retried without reasoning_effort');
+  assert.equal(replyFallback.effortSent, null);
+  assert.equal(effortSupportOf(settings).dialect, 'none');
 });
 
 test('wire: OpenAI reasoning models get reasoning_effort, no temperature, and max_completion_tokens', async (t) => {
@@ -204,8 +238,8 @@ test('wire: OpenAI reasoning models get reasoning_effort, no temperature, and ma
   sent.length = 0;
   await callProviderWithTools('openai', { provider: 'openai', apiKey: 'sk', model: 'gpt-4o-mini' }, HISTORY, '', { tools: TOOLS, effort: 'high' });
   const miniBody = bodyOf(sent[0]);
-  assert.equal('reasoning_effort' in miniBody, false, 'a model that cannot reason gets nothing');
-  assert.equal(miniBody.temperature, 0.1);
+  assert.equal(miniBody.reasoning_effort, 'high');
+  assert.equal(miniBody.temperature, 0.1, 'non-reasoner OpenAI model keeps temperature and max_tokens');
 });
 
 test('wire: a 400 that lists the accepted values is learned, the round is sent again with one of them, and later calls use it', async (t) => {
@@ -221,7 +255,8 @@ test('wire: a 400 that lists the accepted values is learned, the round is sent a
   assert.equal(bodyOf(sent[0]).reasoning_effort, 'xhigh');
   assert.equal(bodyOf(sent[1]).reasoning_effort, 'high', 'max is now the strongest accepted value');
   assert.equal(reply.effortSent?.fields.reasoning_effort, 'high');
-  assert.deepEqual(effortSupportOf(settings).levels, ['auto', 'off', 'low', 'medium', 'high']);
+  assert.deepEqual(effortSupportOf(settings).levels, ['auto', 'off', 'low', 'medium', 'high', 'xhigh', 'max']);
+  assert.deepEqual(effortSupportOf(settings).values, ['none', 'low', 'medium', 'high']);
 });
 
 test('wire: a 400 that refuses the field sends the round again without it, and the model never gets it again', async (t) => {
@@ -271,11 +306,11 @@ test('wire: Ollama gets think from /api/show, and a model that refuses it gets t
   assert.equal(old.effortSent, null);
 });
 
-test('an Ollama model that only switches thinking offers Auto, Off and Medium: four levels sending think:true would be a lie', async (t) => {
+test('all UI levels are shown for Ollama on/off models while keeping off=false and thinking=true on the wire', async (t) => {
   spyFetch(t, () => jsonResponse({ capabilities: ['completion', 'tools', 'thinking'], thinking: { values: [true, false] } }));
   const support = await resolveEffortSupport({ provider: 'ollama', model: 'qwen3:8b' });
   assert.equal(support.dialect, 'ollama-bool');
-  assert.deepEqual(support.levels, ['auto', 'off', 'medium']);
+  assert.deepEqual(support.levels, ['auto', 'off', 'low', 'medium', 'high', 'xhigh', 'max']);
 });
 
 test('discovery: Ollama /api/show thinking.values decides the dialect and the levels', async () => {
@@ -299,7 +334,8 @@ test('discovery: OpenRouter, Gemini and Anthropic model lists say which models r
     { id: 'deepseek/r1', supported_parameters: ['tools', 'reasoning'], reasoning: { supported_efforts: ['low', 'medium', 'high'] } }
   ]);
   assert.equal(effortSupportOf({ provider: 'openrouter', model: 'meta/llama-3' }).dialect, 'none');
-  assert.deepEqual(effortSupportOf({ provider: 'openrouter', model: 'deepseek/r1' }).levels, ['auto', 'low', 'medium', 'high']);
+  assert.deepEqual(effortSupportOf({ provider: 'openrouter', model: 'deepseek/r1' }).levels, ['auto', 'off', 'low', 'medium', 'high', 'xhigh', 'max']);
+  assert.deepEqual(effortSupportOf({ provider: 'openrouter', model: 'deepseek/r1' }).values, ['low', 'medium', 'high']);
 
   rememberGeminiList({ provider: 'gemini' }, [{ name: 'models/gemini-2.5-flash', thinking: true }, { name: 'models/gemini-2.0-flash', thinking: false }]);
   assert.equal(effortSupportOf({ provider: 'gemini', model: 'gemini-2.5-flash' }).source, 'endpoint');
@@ -312,7 +348,8 @@ test('discovery: OpenRouter, Gemini and Anthropic model lists say which models r
   ]);
   const adaptive = effortSupportOf({ provider: 'anthropic', model: 'claude-x-adaptive' });
   assert.equal(adaptive.dialect, 'anthropic-adaptive');
-  assert.deepEqual(adaptive.levels, ['auto', 'off', 'low', 'high', 'max'], 'only the effort values the model lists, plus off (thinking disabled)');
+  assert.deepEqual(adaptive.levels, ['auto', 'off', 'low', 'medium', 'high', 'xhigh', 'max']);
+  assert.deepEqual(adaptive.values, ['none', 'low', 'high', 'max'], 'only the effort values the model lists, plus none for off');
   assert.equal(effortSupportOf({ provider: 'anthropic', model: 'claude-x-budget' }).dialect, 'anthropic-budget');
   assert.equal(effortSupportOf({ provider: 'anthropic', model: 'claude-x-plain' }).dialect, 'none');
 });
@@ -327,12 +364,13 @@ test('discovery: the OpenRouter model fetch records reasoning support on the way
 test('learnValuesFromError reads the NIM wording and ignores a text without a list', () => {
   const settings = { provider: 'nvidia', model: 'x/y' };
   assert.equal(learnValuesFromError(settings, 'openai', 'unknown variant `zzz`, expected one of `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`', 'zzz'), true);
-  assert.deepEqual(effortSupportOf(settings).levels, ['auto', 'off', 'low', 'medium', 'high', 'max']);
+  assert.deepEqual(effortSupportOf(settings).levels, ['auto', 'off', 'low', 'medium', 'high', 'xhigh', 'max']);
+  assert.deepEqual(effortSupportOf(settings).values, ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
   assert.equal(learnValuesFromError(settings, 'openai', 'Unsupported parameter(s): `reasoning_effort`', 'low'), false);
   // An "expected one of" about another field (tool_choice) is not the model's effort values.
   const other = { provider: 'nvidia', model: 'x/z' };
   assert.equal(learnValuesFromError(other, 'openai', 'tool_choice: unknown variant `any`, expected one of `none`, `auto`', 'low'), false);
-  assert.equal(effortSupportOf(other).source, 'none');
+  assert.equal(effortSupportOf(other).source, 'registry');
 });
 
 test('wire: Gemini gets generationConfig.thinkingConfig', async (t) => {
@@ -383,6 +421,10 @@ test('wire: a level the model does not offer is sent as the nearest one it does 
   ));
   await callProviderWithTools('gemini', { provider: 'gemini', apiKey: 'AIza', model: 'gemini-2.5-pro' }, HISTORY, '', { tools: TOOLS, effort: 'off' });
   assert.deepEqual(objOf(bodyOf(sent[0]).generationConfig).thinkingConfig, { thinkingBudget: 1024 }, 'never thinkingBudget 0, which 2.5 Pro refuses');
+  // Even after Gemini model list discovery populates endpoint capabilities, 2.5 Pro must still avoid 0.
+  rememberGeminiList({ provider: 'gemini' }, [{ name: 'models/gemini-2.5-pro', thinking: true }]);
+  await callProviderWithTools('gemini', { provider: 'gemini', apiKey: 'AIza', model: 'gemini-2.5-pro' }, HISTORY, '', { tools: TOOLS, effort: 'off' });
+  assert.deepEqual(objOf(bodyOf(sent[1]).generationConfig).thinkingConfig, { thinkingBudget: 1024 });
 });
 
 test('wire: Gemini that refuses the thinkingConfig gets the round again without it', async (t) => {
@@ -505,4 +547,32 @@ test('incidental 400 mentioning thinking does not disable effort, and refused ef
   assert.equal(effortSupportOf(NEMOTRON).source, 'registry');
   await callProviderWithTools('nvidia', NEMOTRON, HISTORY, '', { tools: TOOLS, effort: 'high' });
   assert.equal('reasoning_budget' in bodyOf(sent.at(-1)), true);
+});
+
+test('wire: custom Anthropic endpoint learns accepted adaptive effort values and falls back cleanly if refused', async (t) => {
+  let calls = 0;
+  const sent = spyFetch(t, () => {
+    calls += 1;
+    if (calls === 1) return jsonResponse({ error: { message: 'unknown variant `max`, expected one of `low`, `medium`, `high`' } }, 400);
+    if (calls === 3) return jsonResponse({ error: { message: 'Unsupported parameter: `thinking`' } }, 400);
+    return new Response(JSON.stringify({ content: [{ type: 'text', text: 'ok' }], usage: { input_tokens: 4, output_tokens: 2 } }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' }
+    });
+  });
+  const settings = {
+    provider: 'my-ant',
+    model: 'claude-opus-4-7',
+    customProviders: { 'my-ant': { id: 'my-ant', displayName: 'Ant Proxy', protocol: 'anthropic', baseUrl: 'https://ant.example/v1', keyMode: 'none', models: [] } }
+  } as any;
+
+  const learnedReply = await callProviderWithTools('my-ant', settings, HISTORY, '', { tools: TOOLS, effort: 'max' });
+  assert.equal(objOf(bodyOf(sent[0]).output_config).effort, 'max');
+  assert.equal(objOf(bodyOf(sent[1]).output_config).effort, 'high');
+  assert.equal(learnedReply.effortSent?.level, 'max');
+
+  const refusedReply = await callProviderWithTools('my-ant', settings, HISTORY, '', { tools: TOOLS, effort: 'medium' });
+  assert.equal('thinking' in bodyOf(sent[3]), false);
+  assert.equal(refusedReply.effortSent, null);
+  assert.equal(effortSupportOf(settings).dialect, 'none');
 });

@@ -360,7 +360,7 @@ test('a wait waits for the time the model asked for, and the clock is the one of
   runtime.clock.sleep = async (ms: number) => { slept.push(ms); };
   const result = await server.callTool('wait', { amount: 3 });
   assert.equal(result.isError, undefined);
-  assert.deepEqual(slept, [3000], 'three seconds is three thousand milliseconds');
+  assert.equal(slept.reduce((a, b) => a + b, 0), 3000, 'three seconds is three thousand milliseconds');
   assert.match(textOf(result), /Waited 3s/);
 });
 
@@ -370,7 +370,7 @@ test('a wait goes through the dispatcher, so its 1 to 30 s clamp applies to a hu
   runtime.clock.sleep = async (ms: number) => { slept.push(ms); };
   const result = await server.callTool('wait', { amount: 600 });
   assert.equal(result.isError, undefined, result.text);
-  assert.deepEqual(slept, [30_000], 'the dispatcher clamps the wait at 30 s');
+  assert.equal(slept.reduce((a, b) => a + b, 0), 30_000, 'the dispatcher clamps the wait at 30 s');
   assert.match(textOf(result), /Waited 30s/, 'the answer says what really waited');
   assert.doesNotMatch(textOf(result), /600/, 'and never claims the clamped amount');
 });
@@ -708,6 +708,16 @@ test('observationLine: a quiet action says nothing in view changed, and gives no
   const line = observationLine(effect({ focus: null }));
   assert.equal(line, 'Observation: nothing in view changed; focus unchanged; url unchanged');
   assert.doesNotMatch(line, /success|worked|failed/i);
+
+  const nonEdit = observationLine(effect({ focus: { label: 'button "Run"', editable: false, caretLine: null, text: null } }));
+  assert.equal(nonEdit, 'Observation: nothing in view changed; focus unchanged (on "button "Run"", not editable); url unchanged');
+
+  const iframeFocus = observationLine(effect({ focus: { label: 'iframe "Frame"', editable: null, caretLine: null, text: null } }));
+  assert.equal(iframeFocus, 'Observation: nothing in view changed; focus unchanged (on "iframe "Frame""); url unchanged');
+
+  const selected = observationLine(effect({ selectionChanged: true }));
+  assert.match(selected, /^Observation: focus still on "textbox "Code cell 14 editor"".*; selection changed; text in view unchanged/);
+  assert.doesNotMatch(selected, /nothing in view changed/);
 });
 
 test('observationLine: focus, caret line, the text diff, scroll of a container and the url are stated as facts', () => {
@@ -1227,6 +1237,14 @@ test('wait on a background tab falls back to pagePreview text when updated, hand
 
     const submitType = await server.callTool('type', { text: 'query', submit: true });
     assert.ok(submitType.image, 'submit:true type still attaches a screenshot when the view changes');
+  }
+
+  // 5. Silent type failure (no textChanged in view AND field does not hold typed text) forces a fresh screenshot
+  {
+    const { server } = withProbe(t, effect({ textChanged: false, textHash: 'h-unchanged', focus: { label: 'Code editor', editable: true, caretLine: '', text: 'class Solution:\n    pass' } }));
+    server.setScreenshotDeps(screenshotStub());
+    const silentFail = await server.callTool('type', { text: 'class Solution:\n    return 1' });
+    assert.ok(silentFail.image, 'silent type failure must attach a screenshot so the model sees the real editor');
   }
 });
 

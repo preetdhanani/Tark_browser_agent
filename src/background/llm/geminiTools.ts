@@ -9,6 +9,7 @@ import type { EffortLevel, EffortSupport } from './effort.ts';
 import { assertSecureEndpointTransport, watchFetch } from './factory.ts';
 import { DEFAULT_MAX_TOKENS, baseUrlOf, endpointOriginOf, getApiKey, maxTokensOf } from './settings.ts';
 import { readGeminiStream } from './stream.ts';
+import type { StreamStage, StreamToolCall } from './stream.ts';
 import type { CompletionOptions, LlmSettings, TokenUsage } from './types.ts';
 
 interface ContentPart {
@@ -22,6 +23,7 @@ type MessageContent = string | Array<ContentPart> | null | undefined;
 interface ToolCallInput {
   id?: string;
   function?: { name?: string; arguments?: string | JsonObject };
+  thoughtSignature?: string;
 }
 
 interface ToolMessage {
@@ -51,7 +53,7 @@ interface EffortSentInfo {
 
 interface GeminiToolResult {
   text?: string;
-  tool_calls?: Array<{ id: string; function: { name: string; arguments: string } }>;
+  tool_calls?: Array<StreamToolCall>;
   reasoning?: string;
   effortSent?: EffortSentInfo | null;
   usage?: TokenUsage;
@@ -62,7 +64,7 @@ interface GeminiToolResult {
 type GeminiPart =
   | { text: string }
   | { inlineData: { mimeType: string; data: string } }
-  | { functionCall: { name: string; args: JsonObject } }
+  | { functionCall: { name: string; args: JsonObject }; thoughtSignature?: string }
   | { functionResponse: { name: string; response: { result: string } } };
 
 interface GeminiContent {
@@ -189,12 +191,15 @@ export function toGeminiContentsPayload(messages: Array<ToolMessage>): GeminiCon
       for (const tc of calls) {
         if (!tc?.function?.name) continue;
         if (tc.id) callNames.set(tc.id, tc.function.name);
-        parts.push({
-          functionCall: {
-            name: tc.function.name,
-            args: parseJsonObject(tc.function.arguments)
-          }
-        });
+        const fnCall = {
+          name: tc.function.name,
+          args: parseJsonObject(tc.function.arguments)
+        };
+        parts.push(
+          tc.thoughtSignature
+            ? { functionCall: fnCall, thoughtSignature: tc.thoughtSignature }
+            : { functionCall: fnCall }
+        );
       }
       if (parts.length === 0) parts.push({ text: '' });
       contents.push({ role: 'model', parts });
@@ -230,7 +235,8 @@ export async function callGeminiWithTools(
   signal: AbortSignal,
   effort: EffortContext | null,
   thinkingConfig: CompletionOptions['thinkingConfig'] | undefined,
-  onActivity?: () => void
+  onActivity?: () => void,
+  onStage?: (stage: StreamStage) => void
 ): Promise<GeminiToolResult> {
   const apiKey = getApiKey(settings, 'gemini');
   const configuredBase = (baseUrlOf(settings) || settings.providerConfigs?.gemini?.baseUrl || '').trim().replace(/\/+$/, '');
@@ -333,7 +339,7 @@ export async function callGeminiWithTools(
     });
   }
 
-  const parsed = await readGeminiStream(response, onActivity);
+  const parsed = await readGeminiStream(response, onActivity, onStage);
   watch.recordBody(parsed.raw, response.status);
   const usage = parsed.usage;
   const finish: Pick<GeminiToolResult, 'finishReason' | 'rawFinishReason'> = {};

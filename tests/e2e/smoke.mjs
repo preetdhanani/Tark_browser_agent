@@ -58,7 +58,7 @@
  *         node smoke.mjs --prompt="..."            one run of your own on a real site (--start-url=)
  *         node smoke.mjs --help                    the options
  *   --build   runs `npm run build` first (a child process this script owns), so dist/ is fresh.
- *   --effort=<level>  the effort every task starts with (auto, off, low, medium, high, max;
+ *   --effort=<level>  the effort every task starts with (auto, off, low, medium, high, xhigh, max;
  *             default medium): the model's reasoning level, checked on the wire for every call.
  *
  * Needs Chromium (branded Chrome ignores --load-extension) at CHROMIUM_PATH, default
@@ -128,7 +128,7 @@ const TASK_TIMEOUT_MS = Number(args.timeout || 6 * 60 * 1000);
 const MAX_STEPS = Number(args['max-steps'] || 60);
 // The effort every task starts with: the model's reasoning level (llm/effort.ts), sent in the
 // provider's own field. --effort=low|high|... compares how hard the model thinks on the same tasks.
-const EFFORT_LEVELS = ['auto', 'off', 'low', 'medium', 'high', 'max'];
+const EFFORT_LEVELS = ['auto', 'off', 'low', 'medium', 'high', 'xhigh', 'max'];
 const EFFORT = args.effort || 'medium';
 const POLL_MS = 250;
 // How long a run may stand paused with no hold the harness can answer, before it is stopped.
@@ -1163,9 +1163,9 @@ async function openPanelAsPage(ctx, tabId, scheme = 'light') {
 function effortWireProblems(calls, { provider, model, effort }) {
   if (effort === 'auto' || calls.length === 0) return [];
   const problems = [];
-  const lower = { max: 'high', high: 'medium', medium: 'low', low: 'low', off: 'off' };
+  const lower = { max: 'medium', xhigh: 'medium', high: 'medium', medium: 'medium', low: 'low', off: 'off' };
   if (provider === 'nvidia' && /nemotron/i.test(model)) {
-    const budget = { low: 1024, medium: 4096, high: 12_000, max: 24_000 };
+    const budget = { low: 1024, medium: 4096, high: 12_000, xhigh: 18_000, max: 24_000 };
     calls.forEach((call, i) => {
       const fields = call.effort || {};
       if (effort === 'off') {

@@ -125,14 +125,20 @@ test('picking a listed model closes the custom field and saves the pick', async 
   assert.deepEqual(savedModel(), { top: 'test-model-2', provider: 'test-model-2' });
 });
 
-test('changing the default effort in Settings updates the composer', async () => {
+test('changing the default effort in Settings updates the composer, including xhigh and max', async () => {
   await freshSettings();
   const select = getEl('effortDefaultSelect');
-  select.value = 'high';
+  select.value = 'xhigh';
   await select.dispatchEvent('change');
   await settle();
-  assert.equal(getEl('btnEffort').textContent, 'High');
-  assert.equal(storage.data.agent_settings.effortDefault, 'high');
+  assert.equal(getEl('btnEffort').textContent, 'XHigh');
+  assert.equal(storage.data.agent_settings.effortDefault, 'xhigh');
+
+  select.value = 'max';
+  await select.dispatchEvent('change');
+  await settle();
+  assert.equal(getEl('btnEffort').textContent, 'Max');
+  assert.equal(storage.data.agent_settings.effortDefault, 'max');
 });
 
 test('typing in the model search does not re-ask effort and context window for the same model', async () => {

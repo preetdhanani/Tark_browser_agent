@@ -14,23 +14,22 @@ import type { ToolDefinition, ToolReply } from '../llm/index.ts';
 import { stepKey } from './progress.ts';
 import { recordFields, toolArguments } from './modelTransport.ts';
 
+export interface ToolCall {
+  id: string;
+  function: { name: string; arguments: string };
+  thoughtSignature?: string;
+}
+
 export interface Message {
   role: 'user' | 'assistant' | 'system' | 'tool';
 
   content: string | Array<ContentBlock>;
   tool_call_id?: string;
-  tool_calls?: Array<{
-    id: string;
-    function: { name: string; arguments: string };
-  }>;
+  tool_calls?: Array<ToolCall>;
 
+  reasoning_content?: string;
   reasoning_details?: Array<JsonValue>;
   thinkingBlocks?: Array<AnthropicThinkingBlock>;
-}
-
-export interface ToolCall {
-  id: string;
-  function: { name: string; arguments: string };
 }
 
 export interface CallUsage {
@@ -60,6 +59,7 @@ export const RUN_STATE_PREFIX = '[Run state]';
 
 export const COMPACT_AT = 12;
 export const COMPACT_KEEP = 6;
+export const SOFT_BUDGET_CAP_TOKENS = 24_000;
 
 const COMPACT_MIN_CHARS = 1000;
 
@@ -93,11 +93,38 @@ export function messageSummary(message: Message): MessageSummary {
 
 export const KEPT_PICTURES = 2;
 
+export const KEPT_REASONING_ROUNDS = 3;
+
+export const MAX_REPLAY_REASONING_CHARS = 16_000;
+
 export const TRIMMED_PICTURE_TEXT = '[an earlier picture of the page was removed to keep the context small]';
 
 export const TRIMMED_STEPS_NOTE = "[earlier steps in this run were trimmed to fit the model's context window]";
 
 export const UNSEEN_PICTURE_TEXT = '[a picture of the page was taken, but this model cannot see pictures]';
+
+export function capReplayReasoning(text: string): string {
+  const trimmed = String(text ?? '').trim();
+  if (trimmed.length <= MAX_REPLAY_REASONING_CHARS) return trimmed;
+  const sep = '\n[...]\n';
+  const headLen = 2000;
+  const tailLen = MAX_REPLAY_REASONING_CHARS - headLen - sep.length;
+  return `${trimmed.slice(0, headLen)}${sep}${trimmed.slice(trimmed.length - tailLen)}`;
+}
+
+export function trimReasoning(history: Array<Message>, keepRounds = KEPT_REASONING_ROUNDS): Array<Message> {
+  const keep = Math.max(0, keepRounds);
+  const withReasoning = history.filter(
+    (m) => m.role === 'assistant' && typeof m.reasoning_content === 'string' && m.reasoning_content.length > 0
+  );
+  if (withReasoning.length <= keep) return history;
+  const dropped = new Set(withReasoning.slice(0, withReasoning.length - keep));
+  return history.map((message) => {
+    if (!dropped.has(message)) return message;
+    const { reasoning_content: _dropped, ...rest } = message;
+    return rest;
+  });
+}
 
 export function pictureBlocks(pictures: Array<ImageContent>, space: CoordinateSpace = 'pixels'): Array<ContentBlock> {
   const blocks: Array<ContentBlock> = [];
@@ -245,14 +272,15 @@ function dropOldestRounds(
 }
 
 export function shrinkHistoryOnOverflow(history: Array<Message>, tools: Array<ToolDef>, windowTokens?: number): Array<Message> {
-  const actual = estimatePromptTokens(history, tools);
+  const stripped = trimReasoning(history, 0);
+  const actual = estimatePromptTokens(stripped, tools);
   const baseWindow = typeof windowTokens === 'number' && windowTokens > 0 ? Math.min(windowTokens, actual) : actual;
   const halvedBudget = Math.max(4096, Math.floor(baseWindow / 2));
-  const fitted = fitHistoryToBudget(history, tools, halvedBudget);
+  const fitted = fitHistoryToBudget(stripped, tools, halvedBudget);
   if (fitted.history.length < history.length || JSON.stringify(fitted.history).length < JSON.stringify(history).length) {
     return fitted.history;
   }
-  const dropped = dropOldestRounds(history, 1, () => false).history;
+  const dropped = dropOldestRounds(stripped, 1, () => false).history;
   if (dropped.length < history.length || JSON.stringify(dropped).length < JSON.stringify(history).length) {
     return dropped;
   }
@@ -275,10 +303,10 @@ export function fitHistoryToBudget(
   tools: Array<ToolDef>,
   windowTokens?: number
 ): FitHistoryResult {
-  const pic2 = trimPictures(history, KEPT_PICTURES);
+  const pic2 = trimReasoning(trimPictures(history, KEPT_PICTURES), KEPT_REASONING_ROUNDS);
   const hasWindow = typeof windowTokens === 'number' && Number.isFinite(windowTokens) && windowTokens > 0;
   if (hasWindow) {
-    const softBudget = Math.max(4096, Math.floor(windowTokens * 0.5));
+    const softBudget = Math.min(SOFT_BUDGET_CAP_TOKENS, Math.max(4096, Math.floor(windowTokens * 0.5)));
     if (estimatePromptTokens(pic2, tools) <= softBudget) {
       return { history: pic2, compacted: new Set<string>(), droppedRounds: 0, keptPictures: KEPT_PICTURES };
     }
@@ -296,7 +324,7 @@ export function fitHistoryToBudget(
   if (fits(tight.history)) {
     return { history: tight.history, compacted: tight.compacted, droppedRounds: 0, keptPictures: KEPT_PICTURES };
   }
-  const pic1 = compactToolResults(trimPictures(history, 1), 3, 2);
+  const pic1 = compactToolResults(trimReasoning(trimPictures(history, 1), 1), 3, 2);
   if (fits(pic1.history)) {
     return { history: pic1.history, compacted: pic1.compacted, droppedRounds: 0, keptPictures: 1 };
   }
@@ -304,7 +332,7 @@ export function fitHistoryToBudget(
   if (fits(stage3.history)) {
     return { history: stage3.history, compacted: pic1.compacted, droppedRounds: stage3.dropped, keptPictures: 1 };
   }
-  const pic0 = compactToolResults(trimPictures(history, 0), 2, 1);
+  const pic0 = compactToolResults(trimReasoning(trimPictures(history, 0), 0), 2, 1);
   const stage4 = dropOldestRounds(pic0.history, 1, fits);
   return { history: stage4.history, compacted: pic0.compacted, droppedRounds: stage4.dropped, keptPictures: 0 };
 }
@@ -393,7 +421,7 @@ STARTING CONTEXT (see [Run state] at the end for the current active tab, URL, an
 - Page title: ${p.title ? `\n${untrustedTitle(p.url, p.title)}` : ''}
 
 RULES (MANDATORY):
-1. PLAN FIRST: Inspect the attached opening screenshot and page context first, then call update_plan with a concise plan grounded in what is visible on screen before ANY other tool for all interactive, multi-step, search/filter, or open-ended tasks.
+1. PLAN FIRST: Inspect the attached opening screenshot and page context first, then call update_plan with a concise plan grounded in what is visible on screen ${p.autoApprovePlan ? '(you may call update_plan alongside your first read_page or action in the same turn) ' : 'before ANY other tool '}for all interactive, multi-step, search/filter, or open-ended tasks.
    - Only trivial single-step reads, one direct click, or chat-memory answers from earlier turns may skip planning
    - Complex, open-ended, or multi-step tasks: MUST call update_plan first
 ${p.autoApprovePlan ? '' : '   - MANUAL APPROVAL IS ON: call update_plan before any other tool even for a simple task; the user must approve the plan before you act.'}
@@ -412,6 +440,7 @@ ${p.autoApprovePlan ? '' : '   - MANUAL APPROVAL IS ON: call update_plan before 
    - If answer is on current page: call read_page, then finish. A long page comes in parts: the
      result says "part i of M"; read the next part with read_page {part: i+1}
    - If action needed: call click/type/scroll/open_tab/navigate, then continue
+   - When you already have element IDs on the current page, you can chain non-navigating actions in one turn (for example, type into an editor and click Run or Submit together) instead of spending separate turns
    - TABS: When you are working on a page (editor, form, scroll position, results list) and need
      to check another page, call open_tab instead of navigate so the main tab stays open and
      untouched. Keep at most 1 main tab + 1 temporary working tab for repeated or multi-item tasks:
@@ -484,8 +513,7 @@ ${p.autoApprovePlan ? '' : '   - MANUAL APPROVAL IS ON: call update_plan before 
    - Never repeat an action whose Observation showed no change: choose another tool or approach
    - After triggering a submission or async action, if wait reports no change, check the page
      with read_page or take_screenshot instead of repeating wait
-   - For code editors and text areas use the keyboard: click inside once, press_key select_all,
-     then type without element_id; press_key runs keys like Shift+Enter
+   - For code editors and text areas, call type with element_id and mode="replace" (default) to focus, select all, and replace in one step; if the editor has no element_id, click inside once then call type without element_id. Use press_key for shortcuts like Shift+Enter
 
 9. THINK BEFORE EACH STEP:
    - Every request ends with a [Run state]: the goal, the plan, what you saved, and how many steps

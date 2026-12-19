@@ -14,13 +14,17 @@ export class OllamaParseError extends Error {
   }
 }
 
+export type StreamStage = 'thinking' | 'answering' | 'tool';
+
 export interface StreamToolCall {
   id: string;
   function: { name: string; arguments: string };
+  thoughtSignature?: string;
 }
 
 export interface OpenAiStreamResult {
   content: string;
+  model?: string;
   reasoning?: string;
   reasoningDetails?: Array<JsonValue>;
   toolCalls: Array<StreamToolCall>;
@@ -289,8 +293,9 @@ function readAnthropicContentBlocks(rawList: Array<JsonValue>): Array<ContentBlo
   return blocks;
 }
 
-export async function readOpenAiStream(response: Response, touch?: () => void): Promise<OpenAiStreamResult> {
+export async function readOpenAiStream(response: Response, touch?: () => void, onStage?: (stage: StreamStage) => void): Promise<OpenAiStreamResult> {
   let content = '';
+  let resolvedModel: string | undefined;
   let reasoning = '';
   const reasoningDetails: Array<JsonValue> = [];
   const toolMap = new Map<number, { id: string; name: string; arguments: string }>();
@@ -307,6 +312,8 @@ export async function readOpenAiStream(response: Response, touch?: () => void): 
       streamError = readErrorMessage(chunk.error);
       return;
     }
+    const chunkModel = readJsonString(chunk, 'model');
+    if (chunkModel) resolvedModel = chunkModel;
     const chunkUsage = usageOfOpenAI(chunk);
     if (chunkUsage) usage = chunkUsage;
     const choice = Array.isArray(chunk.choices) && isJsonObject(chunk.choices[0]) ? chunk.choices[0] : null;
@@ -315,12 +322,24 @@ export async function readOpenAiStream(response: Response, touch?: () => void): 
     if (choiceFinish !== undefined) finishReason = choiceFinish;
     const delta = isJsonObject(choice.delta) ? choice.delta : (isJsonObject(choice.message) ? choice.message : null);
     if (!delta) return;
-    if (typeof delta.content === 'string') content += delta.content;
-    else if (Array.isArray(delta.content)) content += textValueOfOpenAiContent(delta.content);
+    let deltaText = '';
+    if (typeof delta.content === 'string') deltaText = delta.content;
+    else if (Array.isArray(delta.content)) deltaText = textValueOfOpenAiContent(delta.content);
+    if (deltaText.length > 0) {
+      content += deltaText;
+      onStage?.('answering');
+    }
     const thought = readJsonString(delta, 'reasoning_content') ?? readJsonString(delta, 'reasoning');
-    if (thought) reasoning += thought;
-    if (Array.isArray(delta.reasoning_details)) reasoningDetails.push(...delta.reasoning_details);
-    if (Array.isArray(delta.tool_calls)) {
+    if (thought && thought.length > 0) {
+      reasoning += thought;
+      onStage?.('thinking');
+    }
+    if (Array.isArray(delta.reasoning_details) && delta.reasoning_details.length > 0) {
+      reasoningDetails.push(...delta.reasoning_details);
+      onStage?.('thinking');
+    }
+    if (Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0) {
+      onStage?.('tool');
       for (let i = 0; i < delta.tool_calls.length; i++) {
         const tc = delta.tool_calls[i];
         if (!isJsonObject(tc)) continue;
@@ -375,6 +394,8 @@ export async function readOpenAiStream(response: Response, touch?: () => void): 
       }
     }
     const result: OpenAiStreamResult = { content: msgContent, toolCalls, usage: usageOfOpenAI(data), raw };
+    const dataModel = readJsonString(data, 'model');
+    if (dataModel) result.model = dataModel;
     if (thought) result.reasoning = thought;
     if (msg && Array.isArray(msg.reasoning_details) && msg.reasoning_details.length) result.reasoningDetails = msg.reasoning_details;
     const choiceFinish = choice ? readJsonString(choice, 'finish_reason') : undefined;
@@ -398,6 +419,7 @@ export async function readOpenAiStream(response: Response, touch?: () => void): 
     }));
 
   const result: OpenAiStreamResult = { content, toolCalls, raw };
+  if (resolvedModel) result.model = resolvedModel;
   if (reasoning) result.reasoning = reasoning;
   if (reasoningDetails.length) result.reasoningDetails = reasoningDetails;
   if (usage) result.usage = usage;
@@ -409,7 +431,7 @@ function validAnthropicThinkingBlocks(blocks: Array<AnthropicThinkingBlock>): Ar
   return blocks.filter((b) => (b.type === 'redacted_thinking' ? b.data.length > 0 : b.signature.length > 0));
 }
 
-export async function readAnthropicStream(response: Response, touch?: () => void): Promise<AnthropicStreamResult> {
+export async function readAnthropicStream(response: Response, touch?: () => void, onStage?: (stage: StreamStage) => void): Promise<AnthropicStreamResult> {
   let text = '';
   let thinking = '';
   const thinkingBlocksMap = new Map<number, AnthropicThinkingBlock>();
@@ -450,18 +472,24 @@ export async function readAnthropicStream(response: Response, touch?: () => void
       const blockType = block ? readJsonString(block, 'type') : undefined;
       if (block && blockType === 'text') {
         const blockText = readJsonString(block, 'text');
-        if (blockText !== undefined) text += blockText;
+        if (blockText !== undefined && blockText.length > 0) {
+          text += blockText;
+          onStage?.('answering');
+        }
       } else if (block && blockType === 'thinking') {
+        onStage?.('thinking');
         const initialThinking = readJsonString(block, 'thinking') ?? '';
         const initialSignature = readJsonString(block, 'signature') ?? '';
         thinkingBlocksMap.set(idx, { type: 'thinking', thinking: initialThinking, signature: initialSignature });
         thinking += initialThinking;
       } else if (block && blockType === 'redacted_thinking') {
+        onStage?.('thinking');
         const data = readJsonString(block, 'data');
         if (data !== undefined) thinkingBlocksMap.set(idx, { type: 'redacted_thinking', data });
       } else if (block && blockType === 'tool_use') {
         const name = readJsonString(block, 'name');
         if (name !== undefined) {
+          onStage?.('tool');
           const initialJson = isJsonObject(block.input) && Object.keys(block.input).length > 0
             ? JSON.stringify(block.input)
             : '';
@@ -474,10 +502,14 @@ export async function readAnthropicStream(response: Response, touch?: () => void
       const deltaType = delta ? readJsonString(delta, 'type') : undefined;
       if (delta && deltaType === 'text_delta') {
         const deltaText = readJsonString(delta, 'text');
-        if (deltaText !== undefined) text += deltaText;
+        if (deltaText !== undefined && deltaText.length > 0) {
+          text += deltaText;
+          onStage?.('answering');
+        }
       } else if (delta && deltaType === 'thinking_delta') {
         const deltaThinking = readJsonString(delta, 'thinking');
-        if (deltaThinking !== undefined) {
+        if (deltaThinking !== undefined && deltaThinking.length > 0) {
+          onStage?.('thinking');
           thinking += deltaThinking;
           const entry = thinkingBlocksMap.get(idx);
           if (entry?.type === 'thinking') entry.thinking += deltaThinking;
@@ -491,6 +523,7 @@ export async function readAnthropicStream(response: Response, touch?: () => void
       } else if (delta && deltaType === 'input_json_delta') {
         const partial = readJsonString(delta, 'partial_json');
         if (partial !== undefined) {
+          if (partial.length > 0) onStage?.('tool');
           const entry = toolBlocks.get(idx);
           if (entry) entry.json += partial;
         }
@@ -582,7 +615,7 @@ export async function readAnthropicStream(response: Response, touch?: () => void
   return result;
 }
 
-export async function readGeminiStream(response: Response, touch?: () => void): Promise<GeminiStreamResult> {
+export async function readGeminiStream(response: Response, touch?: () => void, onStage?: (stage: StreamStage) => void): Promise<GeminiStreamResult> {
   let text = '';
   let thinking = '';
   const toolCalls: Array<StreamToolCall> = [];
@@ -606,19 +639,25 @@ export async function readGeminiStream(response: Response, touch?: () => void): 
       const partText = readJsonString(part, 'text');
       if (part.thought === true && partText) {
         thinking += partText;
-      } else if (partText) {
+        onStage?.('thinking');
+      } else if (partText && partText.length > 0) {
         text += partText;
+        onStage?.('answering');
       }
       const fn = isJsonObject(part.functionCall) ? part.functionCall : null;
       const fnName = fn ? readJsonString(fn, 'name') : undefined;
       if (fn && fnName) {
-        toolCalls.push({
+        onStage?.('tool');
+        const sig = readJsonString(part, 'thoughtSignature') ?? readJsonString(fn, 'thoughtSignature');
+        const tc: StreamToolCall = {
           id: `call_${toolCalls.length}`,
           function: {
             name: fnName,
             arguments: JSON.stringify(fn.args ?? {})
           }
-        });
+        };
+        if (sig) tc.thoughtSignature = sig;
+        toolCalls.push(tc);
       }
     }
     const meta = isJsonObject(chunk.usageMetadata) ? chunk.usageMetadata : null;
@@ -672,7 +711,7 @@ export async function readGeminiStream(response: Response, touch?: () => void): 
   return result;
 }
 
-export async function readOllamaStream(response: Response, touch?: () => void): Promise<OllamaStreamResult> {
+export async function readOllamaStream(response: Response, touch?: () => void, onStage?: (stage: StreamStage) => void): Promise<OllamaStreamResult> {
   let content = '';
   let thinking = '';
   const toolCalls: Array<StreamToolCall> = [];
@@ -699,10 +738,17 @@ export async function readOllamaStream(response: Response, touch?: () => void): 
     const msg = isJsonObject(parsed.message) ? parsed.message : null;
     if (msg) {
       const msgContent = readJsonString(msg, 'content');
-      if (msgContent !== undefined) content += msgContent;
+      if (msgContent !== undefined && msgContent.length > 0) {
+        content += msgContent;
+        onStage?.('answering');
+      }
       const msgThinking = readJsonString(msg, 'thinking');
-      if (msgThinking !== undefined) thinking += msgThinking;
-      if (Array.isArray(msg.tool_calls)) {
+      if (msgThinking !== undefined && msgThinking.length > 0) {
+        thinking += msgThinking;
+        onStage?.('thinking');
+      }
+      if (Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) {
+        onStage?.('tool');
         for (const tc of msg.tool_calls) {
           if (!isJsonObject(tc)) continue;
           const fn = isJsonObject(tc.function) ? tc.function : null;

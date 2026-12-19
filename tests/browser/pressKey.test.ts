@@ -210,3 +210,17 @@ test('type mode append moves the caret to the end instead of selecting all', asy
   assert.equal(winPrepare.modifiers, 2);
   assert.deepEqual(winPrepare.commands, ['moveToEndOfDocument']);
 });
+
+test('press_key select_all refuses before sending CDP keys when focus is null or non-editable', async () => {
+  const nonEdit = setup({ focus: { label: 'button "Run"', editable: false } });
+  const r1 = await new InputDispatcher(new CDPManager(), { mac: true }).dispatchAction(101, { action: 'press_key', key: 'select_all' }, noSleep);
+  assert.equal(r1.success, false);
+  assert.match(r1.error || '', /Nothing editable has focus.*button "Run"/);
+  assert.equal(nonEdit.keys().length, 0);
+
+  const noFocus = setup({ focus: null });
+  const r2 = await new InputDispatcher(new CDPManager(), { mac: true }).dispatchAction(101, { action: 'press_key', key: 'select_all' }, noSleep);
+  assert.equal(r2.success, false);
+  assert.match(r2.error || '', /Nothing editable has focus.*select_all was not sent/);
+  assert.equal(noFocus.keys().length, 0);
+});

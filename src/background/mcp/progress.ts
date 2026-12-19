@@ -43,6 +43,15 @@ function normalizedElementId(raw: JsonValue | undefined): number | undefined {
   return Number.isInteger(n) && n >= 1 ? n : undefined;
 }
 
+function isCoordClick(tool: string, args: JsonObject | null | undefined): boolean {
+  if (tool !== 'click' || !args) return false;
+  if (normalizedElementId(args.element_id) !== undefined) return false;
+  const x = args.x;
+  const y = args.y;
+  return x !== null && x !== undefined && x !== '' && y !== null && y !== undefined && y !== ''
+    && Number.isFinite(Number(x)) && Number.isFinite(Number(y));
+}
+
 function normalizedValue(key: string, value: JsonValue | undefined): JsonValue | undefined {
   if ((key === 'x' || key === 'y') && Number.isFinite(Number(value)) && value !== null && value !== '') {
     return Math.round(Number(value) / COORDINATE_GRID);
@@ -88,7 +97,7 @@ export function repeatHint(tool: string, times: number): string {
   const head = `${REPEAT_HINT_PREFIX} you ran this same ${tool} ${times} times and it changed nothing.`;
   switch (tool) {
     case 'click':
-      return `${head} Do not click it again. If it is a code editor or text area: click inside it once, then press_key select_all, then type without element_id. Otherwise check the target with find or read_page, or use the keyboard (press_key).`;
+      return `${head} Do not click it again. If it is a code editor or text area, call type with its element_id and mode="replace" (or click inside once, then type without element_id). Otherwise check the target with find or read_page, or use the keyboard (press_key).`;
     case 'scroll':
       return `${head} The page or panel did not move. Pass the element_id of the panel you want to move, or its x and y from a screenshot, or click inside the panel and press_key PageDown.`;
     case 'read_page':
@@ -181,6 +190,7 @@ export class ProgressTracker {
   private forwardScrollStreak = new Map<string, number>();
   private actedKeysByTab = new Map<string, Set<string>>();
   private recentMutatingByTab = new Map<string, Array<{ key: string; polarity: DiffPolarity; obs: string; url: string }>>();
+  private coordClickStreakByTab = new Map<string, number>();
   private openedUrls = new Set<string>();
 
   reset(): void {
@@ -196,6 +206,7 @@ export class ProgressTracker {
     this.forwardScrollStreak.clear();
     this.actedKeysByTab.clear();
     this.recentMutatingByTab.clear();
+    this.coordClickStreakByTab.clear();
     this.openedUrls.clear();
   }
 
@@ -312,6 +323,7 @@ export class ProgressTracker {
         this.clearScrollVisits(tabScope);
         this.actedKeysByTab.delete(tabScope);
         this.recentMutatingByTab.delete(tabScope);
+        this.coordClickStreakByTab.delete(tabScope);
       }
       this.lastUrlByTab.set(tabScope, ctx.url);
     }
@@ -321,9 +333,11 @@ export class ProgressTracker {
       if (ctx.tabId !== undefined) {
         this.actedKeysByTab.delete(tabScope);
         this.recentMutatingByTab.delete(tabScope);
+        this.coordClickStreakByTab.delete(tabScope);
       } else {
         this.actedKeysByTab.clear();
         this.recentMutatingByTab.clear();
+        this.coordClickStreakByTab.clear();
       }
     }
     if (NOT_COUNTED.has(tool)) {
@@ -338,6 +352,15 @@ export class ProgressTracker {
     const wasOpenedBefore = tool === 'open_tab'
       && ((Boolean(openUrl) && this.openedUrls.has(openUrl)) || (Boolean(openFinalUrl) && this.openedUrls.has(openFinalUrl)));
     let verdict = this.verdictOf(tool, key, text, wasOpenedBefore);
+    let coordStreak = 0;
+    const coordClick = isCoordClick(tool, args);
+    if (coordClick && (verdict === 'none' || /^Error:/.test(text))) {
+      coordStreak = (this.coordClickStreakByTab.get(tabScope) || 0) + 1;
+      this.coordClickStreakByTab.set(tabScope, coordStreak);
+      if (coordStreak >= 2) verdict = 'none';
+    } else if (tool === 'get_page_elements' || tool === 'find' || (!READ_TOOLS.has(tool) && !TAB_TOOLS.has(tool) && tool !== 'wait' && verdict === 'progress')) {
+      this.coordClickStreakByTab.delete(tabScope);
+    }
     let isScrollRevisit = false;
     let revisitStreak = 0;
     let isLongScroll = false;
@@ -449,6 +472,9 @@ export class ProgressTracker {
     } else if (isLongScroll) {
       hint = `Hint (long scroll): you have scrolled ${longScrollStreak} screens in a row without acting on any item, using find/search/filter, or saving data. Stop scrolling blindly: test/open a visible candidate item, use find or an on-page filter/search, or finish with what you have.`;
       repeats = longScrollStreak;
+    } else if (coordClick && coordStreak >= 2 && repeats < REPEAT_AT) {
+      hint = `Hint (coordinate clicks): your last ${coordStreak} coordinate clicks changed nothing or failed. Stop guessing x/y coordinates: call get_page_elements or find and act using element_id.`;
+      repeats = Math.max(repeats, coordStreak);
     } else if (verdict === 'none' && times >= REPEAT_AT) {
       hint = repeatHint(tool, times);
     }

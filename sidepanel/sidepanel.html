@@ -184,6 +184,7 @@
               <button type="button" class="menu-item" data-effort="low" role="menuitemradio" aria-checked="false"><span class="menu-label">Low</span><span class="menu-check" aria-hidden="true"></span></button>
               <button type="button" class="menu-item" data-effort="medium" role="menuitemradio" aria-checked="false"><span class="menu-label">Medium</span><span class="menu-check" aria-hidden="true"></span></button>
               <button type="button" class="menu-item" data-effort="high" role="menuitemradio" aria-checked="false"><span class="menu-label">High</span><span class="menu-check" aria-hidden="true"></span></button>
+              <button type="button" class="menu-item" data-effort="xhigh" role="menuitemradio" aria-checked="false"><span class="menu-label">XHigh</span><span class="menu-check" aria-hidden="true"></span></button>
               <button type="button" class="menu-item" data-effort="max" role="menuitemradio" aria-checked="false"><span class="menu-label">Max</span><span class="menu-check" aria-hidden="true"></span></button>
               <div class="menu-note" id="effortMenuNote"></div>
             </div>
@@ -346,18 +347,19 @@
               <option value="low">Low (thinks briefly)</option>
               <option value="medium">Medium (Recommended)</option>
               <option value="high">High (thinks longer)</option>
+              <option value="xhigh">XHigh (extra high thinking)</option>
               <option value="max">Max (the most the model allows)</option>
             </select>
-            <span class="subtext-hint">How hard the model thinks before each step. It is sent in the provider's own reasoning setting and never changes the step limit. Custom endpoints get no effort setting.</span>
+            <span class="subtext-hint">How hard the model thinks before each step. It is sent in the provider's own reasoning setting and never changes the step limit. Works for built-in and custom endpoints, and falls back automatically if a model rejects it.</span>
           </div>
 
           <div class="form-group" id="effortAdaptiveGroup">
             <label class="form-label" for="effortAdaptiveSelect">Thinking on Routine Steps</label>
             <select id="effortAdaptiveSelect" class="form-select">
+              <option value="on">Medium on routine steps (Recommended)</option>
               <option value="off">Same as the chosen effort</option>
-              <option value="on">One level less (saves tokens)</option>
             </select>
-            <span class="subtext-hint">The first step and the step after a failed action always get the chosen effort.</span>
+            <span class="subtext-hint">The first step, new page views, and recovery steps always get the full chosen effort; routine actions cap at Medium.</span>
           </div>
 
 

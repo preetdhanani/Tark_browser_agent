@@ -3,18 +3,23 @@ import assert from 'node:assert/strict';
 
 import {
   callUsage,
+  capReplayReasoning,
   carriesPicture,
   COMPACTED_PREFIX,
   fitHistoryToBudget,
   formatRunState,
   KEPT_PICTURES,
+  KEPT_REASONING_ROUNDS,
+  MAX_REPLAY_REASONING_CHARS,
   mergeConsecutiveUserMessages,
   RUN_STATE_PREFIX,
+  SOFT_BUDGET_CAP_TOKENS,
   shrinkHistoryOnOverflow,
   stripPictures,
   TRIMMED_PICTURE_TEXT,
   TRIMMED_STEPS_NOTE,
   trimPictures,
+  trimReasoning,
   UNSEEN_PICTURE_TEXT,
   withRunState
 } from '../../src/background/mcp/conversationBudget.ts';
@@ -321,6 +326,54 @@ test('formatRunState handles empty plans and records, a 300-character goal bound
   assert.match(long, /Plan: 1 \[ \] Read/);
   assert.equal(long.includes('restored from'), false);
   assert.equal(long.includes('\nTab:'), false);
+});
+
+test('capReplayReasoning preserves head+tail within MAX_REPLAY_REASONING_CHARS and trimReasoning strips older reasoning_content without touching thinkingBlocks', () => {
+  const huge = `${'H'.repeat(3000)}${'M'.repeat(20_000)}${'T'.repeat(3000)}`;
+  const capped = capReplayReasoning(huge);
+  assert.ok(capped.length <= MAX_REPLAY_REASONING_CHARS);
+  assert.ok(capped.startsWith('H'.repeat(2000)));
+  assert.ok(capped.endsWith('T'.repeat(3000)));
+
+  const history: Array<Message> = [{ role: 'system', content: 'sys' }, { role: 'user', content: 'go' }];
+  for (let i = 1; i <= KEPT_REASONING_ROUNDS + 2; i++) {
+    history.push(
+      {
+        role: 'assistant',
+        content: '',
+        tool_calls: [{ id: `c${i}`, function: { name: 'click', arguments: '{}' }, thoughtSignature: `sig${i}` }],
+        reasoning_content: `reason-${i}`,
+        thinkingBlocks: [{ type: 'thinking', thinking: `tb-${i}`, signature: `s-${i}` }]
+      },
+      { role: 'tool', tool_call_id: `c${i}`, content: 'ok' }
+    );
+  }
+  const trimmed = trimReasoning(history, KEPT_REASONING_ROUNDS);
+  const assistants = trimmed.filter((m) => m.role === 'assistant');
+  assert.equal('reasoning_content' in assistants[0], false);
+  assert.equal('reasoning_content' in assistants[1], false);
+  assert.equal(assistants[2].reasoning_content, 'reason-3');
+  assert.equal(assistants[4].reasoning_content, 'reason-5');
+  assert.equal(assistants[0].thinkingBlocks?.[0].type, 'thinking');
+  assert.equal(assistants[0].tool_calls?.[0].thoughtSignature, 'sig1');
+
+  const big = history.map((m) => (m.role === 'assistant' ? { ...m, reasoning_content: 'R'.repeat(6000) } : m));
+  const shrunk = shrinkHistoryOnOverflow(big, [], 5000);
+  assert.ok(shrunk.filter((m) => m.role === 'assistant').every((m) => !('reasoning_content' in m)), 'overflow shrink strips reasoning_content');
+});
+
+test('fitHistoryToBudget compacts old tool results on 1M context windows once past SOFT_BUDGET_CAP_TOKENS', () => {
+  const megaHistory: Array<Message> = [{ role: 'system', content: 'sys' }, { role: 'user', content: 'TASK: x' }];
+  const bigChunk = 'x'.repeat(12_000);
+  for (let i = 1; i <= 14; i++) {
+    megaHistory.push(
+      { role: 'assistant', content: '', tool_calls: [{ id: `m${i}`, function: { name: 'read_page', arguments: JSON.stringify({ part: i }) } }] },
+      { role: 'tool', tool_call_id: `m${i}`, content: `Part ${i}:\n${bigChunk}` }
+    );
+  }
+  const fitted = fitHistoryToBudget(megaHistory, [], 1_000_000);
+  assert.ok(SOFT_BUDGET_CAP_TOKENS <= 32_000);
+  assert.ok(fitted.compacted.size > 0, '1M context window still compacts old tool dumps beyond SOFT_BUDGET_CAP_TOKENS');
 });
 
 test('formatRunState summarizes one record, empty fields, restoration, and the tab group owner', () => {

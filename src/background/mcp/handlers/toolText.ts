@@ -1,6 +1,9 @@
 import { isJsonObject } from '../../../shared/json.ts';
 import type { JsonValue } from '../../../shared/json.ts';
+import { REDACTED_FIELD_MARKER, fieldHoldsTypedText, isRedactedFieldText } from '../../browser/fieldText.ts';
 import type { FinishTable } from './types.ts';
+
+export { REDACTED_FIELD_MARKER, fieldHoldsTypedText, isRedactedFieldText };
 
 export const FINISH_TABLE_ERROR = 'Error: finish needs table as {"columns": ["Header"], "rows": [["cell"]]}: columns a list of header strings, rows a list of rows where every cell is a string. Call finish again with the same answer and the table in that shape, or without table.';
 
@@ -23,18 +26,11 @@ export function finishTableOf(table: JsonValue | undefined): FinishTable | null 
   return { columns: cols, rows };
 }
 
-export const REDACTED_FIELD_MARKER = '[REDACTED: populated]';
-
-export function isRedactedFieldText(text: JsonValue | undefined): boolean {
-  return typeof text === 'string' && text.startsWith('[REDACTED');
-}
-
 export function fieldReadBack(fieldText: string | null | undefined, typed: string): string {
   if (isRedactedFieldText(fieldText)) {
     return '\nThis is a sensitive field (a password, card or one-time code field), so Tark does not read its content back. The field holds a value.';
   }
   if (typeof fieldText !== 'string') return '\nThe field could not be read back, so it is not known what it holds now.';
-  const norm = (t: string) => t.replaceAll(/\s+/g, ' ').trim();
   if (typed.includes('\n')) {
     const fLines = fieldText.split('\n').map((l) => l.replaceAll('\u00A0', ' '));
     const nonEmptyField = fLines.filter((l) => l.trim() !== '');
@@ -44,25 +40,21 @@ export function fieldReadBack(fieldText: string | null | undefined, typed: strin
       ? nonEmptyField.map((l) => l.trim())
       : [nonEmptyField[0].trim(), nonEmptyField[1].trim(), '...', lastNonEmpty.trim()];
     const head = previewLines.join(' | ').slice(0, 160);
-    const normField = norm(fieldText);
-    const normTyped = norm(typed);
-    const headTyped = nonEmptyTyped.slice(0, Math.min(nonEmptyTyped.length, 4)).map(norm).join(' ');
-    const tailTyped = nonEmptyTyped.slice(-2).map(norm).join(' ');
-    const holds = !normTyped
-      || normField.includes(normTyped.slice(0, 1000))
-      || (Boolean(headTyped) && normField.includes(headTyped))
-      || (Boolean(tailTyped) && normField.includes(tailTyped));
+    const holds = fieldHoldsTypedText(fieldText, typed);
     const maxIndent = (lines: Array<string>) => lines.reduce((m, l) => Math.max(m, (/^[ \t]*/.exec(l)?.[0] || '').length), 0);
     const maxFieldIndent = maxIndent(nonEmptyField);
     const maxTypedIndent = maxIndent(nonEmptyTyped);
     const indentWarn = maxFieldIndent > maxTypedIndent + 16 && maxFieldIndent >= 24
       ? `\nNote: editor indentation grew unexpectedly (up to ${maxFieldIndent} spaces). Check the code formatting.`
       : '';
-    return `\nField now starts with: "${head}"${holds ? '' : '\nNote: the field does not contain the text you typed: the page may have refused or changed it.'}${indentWarn}`;
+    if (holds) {
+      const typedLines = typed.split('\n').length;
+      return `\nTyped ${typedLines} lines (${typed.length} chars) verified in view; Field now starts with: "${head}"${indentWarn}`;
+    }
+    return `\nField now starts with: "${head}"\nNote: the field does not contain the text you typed: the page may have refused or changed it.${indentWarn}`;
   }
   const head = fieldText.replaceAll(/\s+/g, ' ').trim().slice(0, 120);
-  const want = norm(typed);
-  const holds = !want || norm(fieldText).includes(want.slice(0, 1000));
+  const holds = fieldHoldsTypedText(fieldText, typed);
   return `\nField now starts with: "${head}"${holds ? '' : '\nNote: the field does not contain the text you typed: the page may have refused or changed it.'}`;
 }
 

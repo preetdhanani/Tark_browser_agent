@@ -6,6 +6,7 @@ import { baseUrlOf, customModelsUrl, endpointOriginOf, getApiKey, normalizeNvidi
 import { scrubKey } from './errors.ts';
 import { OLLAMA_SHOW_TIMEOUT_MS, rememberAnthropicList, rememberGeminiList, rememberOpenRouterList } from './effort.ts';
 import { InsecureTransportError, assertSecureCustomTransport, assertSecureEndpointTransport, watchFetch } from './factory.ts';
+import { ensureExtensionOriginStripped } from './originHeader.ts';
 import { contextLengthOf } from '../../shared/tokens.ts';
 import type { CustomProvider } from '../../shared/storage.ts';
 import type { LlmSettings } from './types.ts';
@@ -238,6 +239,7 @@ export async function fetchAvailableModels(settings: LlmSettings, forceRefresh =
     } else if (provider === 'ollama') {
       const baseUrl = (settings.baseUrl || 'http://localhost:11434').replace(/\/$/, '');
       const url = `${baseUrl}/api/tags`;
+      await ensureExtensionOriginStripped(url);
       const res = await fetch(url);
       const elapsed = Date.now() - startTime;
       if (!res.ok) throw new Error(`Ollama returned HTTP ${res.status}`);
@@ -404,7 +406,9 @@ export async function fetchModelContextWindow(settings: LlmSettings, model: stri
 
   const timeout = AbortSignal.timeout(OLLAMA_SHOW_TIMEOUT_MS);
   try {
-    const res = await fetch(`${baseUrl}/api/show`, {
+    const showUrl = `${baseUrl}/api/show`;
+    await ensureExtensionOriginStripped(showUrl);
+    const res = await fetch(showUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ model }),

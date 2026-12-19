@@ -1,10 +1,10 @@
-import { TarkMCPServer, finishTableOf } from './server.ts';
+import { SAME_TEXT_NOTE, TarkMCPServer, finishTableOf } from './server.ts';
 import type { ImageContent } from './server.ts';
 import { TARK_TOOLS, offeredToolDefs } from './tools.ts';
 import type { ToolDef } from './tools.ts';
 import { coordinateSpaceOf } from '../llm/coordinates.ts';
 import type { CoordinateSpace } from '../llm/coordinates.ts';
-import { Storage } from '../../shared/storage.ts';
+import { DEFAULT_SETTINGS, Storage } from '../../shared/storage.ts';
 import type { Settings } from '../../shared/storage.ts';
 import type { JsonObject } from '../../shared/json.ts';
 import { Logger } from '../../shared/logger.ts';
@@ -15,9 +15,9 @@ import { describeStep } from '../../shared/stepText.ts';
 import { ProgressTracker, REFLECTION_TEXT, STALL_END_TEXT, STALL_FALLBACK_TEXT, STALL_TEXT, stepKey } from './progress.ts';
 import { userAbortReason } from '../llm/deadline.ts';
 import { visionSupport } from '../llm/vision.ts';
-import { normalizeEffort, oneLevelLower } from '../llm/effort.ts';
+import { normalizeEffort, routineEffortOf } from '../llm/effort.ts';
 import type { EffortLevel } from '../llm/effort.ts';
-import type { ToolReply } from '../llm/index.ts';
+import type { StreamStage, ToolReply } from '../llm/index.ts';
 import { agentResponseEntry, errorEntry, executionResultEntry, elementRowLabel, finishEntry, finishOutcomeOf, mapToolToAction, screenshotResultEntry, summarizeToolResult, userGoalEntry } from './historyEntries.ts';
 import type { FinishFile, FinishOutcome } from './historyEntries.ts';
 import { chainBlock, nextTurnNumber, restorableRecords } from './chatChain.ts';
@@ -26,7 +26,7 @@ import { sourceOf, untrustedTitle, wrapUntrusted } from './untrusted.ts';
 import type { PendingApproval } from '../runner/AgentRunner.ts';
 import type { RunRuntime } from '../runner/runtimeRegistry.ts';
 import type { HistoryEntry, RunStatus } from '../types.ts';
-import { callUsage, fitHistoryToBudget, formatRunState, mergeConsecutiveUserMessages, messageSummary, pictureBlocks, shrinkHistoryOnOverflow, stripPictures, systemPromptText, withRunState } from './conversationBudget.ts';
+import { callUsage, capReplayReasoning, fitHistoryToBudget, formatRunState, mergeConsecutiveUserMessages, messageSummary, pictureBlocks, shrinkHistoryOnOverflow, stripPictures, systemPromptText, withRunState } from './conversationBudget.ts';
 import type { CallUsage, Message, ToolCall } from './conversationBudget.ts';
 import { buildFinishFiles, clickToolFor, isTransientProviderError, loggableArguments, looksLikeContextOverflow, looksLikeImageRejection, normalizeToolName, parseToolArguments, PROVIDER_RETRY_DELAYS_MS, readErrorShape, saveRecords, toolArguments } from './modelTransport.ts';
 import { modelScheduler, schedulerTargetOf } from '../runner/runScheduler.ts';
@@ -37,11 +37,15 @@ export {
   COMPACT_AT,
   COMPACT_KEEP,
   KEPT_PICTURES,
+  KEPT_REASONING_ROUNDS,
+  MAX_REPLAY_REASONING_CHARS,
   RUN_STATE_PREFIX,
+  SOFT_BUDGET_CAP_TOKENS,
   TRIMMED_PICTURE_TEXT,
   TRIMMED_STEPS_NOTE,
   UNSEEN_PICTURE_TEXT,
   callUsage,
+  capReplayReasoning,
   carriesPicture,
   compactToolResults,
   fitHistoryToBudget,
@@ -53,6 +57,7 @@ export {
   stripPictures,
   systemPromptText,
   trimPictures,
+  trimReasoning,
   withRunState,
 } from './conversationBudget.ts';
 
@@ -122,6 +127,8 @@ const PLAN_PAUSED_TEXT = 'The run was paused while the plan waited for approval.
 export const PLAN_FIRST_TEXT = 'Error: manual approval is on. Call update_plan with your plan first: no other tool runs until the user approves it.';
 
 const REASONING_LOG_CHARS = 4000;
+
+const SUBSTANTIAL_READ_CHARS = 600;
 
 const MAX_CONSECUTIVE_EMPTY_RETRIES = 2;
 const MAX_TOTAL_EMPTY_RETRIES = 4;
@@ -392,6 +399,18 @@ export class TarkMCPClient {
         const response = await this.callProviderWithTools(settings, atLimit, this.effortForRound(settings, atLimit));
         if (!this.isLive(generation)) return;
 
+        let pendingSpaceAfterRound: CoordinateSpace | null = null;
+        if (coordinateSpaceOf(settings) === 'pixels' && response.resolvedModel && response.resolvedModel !== String(settings.model || '')) {
+          const nextSpace = coordinateSpaceOf({ ...settings, model: response.resolvedModel });
+          if (nextSpace !== this.coordinateSpace) {
+            if (this.coordinateSpace === 'pixels' && nextSpace === 'per-mille') {
+              this.applyCoordinateSpace(nextSpace);
+            } else {
+              pendingSpaceAfterRound = nextSpace;
+            }
+          }
+        }
+
         const trimmedText = response.text?.trim() || '';
 
         const allowedToolNames = atLimit ? ['finish'] : this.offeredTools().map((t) => t.name);
@@ -414,6 +433,10 @@ export class TarkMCPClient {
 
         if (atLimit) response.tool_calls = calls;
 
+        if (pendingSpaceAfterRound !== null && (!calls || calls.length === 0)) {
+          this.applyCoordinateSpace(pendingSpaceAfterRound);
+        }
+
         if (!this.isLive(generation)) return;
 
         if (calls && calls.length > 0) {
@@ -424,6 +447,14 @@ export class TarkMCPClient {
             content: response.text || '',
             tool_calls: calls,
           };
+          const activeProvider = String(settings.provider || '');
+          const hasOpaqueReasoning = Boolean(
+            (response.reasoningDetails && response.reasoningDetails.length > 0)
+            || (response.thinkingBlocks && response.thinkingBlocks.length > 0)
+          );
+          if (!hasOpaqueReasoning && activeProvider !== 'gemini' && activeProvider !== 'anthropic' && typeof response.reasoning === 'string' && response.reasoning.trim().length > 0) {
+            assistantMsg.reasoning_content = capReplayReasoning(response.reasoning);
+          }
           if (response.reasoningDetails) assistantMsg.reasoning_details = response.reasoningDetails;
           if (response.thinkingBlocks?.length) assistantMsg.thinkingBlocks = response.thinkingBlocks;
           this.messageHistory.push(assistantMsg);
@@ -457,7 +488,11 @@ export class TarkMCPClient {
             if (outcome.consumedReasoning) roundReasoning = '';
             if (outcome.done) return;
             if (!outcome.failed) hadToolSuccess = true;
-            if (outcome.pageChanged || outcome.reflect || (outcome.stall && outcome.stall > 0)) needsFull = true;
+            const substantialRead = toolCall.function.name === 'read_page'
+              && !outcome.failed
+              && outcome.content.length >= SUBSTANTIAL_READ_CHARS
+              && !outcome.content.startsWith(SAME_TEXT_NOTE);
+            if (outcome.pageChanged || outcome.reflect || (outcome.stall && outcome.stall > 0) || substantialRead) needsFull = true;
             results.push({ role: 'tool', tool_call_id: toolCall.id, content: outcome.content });
             if (outcome.image) pictures.push(outcome.image);
             if (outcome.interrupted) interrupted = true;
@@ -467,6 +502,9 @@ export class TarkMCPClient {
           }
           if (hadToolSuccess) this.textNudged = false;
           this.roundNeedsFullEffort = needsFull;
+          if (pendingSpaceAfterRound !== null) {
+            this.applyCoordinateSpace(pendingSpaceAfterRound);
+          }
 
           if (pictures.length > 0) results.push({ role: 'user', content: pictureBlocks(pictures, this.coordinateSpace) });
 
@@ -532,9 +570,11 @@ export class TarkMCPClient {
 
   private effortForRound(settings: Settings, atLimit: boolean): EffortLevel {
     const full = this.modelCalls === 0 || atLimit || this.roundHadFailure || this.roundNeedsFullEffort;
-    if (full || settings?.effortAdaptive !== true) return this.effort;
-    if (this.effort !== 'high' && this.effort !== 'max') return this.effort;
-    return oneLevelLower(this.effort);
+    const adaptive = settings?.effortAdaptive !== undefined
+      ? settings.effortAdaptive === true
+      : DEFAULT_SETTINGS.effortAdaptive === true;
+    if (full || !adaptive) return this.effort;
+    return routineEffortOf(this.effort);
   }
 
   private async callProviderWithTools(settings: Settings, finishOnly = false, effort: EffortLevel = this.effort): Promise<ToolReply> {
@@ -597,7 +637,20 @@ export class TarkMCPClient {
           this.setPhase(previousPhase);
           queued = false;
         }
-        return await this.requestModel(settings, finishOnly, effort);
+        this.emitLivePhase('Waiting for model...');
+        let lastStage: StreamStage | null = null;
+        let lastStageAt = 0;
+        const onStage = (stage: StreamStage) => {
+          if (!this.isRunning || this.loopAbort?.signal.aborted) return;
+          const now = Date.now();
+          if (stage === lastStage && now - lastStageAt < 1500) return;
+          lastStage = stage;
+          lastStageAt = now;
+          const secs = Math.floor((now - started) / 1000);
+          const label = stage === 'thinking' ? 'Thinking...' : stage === 'tool' ? 'Preparing action...' : 'Writing reply...';
+          this.emitLivePhase(secs > 0 ? `${label} ${secs}s` : label);
+        };
+        return await this.requestModel(settings, finishOnly, effort, onStage);
       });
       const calls = reply.tool_calls || [];
       const said = calls.length
@@ -631,6 +684,7 @@ export class TarkMCPClient {
         rawFinishReason: reply.rawFinishReason ?? null,
         reasoningChars: reply.reasoning?.length || 0
       };
+      if (reply.resolvedModel) eventMeta.resolvedModel = reply.resolvedModel;
       if (reply.reasoning) eventMeta.reasoning = reply.reasoning.slice(0, REASONING_LOG_CHARS);
       if (reply.usage) eventMeta.usage = { promptTokens: reply.usage.promptTokens, outputTokens: reply.usage.outputTokens };
       this.log.event('llm', 'Model', `Model call ${round} (${model}): ${said}`, eventMeta);
@@ -647,7 +701,7 @@ export class TarkMCPClient {
     }
   }
 
-  private async requestModel(settings: Settings, finishOnly: boolean, effort: EffortLevel): Promise<ToolReply> {
+  private async requestModel(settings: Settings, finishOnly: boolean, effort: EffortLevel, onStage?: (stage: StreamStage) => void): Promise<ToolReply> {
     const { callProviderWithTools } = await import('../llm/index.ts');
     const tools = finishOnly ? TARK_TOOLS.filter((tool) => tool.name === 'finish') : this.offeredTools();
     const signal = this.loopAbort?.signal;
@@ -658,7 +712,8 @@ export class TarkMCPClient {
         tools,
         toolChoice: 'auto',
         signal,
-        effort
+        effort,
+        onStage
       });
       if (this.isRunning) this.runner.noteUsage?.(callUsage(reply, { messages: history, tools }, String(settings.provider || '')));
       return reply;
@@ -676,7 +731,8 @@ export class TarkMCPClient {
           tools: retryTools,
           toolChoice: 'auto',
           signal,
-          effort
+          effort,
+          onStage
         });
 
         if (this.isRunning) this.runner.noteUsage?.(callUsage(reply, { messages: retryHistory, tools: retryTools }, String(settings.provider || '')));
@@ -693,7 +749,8 @@ export class TarkMCPClient {
             tools,
             toolChoice: 'auto',
             signal,
-            effort
+            effort,
+            onStage
           });
           if (this.isRunning) this.runner.noteUsage?.(callUsage(reply, { messages: retryHistory, tools }, String(settings.provider || '')));
           return reply;
@@ -717,6 +774,10 @@ export class TarkMCPClient {
 
   private setPhase(text: string): void {
     this.lastPhase = text;
+    this.runtime.emit?.setPhase?.(text);
+  }
+
+  private emitLivePhase(text: string): void {
     this.runtime.emit?.setPhase?.(text);
   }
 
@@ -754,6 +815,14 @@ export class TarkMCPClient {
   private atStepLimit = false;
 
   private coordinateSpace: CoordinateSpace = 'pixels';
+
+  private applyCoordinateSpace(space: CoordinateSpace): void {
+    this.coordinateSpace = space;
+    this.server.setCoordinateSpace(space);
+    if (this.messageHistory[0]?.role === 'system') {
+      this.messageHistory[0] = { role: 'system', content: this.buildSystemPrompt() };
+    }
+  }
 
   private async executeToolCall(toolCall: ToolCall, reasoning = '', availableTools?: Array<string>): Promise<ToolCallOutcome> {
     const started = Date.now();

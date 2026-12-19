@@ -307,7 +307,7 @@ export const DEFAULT_SETTINGS: Settings = {
   theme: 'system',
   systemInstructions: 'You are Tark, an autonomous web browsing AI agent. Your goal is to help the user complete tasks on the web efficiently and accurately.',
   effortDefault: 'medium',
-  effortAdaptive: false,
+  effortAdaptive: true,
   autoApprove: true,
   modelTier: 'auto',
   screenshots: true,

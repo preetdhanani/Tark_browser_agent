@@ -56,7 +56,7 @@ let preferredEffort = 'auto';
 
 
 let effortRunWasActive = false;
-let effortSupport = { levels: ['auto', 'off', 'low', 'medium', 'high', 'max'], note: '' };
+let effortSupport = { levels: ['auto', 'off', 'low', 'medium', 'high', 'xhigh', 'max'], note: '' };
 
 
 let approvalMode = 'auto';
@@ -209,12 +209,11 @@ function applyApprovalMode(mode) {
   });
 }
 
-const EFFORT_LABEL = { auto: 'Auto', off: 'Off', low: 'Low', medium: 'Medium', high: 'High', max: 'Max' };
-const EFFORT_ORDER = ['off', 'low', 'medium', 'high', 'max'];
+const EFFORT_LABEL = { auto: 'Auto', off: 'Off', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'XHigh', max: 'Max' };
+const EFFORT_ORDER = ['off', 'low', 'medium', 'high', 'xhigh', 'max'];
 
 
 function normalizeEffort(effort) {
-  if (effort === 'xhigh') return 'max';
   return EFFORT_LABEL[effort] ? effort : 'auto';
 }
 
@@ -539,7 +538,7 @@ async function loadSettings() {
     effortSelect.value = normalizeEffort(currentSettings.effortDefault || 'medium');
   }
   const effortAdaptiveSelect = document.getElementById('effortAdaptiveSelect');
-  if (effortAdaptiveSelect) effortAdaptiveSelect.value = currentSettings.effortAdaptive === true ? 'on' : 'off';
+  if (effortAdaptiveSelect) effortAdaptiveSelect.value = currentSettings.effortAdaptive !== false ? 'on' : 'off';
   setEffort(currentSettings.effortDefault || 'medium');
   applyApprovalMode(currentSettings.autoApprove === false ? 'manual' : 'auto');
 
@@ -854,7 +853,7 @@ async function autoSaveCurrentForm() {
 
     screenshots: true,
     effortDefault: document.getElementById('effortDefaultSelect')?.value || currentSettings.effortDefault || 'medium',
-    effortAdaptive: document.getElementById('effortAdaptiveSelect')?.value === 'on',
+    effortAdaptive: document.getElementById('effortAdaptiveSelect')?.value !== 'off',
     research: researchFromForm()
   };
   if (maxTokensEl) {

@@ -8,6 +8,7 @@ import type { JsonObject, JsonValue } from '../../shared/json.ts';
 import { Logger } from '../../shared/logger.ts';
 import { MASKED_CLICK_REFUSAL, MASKED_TYPE_REFUSAL, BOT_CHECK_PATTERN, HIGH_RISK_ACTION_PATTERN } from '../../shared/safetyPatterns.ts';
 import { MASKED_FIELD_KINDS } from '../../shared/maskedFields.ts';
+import { pasteDidLand } from './fieldText.ts';
 import { TOP_FRAME, FRAME_ANSWER_MS, chromeFramePort, frameIdAtPath } from './frames.ts';
 import type { FramePort } from './frames.ts';
 import type { EffectDetail, KeyModifier } from '../types.ts';
@@ -391,6 +392,7 @@ interface ProbeFocus {
   label: string;
   editable: boolean;
   fieldKind?: string;
+  text?: string | null;
   tag?: string;
   inputType?: string;
   isSubmitControl?: boolean;
@@ -1037,6 +1039,7 @@ export class InputDispatcher {
       label = focus?.label || null;
     }
 
+    let beforeFieldText = typeof baseline?.focus?.text === 'string' ? baseline.focus.text : null;
     let fieldText: string | null;
     try {
       if (point) {
@@ -1056,35 +1059,18 @@ export class InputDispatcher {
             via: 'cdp'
           };
         }
-      }
-
-      if (signal?.aborted || control?.stopRequested || control?.pauseRequested) throw new Error('Action aborted');
-
-      const primary = this.mac ? KEY_MODIFIER_BITS.meta : KEY_MODIFIER_BITS.ctrl;
-      if (mode !== 'insert') {
-        const prepare = mode === 'append'
-          ? (this.mac
-            ? { key: 'ArrowDown', code: 'ArrowDown', windowsVirtualKeyCode: 40, modifiers: primary, commands: ['moveToEndOfDocument'] }
-            : { key: 'End', code: 'End', windowsVirtualKeyCode: 35, modifiers: primary, commands: ['moveToEndOfDocument'] })
-          : { key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: primary, commands: ['selectAll'] };
-        let prepareDownSent = false;
-        try {
-          await this.cdp.sendCommand(tabId, 'Input.dispatchKeyEvent', { type: 'rawKeyDown', ...prepare }, control);
-          prepareDownSent = true;
-        } finally {
-          if (prepareDownSent) {
-            try {
-              const { commands: _commands, ...up } = prepare;
-              await this.cdp.sendCommand(tabId, 'Input.dispatchKeyEvent', { type: 'keyUp', ...up }, control);
-            } catch (error) {
-              Logger.debug('InputDispatcher', 'keyUp cleanup skipped', error);
-            }
-          }
+        if (typeof postFocus?.text === 'string') {
+          beforeFieldText = postFocus.text;
         }
       }
 
       if (signal?.aborted || control?.stopRequested || control?.pauseRequested) throw new Error('Action aborted');
 
+      await this.prepareTypeMode(tabId, mode, control);
+
+      if (signal?.aborted || control?.stopRequested || control?.pauseRequested) throw new Error('Action aborted');
+
+      let readBack: ProbeResult;
       if (text.length === 0) {
         if (mode === 'replace') {
           let delDownSent = false;
@@ -1112,18 +1098,48 @@ export class InputDispatcher {
             }
           }
         }
+        readBack = await this.probeEnd(tabId);
       } else if (text.includes('\n')) {
         const pasteHandled = await this.dispatchMainWorldPaste(tabId, text);
         if (pasteHandled) {
           await this.waitMs(150, signal, sleep);
+          readBack = await this.probeEnd(tabId);
+          let candidate = readBack.detail?.focus && typeof readBack.detail.focus.text === 'string' ? readBack.detail.focus.text : null;
+          if (!pasteDidLand(beforeFieldText, candidate, text)) {
+            await this.waitMs(350, signal, sleep);
+            readBack = await this.probeEnd(tabId);
+            candidate = readBack.detail?.focus && typeof readBack.detail.focus.text === 'string' ? readBack.detail.focus.text : null;
+          }
+          if (!pasteDidLand(beforeFieldText, candidate, text)) {
+            const canceled = await this.cancelStuckEditorPasteProgress(tabId);
+            if (canceled) {
+              await this.waitMs(150, signal, sleep);
+              readBack = await this.probeEnd(tabId);
+              candidate = readBack.detail?.focus && typeof readBack.detail.focus.text === 'string' ? readBack.detail.focus.text : null;
+            }
+          }
+          if (!pasteDidLand(beforeFieldText, candidate, text)) {
+            if (point) {
+              await this.clickCoordinates(tabId, point.x, point.y, signal, sleep, control, {
+                elementId: hasTarget ? Number(targetId) : undefined,
+                expectedOrigin: originOf(urlBefore)
+              });
+            } else {
+              await this.focusActiveEditor(tabId);
+            }
+            await this.prepareTypeMode(tabId, mode, control);
+            await this.cdp.sendCommand(tabId, 'Input.insertText', { text }, control);
+            readBack = await this.probeEnd(tabId);
+          }
         } else {
           await this.cdp.sendCommand(tabId, 'Input.insertText', { text }, control);
+          readBack = await this.probeEnd(tabId);
         }
       } else {
         await this.cdp.sendCommand(tabId, 'Input.insertText', { text }, control);
+        readBack = await this.probeEnd(tabId);
       }
 
-      const readBack = await this.probeEnd(tabId);
       fieldText = readBack.detail?.focus && typeof readBack.detail.focus.text === 'string' ? readBack.detail.focus.text : null;
 
       if (submit) {
@@ -1231,6 +1247,15 @@ export class InputDispatcher {
 
     const baseline = await this.probeBegin(tabId);
     const focus = baseline?.focus ?? null;
+
+    if (key === SELECT_ALL_KEY && baseline !== null && (!focus || focus.editable === false)) {
+      const where = focus?.label ? ` (focus is on "${focus.label}")` : '';
+      return {
+        success: false,
+        error: `Nothing editable has focus${where}, so select_all was not sent. Click into the editor or call type with element_id.`,
+        via: 'cdp'
+      };
+    }
 
     const insertsCharacter = resolved.text !== undefined && resolved.key !== 'Enter';
     if (focus?.fieldKind && MASKED_FIELD_KINDS.has(String(focus.fieldKind)) && insertsCharacter) {
@@ -1805,6 +1830,99 @@ export class InputDispatcher {
         else resolve(tab);
       });
     });
+  }
+
+  private async prepareTypeMode(
+    tabId: number,
+    mode: 'replace' | 'append' | 'insert',
+    control?: { stopRequested?: boolean; pauseRequested?: boolean; signal?: AbortSignal }
+  ): Promise<void> {
+    if (mode === 'insert') return;
+    const primary = this.mac ? KEY_MODIFIER_BITS.meta : KEY_MODIFIER_BITS.ctrl;
+    const prepare = mode === 'append'
+      ? (this.mac
+        ? { key: 'ArrowDown', code: 'ArrowDown', windowsVirtualKeyCode: 40, modifiers: primary, commands: ['moveToEndOfDocument'] }
+        : { key: 'End', code: 'End', windowsVirtualKeyCode: 35, modifiers: primary, commands: ['moveToEndOfDocument'] })
+      : { key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: primary, commands: ['selectAll'] };
+    let prepareDownSent = false;
+    try {
+      await this.cdp.sendCommand(tabId, 'Input.dispatchKeyEvent', { type: 'rawKeyDown', ...prepare }, control);
+      prepareDownSent = true;
+    } finally {
+      if (prepareDownSent) {
+        try {
+          const { commands: _commands, ...up } = prepare;
+          await this.cdp.sendCommand(tabId, 'Input.dispatchKeyEvent', { type: 'keyUp', ...up }, control);
+        } catch (error) {
+          Logger.debug('InputDispatcher', 'keyUp cleanup skipped', error);
+        }
+      }
+    }
+  }
+
+  private async cancelStuckEditorPasteProgress(tabId: number): Promise<boolean> {
+    if (typeof chrome === 'undefined' || !chrome.scripting?.executeScript) return false;
+    try {
+      const results = await chrome.scripting.executeScript({
+        target: { tabId },
+        world: 'MAIN',
+        func: (): boolean => {
+          interface EditorNode {
+            getBoundingClientRect?: () => { width: number; height: number };
+            click?: () => void;
+            focus?: () => void;
+          }
+          interface EditorDoc {
+            querySelector?: (sel: string) => EditorNode | null;
+          }
+          interface EditorGlobal {
+            document?: EditorDoc | null;
+          }
+          const isEditorGlobal = (g: EditorGlobal | typeof globalThis): g is EditorGlobal => 'document' in g;
+          const page: EditorGlobal | typeof globalThis = globalThis;
+          if (!isEditorGlobal(page) || !page.document?.querySelector) return false;
+          const widget = page.document.querySelector('.monaco-editor .inline-progress-widget');
+          if (!widget || typeof widget.click !== 'function') return false;
+          const rect = typeof widget.getBoundingClientRect === 'function' ? widget.getBoundingClientRect() : null;
+          if (!rect || rect.width <= 0 || rect.height <= 0) return false;
+          widget.click();
+          const ta = page.document.querySelector('.monaco-editor textarea.inputarea');
+          if (ta && typeof ta.focus === 'function') ta.focus();
+          return true;
+        }
+      });
+      return Boolean(results && results[0] && results[0].result === true);
+    } catch {
+      return false;
+    }
+  }
+
+  private async focusActiveEditor(tabId: number): Promise<void> {
+    if (typeof chrome === 'undefined' || !chrome.scripting?.executeScript) return;
+    try {
+      await chrome.scripting.executeScript({
+        target: { tabId },
+        world: 'MAIN',
+        func: (): void => {
+          interface FocusNode {
+            focus?: () => void;
+          }
+          interface FocusDoc {
+            querySelector?: (sel: string) => FocusNode | null;
+          }
+          interface FocusGlobal {
+            document?: FocusDoc | null;
+          }
+          const isFocusGlobal = (g: FocusGlobal | typeof globalThis): g is FocusGlobal => 'document' in g;
+          const page: FocusGlobal | typeof globalThis = globalThis;
+          if (!isFocusGlobal(page) || !page.document?.querySelector) return;
+          const ta = page.document.querySelector('.monaco-editor textarea.inputarea');
+          if (ta && typeof ta.focus === 'function') ta.focus();
+        }
+      });
+    } catch {
+      return;
+    }
   }
 
   private async dispatchMainWorldPaste(tabId: number, text: string): Promise<boolean> {

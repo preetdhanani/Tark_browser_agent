@@ -3,11 +3,12 @@ import { isJsonObject, readJsonBoolean, readJsonString } from '../../shared/json
 import type { JsonObject } from '../../shared/json.ts';
 import { baseUrlOf, providerOf } from './settings.ts';
 import { Logger } from '../../shared/logger.ts';
+import { ensureExtensionOriginStripped } from './originHeader.ts';
 import type { LlmSettings } from './types.ts';
 
-export type EffortLevel = 'auto' | 'off' | 'low' | 'medium' | 'high' | 'max';
+export type EffortLevel = 'auto' | 'off' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
-export const EFFORT_LEVELS: Array<EffortLevel> = ['auto', 'off', 'low', 'medium', 'high', 'max'];
+export const EFFORT_LEVELS: Array<EffortLevel> = ['auto', 'off', 'low', 'medium', 'high', 'xhigh', 'max'];
 
 export type EffortDialect =
   | 'openai' | 'anthropic-budget' | 'anthropic-adaptive' | 'gemini-budget' | 'gemini-level'
@@ -25,20 +26,19 @@ export interface EffortSupport {
 
 export function normalizeEffort(raw: unknown): EffortLevel {
   const value = String(raw ?? '').trim().toLowerCase();
-  if (value === 'xhigh') return 'max';
   for (const level of EFFORT_LEVELS) {
     if (level === value) return level;
   }
   return 'auto';
 }
 
-const THINKING_LEVELS: Array<EffortLevel> = ['low', 'medium', 'high', 'max'];
+const THINKING_LEVELS: Array<EffortLevel> = ['low', 'medium', 'high', 'xhigh', 'max'];
 
 export function nearestSupportedLevel(level: EffortLevel, levels: Array<EffortLevel>): EffortLevel {
   if (levels.includes(level)) return level;
   const thinking = levels.filter((l) => l !== 'auto' && (level === 'off' || l !== 'off'));
   if (level === 'auto' || thinking.length === 0) return 'auto';
-  const order: Array<EffortLevel> = ['off', 'low', 'medium', 'high', 'max'];
+  const order: Array<EffortLevel> = ['off', 'low', 'medium', 'high', 'xhigh', 'max'];
   const want = order.indexOf(level);
   return thinking.reduce((best, l) => (Math.abs(order.indexOf(l) - want) < Math.abs(order.indexOf(best) - want) ? l : best), thinking[0]);
 }
@@ -46,6 +46,11 @@ export function nearestSupportedLevel(level: EffortLevel, levels: Array<EffortLe
 export function oneLevelLower(level: EffortLevel): EffortLevel {
   const at = THINKING_LEVELS.indexOf(level);
   return at > 0 ? THINKING_LEVELS[at - 1] : level;
+}
+
+export function routineEffortOf(level: EffortLevel): EffortLevel {
+  if (level === 'high' || level === 'xhigh' || level === 'max') return 'medium';
+  return level;
 }
 
 
@@ -74,18 +79,6 @@ export function nativeValue(level: EffortLevel, values: Array<string>): string |
   if (thinking.includes(level)) return level;
   const want = rank(level);
   return thinking.reduce((best, v) => (Math.abs(rank(v) - want) < Math.abs(rank(best) - want) ? v : best), thinking[0]);
-}
-
-function levelsFromValues(values: Array<string>): Array<EffortLevel> {
-  const levels: Array<EffortLevel> = ['auto'];
-  const seen = new Set<string>();
-  for (const level of EFFORT_LEVELS.slice(1)) {
-    const value = nativeValue(level, values);
-    if (value === null || seen.has(value)) continue;
-    seen.add(value);
-    levels.push(level);
-  }
-  return levels;
 }
 
 
@@ -213,10 +206,12 @@ export function rememberRefused(settings: LlmSettings): void {
   Logger.info('ApiClients', `[EFFORT] ${key} refused the reasoning fields; skipping them temporarily for this model.`);
 }
 
+const REJECTED_VARIANT_RE = /(?:invalid value(?:\s+for\s+[^\n:]+)?|unknown variant|unsupported(?:\s+reasoning_effort)?\s+value)[:\s]*[`'"]([^`'"]+)[`'"]/i;
+
 export function learnValuesFromError(settings: LlmSettings, dialect: EffortDialect, text: string, sentValue: string): boolean {
-  const variant = /unknown variant [`'"]([^`'"]+)[`'"]/i.exec(text || '')?.[1];
+  const variant = REJECTED_VARIANT_RE.exec(text || '')?.[1];
   if (!variant || variant.toLowerCase() !== String(sentValue).toLowerCase()) return false;
-  const listed = /expected one of ([^\n"}]+)/i.exec(text || '');
+  const listed = /(?:expected one of|supported values(?:\s+are)?[:]?|must be one of)\s*([^\n"}]+)/i.exec(text || '');
   if (!listed) return false;
   const values = cleanValues([...listed[1].matchAll(/[`'"]([a-z_]+)[`'"]/gi)].map((m) => m[1]));
   if (values.length < 2) return false;
@@ -308,24 +303,42 @@ function isValueDialect(dialect: EffortDialect): boolean {
 
 const NOTE_REASONS = 'This model can reason. Effort sets how much it thinks before each step.';
 
+function customValues(dialect: EffortDialect): Array<string> | undefined {
+  switch (dialect) {
+    case 'openai':
+    case 'anthropic-adaptive':
+    case 'openrouter':
+      return ['none', 'low', 'medium', 'high', 'xhigh', 'max'];
+    default:
+      return undefined;
+  }
+}
+
+function fallbackValues(dialect: EffortDialect, model: string): Array<string> | undefined {
+  if (dialect === 'openai' || dialect === 'openrouter' || dialect === 'anthropic-adaptive') {
+    return ['none', 'low', 'medium', 'high', 'xhigh', 'max'];
+  }
+  return registryValues(dialect, model);
+}
+
 function supportOf(dialect: EffortDialect, source: EffortSource, note: string, values: Array<string> | undefined, model: string): EffortSupport {
   if (dialect === 'none') return { dialect, levels: ['auto'], source, note };
   if (isValueDialect(dialect) && values?.length) {
     const withOff = dialect === 'anthropic-adaptive' && !values.includes('none') ? ['none', ...values] : values;
-    return { dialect, levels: levelsFromValues(withOff), values: withOff, source, note };
+    return { dialect, levels: [...EFFORT_LEVELS], values: withOff, source, note };
   }
-  if (dialect === 'ollama-bool') return { dialect, levels: ['auto', 'off', 'medium'], source, note: 'This model can only switch its thinking on (Medium) or off.' };
-  if (dialect === 'gemini-budget' && /2\.5-pro/i.test(model)) return { dialect, levels: ['auto', 'low', 'medium', 'high', 'max'], source, note };
+  if (dialect === 'ollama-bool') return { dialect, levels: [...EFFORT_LEVELS], source, note };
+  if (dialect === 'gemini-budget' && /2\.5-pro/i.test(model)) {
+    return { dialect, levels: [...EFFORT_LEVELS], values: values?.length ? values : ['low', 'medium', 'high', 'xhigh', 'max'], source, note };
+  }
   return { dialect, levels: [...EFFORT_LEVELS], source, note };
 }
 
 export function effortSupportOf(settings: LlmSettings): EffortSupport {
   const provider = providerOf(settings);
   const model = String(settings.model || '').trim();
-  if (settings.customProviders?.[provider]) {
-    return supportOf('none', 'custom', 'Effort is not sent to custom endpoints.', undefined, model);
-  }
   if (!model) return supportOf('none', 'none', 'Pick a model first.', undefined, model);
+  const custom = settings.customProviders?.[provider];
   const key = effortKey(settings, model);
   if (isRefused(key)) {
     return supportOf('none', 'learned', 'This model refused the reasoning setting, so nothing is sent.', undefined, model);
@@ -334,19 +347,39 @@ export function effortSupportOf(settings: LlmSettings): EffortSupport {
   if (found && !found.reasoning) {
     return supportOf('none', 'endpoint', 'The provider reports that this model does not reason.', undefined, model);
   }
-  const listed = registryDialect(provider, model, baseUrlOf(settings) || settings.providerConfigs?.[provider]?.baseUrl || '');
+  const customDialect: EffortDialect | null = custom
+    ? (custom.protocol === 'anthropic'
+      ? (CLAUDE_ADAPTIVE.test(model.toLowerCase()) ? 'anthropic-adaptive' : 'anthropic-budget')
+      : 'openai')
+    : null;
+  const listed = custom ? null : registryDialect(provider, model, baseUrlOf(settings) || settings.providerConfigs?.[provider]?.baseUrl || '');
   if (found?.reasoning) {
-    const dialect = found.dialect || listed || defaultDialectOf(provider);
+    const dialect = found.dialect || customDialect || listed || defaultDialectOf(provider);
     if (dialect !== 'none') {
-      return supportOf(dialect, 'endpoint', NOTE_REASONS, found.values?.length ? found.values : registryValues(dialect, model), model);
+      const vals = found.values?.length
+        ? found.values
+        : (custom ? customValues(dialect) : (listed ? registryValues(dialect, model) : fallbackValues(dialect, model)));
+      return supportOf(dialect, 'endpoint', NOTE_REASONS, vals, model);
     }
   }
+  if (custom && customDialect) {
+    return supportOf(customDialect, 'custom', NOTE_REASONS, customValues(customDialect), model);
+  }
   if (listed) return supportOf(listed, 'registry', NOTE_REASONS, registryValues(listed, model), model);
+  const fallback = defaultDialectOf(provider);
+  if (fallback !== 'none') {
+    return supportOf(fallback, 'registry', NOTE_REASONS, fallbackValues(fallback, model), model);
+  }
   return supportOf('none', 'none', 'This model has no reasoning setting that Tark knows.', undefined, model);
 }
 
 function defaultDialectOf(provider: string): EffortDialect {
   switch (provider) {
+    case 'openai':
+    case 'openai_compatible':
+    case 'nvidia':
+    case 'agent_router':
+      return 'openai';
     case 'ollama': return 'ollama-bool';
     case 'openrouter': return 'openrouter';
     case 'gemini': return 'gemini-budget';
@@ -430,7 +463,9 @@ async function probeOllamaThinking(settings: LlmSettings, model: string, signal?
   const baseUrl = (baseUrlOf(settings) || 'http://localhost:11434').replace(/\/+$/, '');
   const timeout = AbortSignal.timeout(OLLAMA_SHOW_TIMEOUT_MS);
   try {
-    const res = await fetch(`${baseUrl}/api/show`, {
+    const showUrl = `${baseUrl}/api/show`;
+    await ensureExtensionOriginStripped(showUrl);
+    const res = await fetch(showUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ model }),
@@ -504,10 +539,11 @@ export function rememberAnthropicList(settings: LlmSettings, entries: Array<Anth
 }
 
 
-export const EFFORT_BUDGET: Record<'low' | 'medium' | 'high' | 'max', number> = {
+export const EFFORT_BUDGET: Record<'low' | 'medium' | 'high' | 'xhigh' | 'max', number> = {
   low: 1024,
   medium: 4096,
   high: 12_000,
+  xhigh: 18_000,
   max: 24_000
 };
 
@@ -589,13 +625,16 @@ export function ollamaThink(dialect: EffortDialect, level: EffortLevel, values: 
 export function geminiThinkingConfig(dialect: EffortDialect, level: EffortLevel, values: Array<string> = []): { thinkingBudget?: number; thinkingLevel?: 'LOW' | 'MEDIUM' | 'HIGH' } | undefined {
   if (level === 'auto') return undefined;
   if (dialect === 'gemini-budget') {
-    return { thinkingBudget: level === 'off' ? 0 : budgetOf(level) };
+    if (level === 'off') {
+      return { thinkingBudget: values.length > 0 && !values.includes('none') ? EFFORT_BUDGET.low : 0 };
+    }
+    return { thinkingBudget: budgetOf(level) };
   }
   if (dialect === 'gemini-level') {
     const value = nativeValue(level === 'off' ? 'low' : level, values.length ? values : ['low', 'medium', 'high']);
     if (value === 'low') return { thinkingLevel: 'LOW' };
     if (value === 'medium') return { thinkingLevel: 'MEDIUM' };
-    if (value === 'high') return { thinkingLevel: 'HIGH' };
+    if (value === 'high' || value === 'xhigh' || value === 'max') return { thinkingLevel: 'HIGH' };
     return undefined;
   }
   return undefined;
@@ -627,7 +666,7 @@ export function refusedEffortField(status: number | undefined, text: string, sen
     }
   }
   if (/does not support thinking/i.test(body) && 'think' in sent) return true;
-  const variant = /unknown variant [`'"]([^`'"]+)[`'"]/i.exec(body)?.[1];
+  const variant = REJECTED_VARIANT_RE.exec(body)?.[1];
   if (variant && JSON.stringify(sent).toLowerCase().includes(`"${variant.toLowerCase()}"`)) return true;
   return raisedTokens && /max_tokens|max_completion_tokens|max_output_tokens/i.test(body);
 }

@@ -1,4 +1,5 @@
 import { isJsonObject } from './json.ts';
+import type { JsonValue } from './json.ts';
 
 export const IMAGE_TOKENS = 1500;
 
@@ -18,6 +19,9 @@ export interface PromptMessageLike {
   role?: string;
   content?: string | Array<PromptContentBlock> | null;
   tool_calls?: Array<object>;
+  reasoning_content?: string;
+  reasoning_details?: Array<JsonValue>;
+  thinkingBlocks?: Array<object>;
 }
 
 export function estimatePromptTokens(messages: Array<PromptMessageLike>, tools: Array<object> = []): number {
@@ -34,6 +38,9 @@ export function estimatePromptTokens(messages: Array<PromptMessageLike>, tools: 
       chars += String(content).length;
     }
     if (Array.isArray(message?.tool_calls) && message.tool_calls.length) chars += JSON.stringify(message.tool_calls).length;
+    if (typeof message?.reasoning_content === 'string' && message.reasoning_content.length) chars += message.reasoning_content.length;
+    if (Array.isArray(message?.reasoning_details) && message.reasoning_details.length) chars += JSON.stringify(message.reasoning_details).length;
+    if (Array.isArray(message?.thinkingBlocks) && message.thinkingBlocks.length) chars += JSON.stringify(message.thinkingBlocks).length;
   }
   if (tools && tools.length) chars += JSON.stringify(tools).length;
   return Math.ceil(chars / CHARS_PER_TOKEN) + images * IMAGE_TOKENS;

@@ -171,6 +171,19 @@ test('Storage - systemInstructions defaults to Tark and migrates legacy Tarka de
   delete mockStorageData['agent_settings'];
 });
 
+test('Storage - effortAdaptive defaults to true for fresh and legacy settings and preserves explicit false', async () => {
+  delete mockStorageData['agent_settings'];
+  assert.equal((await Storage.getSettings()).effortAdaptive, true);
+
+  mockStorageData['agent_settings'] = { provider: 'nvidia', model: 'm' };
+  assert.equal((await Storage.getSettings()).effortAdaptive, true);
+
+  await Storage.saveSettings({ effortAdaptive: false });
+  assert.equal((await Storage.getSettings()).effortAdaptive, false);
+
+  delete mockStorageData['agent_settings'];
+});
+
 test('Storage - saveSettings rejects plain HTTP with API key on built-in non-loopback host, but allows unrelated saves', async () => {
   delete mockStorageData['agent_settings'];
   await assert.rejects(

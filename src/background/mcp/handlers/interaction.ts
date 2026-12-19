@@ -5,7 +5,7 @@ import { TOOL_MAP } from '../tools.ts';
 import { elementIdOf, safeOriginOf } from './args.ts';
 import { pictureToViewport } from './coordinates.ts';
 import { CONFIRM_DECLINED_TEXT, botCheckRefusal, coordinateClickRefusal, sensitiveActionDecision } from './refusals.ts';
-import { fieldReadBack, linkNotOpenedNote, parseScrollMeasurement, scrollResultText } from './toolText.ts';
+import { fieldHoldsTypedText, fieldReadBack, isRedactedFieldText, linkNotOpenedNote, parseScrollMeasurement, scrollResultText } from './toolText.ts';
 import type { ToolHandler } from './types.ts';
 
 export const click: ToolHandler = async (input, ctx) => {
@@ -103,14 +103,21 @@ export const typeText: ToolHandler = async (input, ctx) => {
   const where = hasId ? `element [${String(argElementId)}]` : `the focused element${outcome.exec?.label ? ` (${outcome.exec.label})` : ''}`;
   const how = mode === 'append' ? 'Appended to' : 'Typed into';
   const modeNote = mode === 'replace' ? ' (replaced its content)' : mode === 'insert' ? ' (at cursor)' : '';
-  const readBack = outcome.exec?.via === 'cdp' ? fieldReadBack(outcome.exec?.fieldText, String(args.text ?? '')) : '';
+  const typedStr = String(args.text ?? '');
+  const readBack = outcome.exec?.via === 'cdp' ? fieldReadBack(outcome.exec?.fieldText, typedStr) : '';
+  const silentTypeFailure = outcome.exec?.via === 'cdp'
+    && typeof outcome.exec.fieldText === 'string'
+    && !isRedactedFieldText(outcome.exec.fieldText)
+    && !fieldHoldsTypedText(outcome.exec.fieldText, typedStr)
+    && outcome.exec.effectDetail?.textChanged !== true;
   return await ctx.afterInteractiveAction(
     tabId,
     rt,
     `${how} ${where}${modeNote}${args.submit ? ' and pressed Enter' : ''}${reasonSuffix}${readBack}`,
     outcome.exec,
     '',
-    Boolean(args.submit)
+    Boolean(args.submit) || silentTypeFailure,
+    silentTypeFailure
   );
 };
 

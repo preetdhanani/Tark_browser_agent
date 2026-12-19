@@ -334,7 +334,7 @@
     for (let i = 0; i < nodes.length && out.length < 300; i++) {
       const el = nodes[i];
       if (isTarkUiNode(el)) continue;
-      if (typeof el.closest === 'function' && el.closest('[role="tooltip"], [role="status"], [role="alert"], [aria-hidden="true"]')) continue;
+      if (typeof el.closest === 'function' && el.closest('[role="tooltip"], [role="status"], [role="alert"], [role="progressbar"], [aria-hidden="true"], textarea.inputarea, .ace_text-input, .inline-progress-widget, .monaco-hover, .suggest-widget')) continue;
       if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
         let style;
         try { style = window.getComputedStyle(el); } catch { style = null; }
@@ -906,6 +906,49 @@
   }
 
 
+  function selectionSigOf(el) {
+    if (el && isMaskedField(el)) return '';
+    const editorRoot = el && typeof el.closest === 'function'
+      ? el.closest('.monaco-editor, .CodeMirror, .cm-editor, .ace_editor')
+      : null;
+    if (el && !editorRoot && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT')) {
+      try {
+        if (typeof el.selectionStart === 'number' && typeof el.selectionEnd === 'number') {
+          return `range:${el.selectionStart}:${el.selectionEnd}`;
+        }
+      } catch {
+        return '';
+      }
+    }
+    let edCount = 0;
+    let edWidth = 0;
+    const scope = editorRoot || (typeof document !== 'undefined' ? document : null);
+    if (scope && typeof scope.querySelectorAll === 'function') {
+      try {
+        const nodes = scope.querySelectorAll('.selected-text, .ace_selection, .CodeMirror-selected, .cm-selectionBackground');
+        edCount = nodes.length;
+        for (let i = 0; i < nodes.length && i < 64; i++) {
+          const w = nodes[i] && nodes[i].style && nodes[i].style.width ? Number.parseFloat(nodes[i].style.width) : 0;
+          if (Number.isFinite(w)) edWidth += Math.round(w);
+        }
+      } catch {
+        edCount = 0;
+      }
+    }
+    let domSig = '';
+    if (typeof window !== 'undefined' && typeof window.getSelection === 'function') {
+      try {
+        const sel = window.getSelection();
+        if (sel) {
+          domSig = `${sel.rangeCount || 0}:${sel.isCollapsed ? 1 : 0}:${String(sel).length}`;
+        }
+      } catch {
+        domSig = '';
+      }
+    }
+    return `ed:${edCount}:${edWidth}|dom:${domSig}`;
+  }
+
   function measurePageState() {
     const focused = deepActiveElement();
     const editable = isEditableElement(focused);
@@ -923,6 +966,7 @@
         caretLine: editable ? caretLineOf(focused) : null,
         text: fieldText === null ? null : fieldText.slice(0, 2000)
       } : null,
+      selectionSig: selectionSigOf(focused),
       scroll: { x: Math.round(window.scrollX || 0), y: Math.round(window.scrollY || 0) },
       container,
       containerTop: container ? Math.round(container.scrollTop) : 0,
@@ -968,6 +1012,9 @@
     } else if (now.container) {
       container = { label: labelOfElement(now.container), top: now.containerTop, moved: null };
     }
+    const selectionChanged = has && typeof baseState.selectionSig === 'string'
+      ? baseState.selectionSig !== now.selectionSig
+      : null;
     let added = '';
     let removed = '';
     let changedChars = 0;
@@ -989,6 +1036,7 @@
       container,
       textHash: now.textHash,
       textChanged,
+      selectionChanged,
       added,
       removed,
       changedChars
@@ -1159,6 +1207,7 @@
                 label: state.focus.label,
                 editable: state.focus.editable,
                 fieldKind: state.focus.fieldKind,
+                text: state.focus.text,
                 ...(focusFacts || {})
               }
             : null

@@ -49,7 +49,7 @@ test('the second identical no-progress step gets the per-tool hint, the first do
   assert.equal(t.record('click', { element_id: 3 }, deadClick).hint, null);
   const second = t.record('click', { element_id: 3, reason: 'again' }, deadClick);
   assert.ok(second.hint?.startsWith(REPEAT_HINT_PREFIX));
-  assert.match(second.hint!, /press_key select_all, then type without element_id/);
+  assert.match(second.hint!, /type with its element_id and mode="replace"/);
   assert.equal(second.repeats, 2);
 });
 
@@ -359,6 +359,24 @@ test('interval-based scroll revisit catches mixed step sizes, leaves bottom jump
   assert.equal(s.stepsSinceProgress, 0);
 });
 
+test('consecutive no-progress or failed coordinate clicks at different coordinates trigger coordinate-click hint across screenshots and reset on get_page_elements', () => {
+  const t = new ProgressTracker();
+  const ctx = { url: 'https://editor.test/', tabId: 7 };
+  const quiet = 'Clicked at (600, 210) in the picture\nObservation: nothing in view changed; focus unchanged; url unchanged';
+  const errLayout = 'Error: the controls on the page have moved since that screenshot, so the picture no longer shows where things are. Take a new screenshot, or click by element_id.';
+
+  assert.equal(t.record('click', { x: 600, y: 210 }, quiet, ctx).hint, null);
+  t.record('take_screenshot', {}, 'Captured the visible page (1260x956, image/jpeg).', ctx);
+  const second = t.record('click', { x: 530, y: 220 }, errLayout, ctx);
+  assert.match(second.hint || '', /Hint \(coordinate clicks\)/);
+  assert.match(second.hint || '', /get_page_elements or find/);
+
+  // Intervening get_page_elements clears the coordinate-click streak.
+  t.record('get_page_elements', {}, '[1] textarea "Code editor"', ctx);
+  const afterList = t.record('click', { x: 700, y: 240 }, quiet, ctx);
+  assert.equal(afterList.hint, null);
+});
+
 test('long forward scroll streak warns at limit without misreporting did not move, and resets on find/open_tab/cross-tab save_data', () => {
   const t = new ProgressTracker();
   const ctx = { url: 'https://list.test/', tabId: 1 };
@@ -435,4 +453,15 @@ test('first-time get_page_elements and take_screenshot per (tab, url) reset step
   assert.equal(t.stepsSinceProgress, 0, 'first fresh screenshot on a URL resets stall');
   t.record('take_screenshot', {}, 'Same picture as your last screenshot. Captured the visible page (800x600, image/png).', ctx);
   assert.equal(t.stepsSinceProgress, 1, 'repeat screenshot counts toward stall');
+});
+
+test('press_key select_all reporting selection changed counts as progress without false repeat hints', () => {
+  const t = new ProgressTracker();
+  const ctx = { url: 'https://app.test/editor', tabId: 1 };
+  const selected = 'Pressed Meta+A (select all)\nObservation: focus still on "textbox \\"Code\\"", caret line "x"; selection changed; text in view unchanged; scroll unchanged; url unchanged';
+  const r1 = t.record('press_key', { key: 'select_all' }, selected, ctx);
+  const r2 = t.record('press_key', { key: 'select_all' }, selected, ctx);
+  assert.equal(r1.hint, null);
+  assert.equal(r2.hint, null);
+  assert.equal(t.stepsSinceProgress, 0);
 });

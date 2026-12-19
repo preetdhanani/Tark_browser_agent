@@ -4,10 +4,13 @@ import assert from 'node:assert/strict';
 import {
   callProviderWithTools,
   parseToolCallFromText,
-  resetToolClientCaches
+  resetToolClientCaches,
+  toOllamaMessages
 } from '../../src/background/llm/index.ts';
+import { toGeminiContentsPayload } from '../../src/background/llm/geminiTools.ts';
 import { withDeadline } from '../../src/background/llm/deadline.ts';
 import { readAnthropicStream, readGeminiStream, readOllamaStream, readOpenAiStream } from '../../src/background/llm/stream.ts';
+import type { StreamStage } from '../../src/background/llm/stream.ts';
 import { TarkMCPClient } from '../../src/background/mcp/client.ts';
 import { fakeChrome } from '../helpers/fakeChrome.ts';
 import { spyFetch } from '../helpers/llmWire.ts';
@@ -134,7 +137,7 @@ test('native Anthropic tool loop works for both built-in anthropic and custom pr
 
   assert.equal(sent[1].url, 'https://proxy.example/anthropic/v1/messages');
   assert.equal(sent[1].headers['x-api-key'], undefined);
-  assert.equal(bodyOf(sent[1]).thinking, undefined);
+  assert.deepEqual(bodyOf(sent[1]).thinking, { type: 'enabled', budget_tokens: 12_000 });
   assert.equal(r2.tool_calls?.[0].function.name, 'navigate');
 });
 
@@ -269,4 +272,86 @@ test('M6 context overflow halves history and retries once before succeeding', as
   await client.startTask('Do it');
   assert.equal(llmCalls, 3);
   assert.ok(history.some((h) => h.type === 'finish' && h.answer === 'Recovered'));
+});
+
+test('reasoning_content wire rules: stripped on openai, deduplicated against reasoning_details, forwarded & learned-stripped on custom/nvidia, forwarded as Ollama thinking, and Gemini thoughtSignature round-trips', async (t) => {
+  resetToolClientCaches();
+  const tools = [{ name: 'finish', description: 'Done', inputSchema: { type: 'object', properties: { answer: { type: 'string' } } } }];
+  const withContent = [
+    { role: 'user', content: 'Hi' },
+    { role: 'assistant', content: '', tool_calls: [{ id: 'c1', function: { name: 'finish', arguments: '{}' } }], reasoning_content: 'Plan step A' },
+    { role: 'tool', tool_call_id: 'c1', content: 'ok' }
+  ];
+
+  let customCalls = 0;
+  const sent = spyFetch(t, (req) => {
+    if (req.url.includes('gw.example')) {
+      customCalls++;
+      if (customCalls === 2) {
+        return new Response(JSON.stringify({ error: { message: 'Unknown parameter: reasoning_content' } }), { status: 400 });
+      }
+    }
+    return new Response(JSON.stringify({ choices: [{ index: 0, message: { role: 'assistant', content: 'done' }, finish_reason: 'stop' }] }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' }
+    });
+  });
+
+  await callProviderWithTools('openai', { provider: 'openai', apiKey: 'sk-1', model: 'gpt-4o-mini' }, withContent, '', { tools });
+  assert.ok(listOf(bodyOf(sent[0]).messages).every((m) => !('reasoning_content' in objOf(m))), 'openai strips reasoning_content');
+
+  const mixed = [
+    { role: 'user', content: 'Hi' },
+    { role: 'assistant', content: '', tool_calls: [{ id: 'c1', function: { name: 'finish', arguments: '{}' } }], reasoning_content: 'Dup thought', reasoning_details: [{ type: 'r', text: 'd' }] },
+    { role: 'tool', tool_call_id: 'c1', content: 'ok' }
+  ];
+  await callProviderWithTools('openrouter', { provider: 'openrouter', apiKey: 'sk-or', model: 'deepseek/r1' }, mixed, '', { tools });
+  const orMsg = objOf(listOf(bodyOf(sent[1]).messages)[1]);
+  assert.equal('reasoning_details' in orMsg, true);
+  assert.equal('reasoning_content' in orMsg, false, 'openrouter avoids duplicating reasoning_content alongside reasoning_details');
+
+  const gwSettings = { provider: 'openai_compatible', baseUrl: 'https://gw.example/v1', apiKey: 'sk-gw', model: 'custom-r1' };
+  await callProviderWithTools('openai_compatible', gwSettings, withContent, '', { tools });
+  assert.equal(objOf(listOf(bodyOf(sent[2]).messages)[1]).reasoning_content, 'Plan step A', 'custom gateway receives reasoning_content');
+
+  await callProviderWithTools('openai_compatible', gwSettings, withContent, '', { tools });
+  assert.equal(customCalls, 3, 'learned 400 on reasoning_content retries once without it');
+  assert.equal('reasoning_content' in objOf(listOf(bodyOf(sent[4]).messages)[1]), false);
+
+  await callProviderWithTools('openai_compatible', gwSettings, withContent, '', { tools });
+  assert.equal(customCalls, 4, 'subsequent call remembers REASONING_CONTENT_REFUSED');
+
+  const ollamaMsgs = toOllamaMessages(withContent);
+  assert.equal(ollamaMsgs[1].thinking, 'Plan step A', 'Ollama forwards assistant reasoning_content as thinking');
+
+  const gemParsed = await readGeminiStream(sseResponse([
+    'data: {"candidates":[{"content":{"parts":[{"text":"Thinking...","thought":true}]}}]}\n\n',
+    'data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"click","args":{"element_id":2}},"thoughtSignature":"sig-xyz"}]}}]}\n\n'
+  ]));
+  assert.equal(gemParsed.toolCalls[0].thoughtSignature, 'sig-xyz');
+  const gemPayload = toGeminiContentsPayload([
+    { role: 'user', content: 'Click' },
+    { role: 'assistant', content: '', tool_calls: gemParsed.toolCalls },
+    { role: 'tool', tool_call_id: gemParsed.toolCalls[0].id, content: 'ok' }
+  ]);
+  const fnPart = gemPayload.contents[1].parts[0];
+  assert.ok('thoughtSignature' in fnPart && fnPart.thoughtSignature === 'sig-xyz', 'Gemini payload echoes thoughtSignature');
+});
+
+test('stream readers emit non-empty StreamStage transitions and ignore empty deltas', async () => {
+  const stages: Array<StreamStage> = [];
+  await readOpenAiStream(sseResponse([
+    'data: {"choices":[{"delta":{"role":"assistant","content":""}}]}\n\n',
+    'data: {"choices":[{"delta":{"reasoning_content":"First"}}]}\n\n',
+    'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"read_page","arguments":"{}"}}]}}]}\n\n',
+    'data: [DONE]\n\n'
+  ]), undefined, (s) => { stages.push(s); });
+  assert.deepEqual(stages, ['thinking', 'tool']);
+
+  const olStages: Array<StreamStage> = [];
+  await readOllamaStream(sseResponse([
+    '{"message":{"content":"","thinking":"Think"}}\n',
+    '{"message":{"content":"Answer"},"done_reason":"stop"}\n'
+  ]), undefined, (s) => { olStages.push(s); });
+  assert.deepEqual(olStages, ['thinking', 'answering']);
 });

@@ -52,6 +52,10 @@ export const LOAD_COMPLETE_MAX_MS = 10_000;
 
 export const SETTLE_QUIET_MAX_MS = 1500;
 
+export const WAIT_POLL_MS = 2000;
+
+const WAIT_EARLY_WAKE_CHARS = 8;
+
 export function watchLoadStartWithChrome(tabId: number, ms: number, signal?: AbortSignal): Promise<boolean> {
   if (typeof chrome === 'undefined' || !chrome.tabs?.onUpdated) return Promise.resolve(false);
   return new Promise<boolean>((resolve) => {
@@ -193,18 +197,48 @@ export async function executeAction(
       deps.sleep ??
       ((ms: number, sig?: AbortSignal) =>
         deps.runRuntime?.clock ? deps.runRuntime.clock.sleep(ms, sig) : new Promise<void>((r) => { setTimeout(r, ms); }));
-    try {
-      await sleepFn(waitSec * 1000, signal);
-    } catch (error) {
+    const reader = deps.readProbe ?? (deps.dispatchAction ? null : (tId: number) => inputDispatcher.readProbe(tId));
+    const totalMs = waitSec * 1000;
+    const canPoll = Boolean(readTab || reader) && totalMs > WAIT_POLL_MS;
+    let sleptMs = 0;
+    let afterInfo: { url: string; title: string; windowId: number; groupId: number; status: string } | null = null;
+    let effectDetail: EffectDetail | null = null;
+    let wokeEarly = false;
+    while (sleptMs < totalMs) {
+      const chunkMs = canPoll ? Math.min(WAIT_POLL_MS, totalMs - sleptMs) : totalMs - sleptMs;
+      try {
+        await sleepFn(chunkMs, signal);
+      } catch (error) {
+        if (signal?.aborted) {
+          return { success: false, error: 'Action aborted', via: 'background', effect: 'none' };
+        }
+        throw error;
+      }
       if (signal?.aborted) {
         return { success: false, error: 'Action aborted', via: 'background', effect: 'none' };
       }
-      throw error;
+      sleptMs += chunkMs;
+      afterInfo = readTab ? await readTab(tabId).catch(() => null) : null;
+      const currentUrl = afterInfo?.url ?? '';
+      const urlMoved = Boolean(currentUrl && urlBefore && currentUrl !== urlBefore);
+      if (afterInfo?.status === 'loading' || urlMoved) {
+        wokeEarly = sleptMs < totalMs;
+        break;
+      }
+      effectDetail = reader ? await reader(tabId).catch(() => null) : null;
+      const earlyDomChange = Boolean(
+        effectDetail
+        && (effectDetail.base === false
+          || effectDetail.scrollChanged === true
+          || (effectDetail.textChanged === true && effectDetail.changedChars >= WAIT_EARLY_WAKE_CHARS))
+      );
+      if (earlyDomChange) {
+        wokeEarly = sleptMs < totalMs;
+        break;
+      }
     }
-    if (signal?.aborted) {
-      return { success: false, error: 'Action aborted', via: 'background', effect: 'none' };
-    }
-    const afterInfo = readTab ? await readTab(tabId).catch(() => null) : null;
+    const waitedSec = Math.max(1, Math.round(sleptMs / 1000));
+    const earlyNote = wokeEarly ? ' (page updated early)' : '';
     let urlAfter = afterInfo?.url ?? '';
     let loadTimedOut = false;
     if (afterInfo?.status === 'loading' || (urlAfter && urlBefore && urlAfter !== urlBefore)) {
@@ -214,14 +248,12 @@ export async function executeAction(
     }
     const timeoutNote = loadTimedOut ? ` (page was still loading after ${Math.round(LOAD_COMPLETE_MAX_MS / 1000)}s)` : '';
     if (urlAfter && urlBefore && urlAfter !== urlBefore) {
-      return { success: true, message: `Waited ${waitSec}s${timeoutNote}`, via: 'background', effect: 'url_changed', urlAfter };
+      return { success: true, message: `Waited ${waitedSec}s${earlyNote}${timeoutNote}`, via: 'background', effect: 'url_changed', urlAfter };
     }
-    const reader = deps.readProbe ?? (deps.dispatchAction ? null : (tId: number) => inputDispatcher.readProbe(tId));
-    const effectDetail = reader ? await reader(tabId).catch(() => null) : null;
     const changed = Boolean(effectDetail && (effectDetail.base === false || effectDetail.textChanged || effectDetail.focusChanged || effectDetail.scrollChanged));
     const waitResult: ExecResult = {
       success: true,
-      message: `Waited ${waitSec}s${timeoutNote}`,
+      message: `Waited ${waitedSec}s${earlyNote}${timeoutNote}`,
       via: 'background',
       effect: changed ? 'dom_changed' : 'none',
     };
@@ -332,8 +364,9 @@ export async function executeAction(
       if (settled) effectDetail = settled;
     }
 
+    const isReadOnly = verb === 'read_page' || verb === 'find_element';
     const delay = deps.actionDelayMs ?? 0;
-    if (res.success && delay > 0) {
+    if (res.success && !isReadOnly && delay > 0) {
       await doSleep(delay);
     }
 

@@ -89,14 +89,15 @@ export interface ToolHandlerContext {
     message: string,
     exec: ExecResult | undefined,
     noNavNote?: string,
-    attachScreenshot?: boolean
+    attachScreenshot?: boolean,
+    forceScreenshot?: boolean
   ): Promise<ToolOutcome>;
   gateElementAction(tabId: number, tool: 'click' | 'type', args: JsonObject, label: string): Promise<GateResult>;
   takeScreenshot(tabId: number, signal?: AbortSignal): Promise<ToolOutcome>;
   clickAtCoordinates(tabId: number, args: JsonObject, rt: RunRuntime): Promise<ToolOutcome>;
   hoverAtCoordinates(tabId: number, args: JsonObject, rt: RunRuntime): Promise<ToolOutcome>;
   arrivedPageText(tabId: number, rt: RunRuntime): Promise<string>;
-  attachFreshScreenshot(tabId: number, result: ToolOutcome, note: string, backgroundNote?: string): Promise<ToolOutcome>;
+  attachFreshScreenshot(tabId: number, result: ToolOutcome, note: string, backgroundNote?: string, forceScreenshot?: boolean): Promise<ToolOutcome>;
   dialogNote(tabId: number): string;
   backgroundTabNote(tabId: number): string;
   dropTabState(tabId: number): void;

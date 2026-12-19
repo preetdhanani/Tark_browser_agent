@@ -25,6 +25,7 @@ export interface EffectDetail {
   container: { label: string; top: number; moved: number | null } | null;
   textHash: string;
   textChanged: boolean | null;
+  selectionChanged?: boolean | null;
   added: string;
   removed: string;
   changedChars: number;

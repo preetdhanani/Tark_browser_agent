@@ -119,13 +119,19 @@ export function observationLine(detail: EffectDetail | undefined | null, urlAfte
   const container = detail.container;
   const containerMoved = container && typeof container.moved === 'number' && container.moved !== 0 ? container.moved : 0;
   const quiet = detail.textChanged === false && detail.focusChanged === false && detail.scrollChanged === false
-    && containerMoved === 0 && urlChanged === false;
-  if (quiet) return `${OBSERVATION_PREFIX} nothing in view changed; focus unchanged${caret}; url unchanged`;
+    && containerMoved === 0 && urlChanged === false && detail.selectionChanged !== true;
+  if (quiet) {
+    if (!focus) return `${OBSERVATION_PREFIX} nothing in view changed; focus unchanged; url unchanged`;
+    const editState = focus.editable === true ? ', editable' : focus.editable === false ? ', not editable' : '';
+    return `${OBSERVATION_PREFIX} nothing in view changed; focus unchanged (on ${quoted(focus.label, 80)}${editState}${caret}); url unchanged`;
+  }
 
   const parts: Array<string> = [];
   if (detail.focusChanged === null) parts.push('focus unknown');
   else if (!focus) parts.push(detail.focusChanged ? 'focus left the element (nothing focused)' : 'nothing focused');
   else parts.push(`${detail.focusChanged ? 'focus moved to' : 'focus still on'} ${quoted(focus.label, 80)}${caret}`);
+
+  if (detail.selectionChanged === true) parts.push('selection changed');
 
   if (detail.textChanged === null) parts.push('text in view unknown');
   else if (!detail.textChanged) parts.push('text in view unchanged');
@@ -398,14 +404,14 @@ export class TarkMCPServer {
     const ctx: ToolHandlerContext = {
       assertTabAccessible: (tabId, rt) => this.assertTabAccessible(tabId, rt),
       run: (tabId, action, rt) => this.run(tabId, action, rt),
-      afterInteractiveAction: (tabId, rt, message, exec, noNavNote, attachScreenshot) =>
-        this.afterInteractiveAction(tabId, rt, message, exec, noNavNote, attachScreenshot),
+      afterInteractiveAction: (tabId, rt, message, exec, noNavNote, attachScreenshot, forceScreenshot) =>
+        this.afterInteractiveAction(tabId, rt, message, exec, noNavNote, attachScreenshot, forceScreenshot),
       gateElementAction: (tabId, tool, args, label) => this.gateElementAction(tabId, tool, args, label),
       takeScreenshot: (tabId, signal) => this.takeScreenshot(tabId, signal),
       clickAtCoordinates: (tabId, args, rt) => clickAtCoordinates(tabId, args, rt, ctx),
       hoverAtCoordinates: (tabId, args, rt) => hoverAtCoordinates(tabId, args, rt, ctx),
       arrivedPageText: (tabId, rt) => this.arrivedPageText(tabId, rt),
-      attachFreshScreenshot: (tabId, result, note, backgroundNote) => this.attachFreshScreenshot(tabId, result, note, backgroundNote),
+      attachFreshScreenshot: (tabId, result, note, backgroundNote, forceScreenshot) => this.attachFreshScreenshot(tabId, result, note, backgroundNote, forceScreenshot),
       dialogNote: (tabId) => this.dialogNote(tabId),
       backgroundTabNote: (tabId) => this.backgroundTabNote(tabId),
       dropTabState: (tabId) => this.dropTabState(tabId),
@@ -509,16 +515,17 @@ export class TarkMCPServer {
     message: string,
     exec: ExecResult | undefined,
     noNavNote = '',
-    attachScreenshot = true
+    attachScreenshot = true,
+    forceScreenshot = false
   ): Promise<ToolOutcome> {
     const childOut = await this.handlePendingChildTab(tabId, rt, message);
     if (childOut) return childOut;
     if (exec?.effect === 'url_changed') {
       this.clearPageCache(tabId);
       const arrived = await this.arrivedPageText(tabId, rt);
-      return await this.observed(tabId, `${message}${arrived}`, exec, true);
+      return await this.observed(tabId, `${message}${arrived}`, exec, true, forceScreenshot);
     }
-    return await this.observed(tabId, `${message}${noNavNote}`, exec, attachScreenshot);
+    return await this.observed(tabId, `${message}${noNavNote}`, exec, attachScreenshot, forceScreenshot);
   }
 
   private async research(name: string, args: JsonObject): Promise<ToolOutcome> {
@@ -673,7 +680,7 @@ export class TarkMCPServer {
     return `\nNote: tab [${tabId}] is in the background, so no screenshot was captured; rely on the page text, get_page_elements, or find (earlier screenshots in this chat may be from a different tab).`;
   }
 
-  private async attachFreshScreenshot(tabId: number, result: ToolOutcome, note: string, backgroundNote = ''): Promise<ToolOutcome> {
+  private async attachFreshScreenshot(tabId: number, result: ToolOutcome, note: string, backgroundNote = '', forceScreenshot = false): Promise<ToolOutcome> {
     if (this.visionUnavailable || result.image) return result;
     const info = await this.runtime?.browser.tabInfo(tabId).catch(() => null);
     if (info?.active === false) {
@@ -681,24 +688,26 @@ export class TarkMCPServer {
       return result;
     }
     const shot = await this.takeScreenshot(tabId);
-    if (shot.image && !shot.isError && !shot.text.startsWith(SAME_PICTURE_NOTE)) {
+    if (shot.image && !shot.isError && (forceScreenshot || !shot.text.startsWith(SAME_PICTURE_NOTE))) {
       result.image = shot.image;
       result.text += note;
     }
     return result;
   }
 
-  private async observed(tabId: number, text: string, exec: ExecResult | undefined, attachScreenshot = true): Promise<ToolOutcome> {
+  private async observed(tabId: number, text: string, exec: ExecResult | undefined, attachScreenshot = true, forceScreenshot = false): Promise<ToolOutcome> {
     const urlChanged = exec?.effect === 'url_changed';
     const urlAfter = urlChanged && exec.urlAfter ? exec.urlAfter : undefined;
     if (exec?.effectDetail?.textHash) this.lastObservedTextHash.set(tabId, exec.effectDetail.textHash);
     const line = observationLine(exec?.effectDetail, urlAfter);
     const result: ToolOutcome = { text: `${text}${this.dialogNote(tabId)}\n${line}` };
-    if (attachScreenshot && shouldAttachActionScreenshot(exec?.effectDetail, urlAfter, urlChanged)) {
+    if (attachScreenshot && (forceScreenshot || shouldAttachActionScreenshot(exec?.effectDetail, urlAfter, urlChanged))) {
       const note = isLargeChange(exec?.effectDetail)
         ? '\nThe view changed a lot: a fresh screenshot of it is attached.'
-        : '\nThe view changed: a fresh screenshot of it is attached.';
-      return await this.attachFreshScreenshot(tabId, result, note);
+        : forceScreenshot
+          ? '\nA fresh screenshot of the page is attached.'
+          : '\nThe view changed: a fresh screenshot of it is attached.';
+      return await this.attachFreshScreenshot(tabId, result, note, '', forceScreenshot);
     }
     return result;
   }

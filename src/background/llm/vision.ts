@@ -1,6 +1,7 @@
 
 import { isJsonObject } from '../../shared/json.ts';
 import { OLLAMA_SHOW_TIMEOUT_MS } from './effort.ts';
+import { ensureExtensionOriginStripped } from './originHeader.ts';
 import { baseUrlOf, providerOf } from './settings.ts';
 import { Logger } from '../../shared/logger.ts';
 import type { LlmSettings } from './types.ts';
@@ -38,7 +39,9 @@ async function probeOllamaVision(settings: LlmSettings, model: string, signal?: 
   const baseUrl = (baseUrlOf(settings) || 'http://localhost:11434').replace(/\/$/, '');
   const timeout = AbortSignal.timeout(OLLAMA_SHOW_TIMEOUT_MS);
   try {
-    const res = await fetch(`${baseUrl}/api/show`, {
+    const showUrl = `${baseUrl}/api/show`;
+    await ensureExtensionOriginStripped(showUrl);
+    const res = await fetch(showUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ model }),

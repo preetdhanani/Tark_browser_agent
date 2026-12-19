@@ -13,9 +13,12 @@ import { TARK_TOOLS } from '../../src/background/mcp/tools.ts';
 
 test('Nemotron VL, Qwen3-VL and Gemini point on a 0-1000 scale; other models in pixels', () => {
   assert.equal(coordinateSpaceOf({ provider: 'nvidia', model: 'nvidia/nemotron-3.5-super-vl-120b-a12b' } as any), 'per-mille');
+  assert.equal(coordinateSpaceOf({ provider: 'nvidia', model: 'private/nvidia/nemotron-3.5-super-120b-a12b' } as any), 'per-mille', 'internal Nemotron 3.5 Super serving alias stays per-mille');
   assert.equal(coordinateSpaceOf({ provider: 'nvidia', model: 'nvidia/llama-3.1-nemotron-nano-vl-8b-v1' } as any), 'per-mille');
   assert.equal(coordinateSpaceOf({ provider: 'ollama', model: 'qwen3-vl:8b' } as any), 'per-mille');
   assert.equal(coordinateSpaceOf({ provider: 'gemini', model: 'gemini-2.5-flash' } as any), 'per-mille');
+  assert.equal(coordinateSpaceOf({ provider: 'openrouter', model: 'google/gemma-4-31b-it:free' } as any), 'per-mille');
+  assert.equal(coordinateSpaceOf({ provider: 'ollama', model: 'gemma4:12b' } as any), 'per-mille');
   assert.equal(coordinateSpaceOf({ provider: 'anthropic', model: 'claude-sonnet-5-5' } as any), 'pixels');
   assert.equal(coordinateSpaceOf({ provider: 'nvidia', model: 'nvidia/nemotron-3-super-120b-a12b' } as any), 'pixels', 'a text-only Nemotron is not a VL model');
   assert.equal(coordinateSpaceOf(null), 'pixels');
@@ -50,4 +53,16 @@ test('the click tool and the picture caption ask for the scale the model points 
   const tabLabeled = pictureCaption('pixels', 1200, 800, { tabId: 42, url: 'https://a.test/path\ninjected' });
   assert.match(tabLabeled, /^Here is the picture of tab \[42\] \(https:\/\/a\.test\/path injected\) \(1200x800\)\./);
   assert.match(coordinateWords('per-mille').example, /click \{x: \d+, y: \d+\}/);
+});
+
+test('readOpenAiStream captures resolved model from SSE chunks', async () => {
+  const { readOpenAiStream } = await import('../../src/background/llm/stream.ts');
+  const sse = [
+    'data: {"id":"1","model":"google/gemma-4-31b-it:free","choices":[{"index":0,"delta":{"role":"assistant","content":"hi"}}]}\n\n',
+    'data: {"id":"1","model":"google/gemma-4-31b-it:free","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n',
+    'data: [DONE]\n\n'
+  ].join('');
+  const parsed = await readOpenAiStream(new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } }));
+  assert.equal(parsed.model, 'google/gemma-4-31b-it:free');
+  assert.equal(parsed.content, 'hi');
 });

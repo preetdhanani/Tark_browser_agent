@@ -10,7 +10,8 @@
     "tabs",
     "tabGroups",
     "alarms",
-    "debugger"
+    "debugger",
+    "declarativeNetRequestWithHostAccess"
   ],
   "host_permissions": [
     "<all_urls>"

@@ -224,9 +224,15 @@ export interface CustomFailureContext extends FailureContext {
 export function describeCustomFailure(error: unknown, ctx: CustomFailureContext): string {
   const status = statusOf(error);
   const dialect = protocolLabel(ctx.protocol);
-  const text = status === undefined
-    ? `${ctx.providerLabel} (${dialect}) could not be reached at ${ctx.baseUrl}: ${detailOf(ctx.protocol, error)}`
-    : `${ctx.providerLabel} (${dialect}) returned ${status} at ${ctx.baseUrl}: ${bodyOf(ctx.protocol, error, ctx)}`;
+  if (status === undefined) {
+    return scrubKey(`${ctx.providerLabel} (${dialect}) could not be reached at ${ctx.baseUrl}: ${detailOf(ctx.protocol, error)}`, ctx.apiKey);
+  }
+  const body = bodyOf(ctx.protocol, error, ctx).trim();
+  const text = body
+    ? `${ctx.providerLabel} (${dialect}) returned ${status} at ${ctx.baseUrl}: ${body}`
+    : status === 403
+      ? `${ctx.providerLabel} (${dialect}) returned 403 at ${ctx.baseUrl} (access refused; check API key, model access, or endpoint origin policy)`
+      : `${ctx.providerLabel} (${dialect}) returned ${status} at ${ctx.baseUrl}`;
   return scrubKey(text, ctx.apiKey);
 }
 

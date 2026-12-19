@@ -4,7 +4,11 @@ import fs from 'node:fs';
 
 const CONTENT_SRC = fs.readFileSync(new URL('../../content/content.js', import.meta.url), 'utf8');
 
-function setupEnvironment({ status = 'Kernel idle - tick 1', statusBox = { left: 600, top: 10, width: 160, height: 20 } } = {}) {
+function setupEnvironment({
+  status = 'Kernel idle - tick 1',
+  statusBox = { left: 600, top: 10, width: 160, height: 20 },
+  extraNodes = []
+}: { status?: string; statusBox?: { left: number; top: number; width: number; height: number }; extraNodes?: Array<any> } = {}) {
   let messageListener: any = null;
 
   const chrome = {
@@ -50,7 +54,8 @@ function setupEnvironment({ status = 'Kernel idle - tick 1', statusBox = { left:
           getAttribute: (attr: string) => (attr === 'role' ? 'button' : null),
           innerText: status,
           getBoundingClientRect: () => ({ ...statusBox, right: statusBox.left + statusBox.width, bottom: statusBox.top + statusBox.height })
-        }
+        },
+        ...extraNodes
       ];
     }
   };
@@ -119,4 +124,19 @@ test('GET_PAGE_SIG: the layout hash ignores text that changes in place, and sees
   assert.notEqual(tick1.interactiveHash, tick2.interactiveHash, 'the label hash does see the text');
   const moved = (await setupEnvironment({ statusBox: { left: 600, top: 200, width: 160, height: 20 } }).dispatchMessage('GET_PAGE_SIG')).data;
   assert.notEqual(moved.layoutHash, tick1.layoutHash, 'a control that moved changes the layout');
+
+  const mkEditorNode = (selMatch: string, left: number, top: number) => ({
+    tagName: selMatch.startsWith('textarea') ? 'TEXTAREA' : 'DIV',
+    offsetParent: {},
+    offsetWidth: 200,
+    offsetHeight: 20,
+    getAttribute: () => null,
+    closest: (sel: string) => (sel.includes(selMatch) ? {} : null),
+    innerText: '',
+    getBoundingClientRect: () => ({ left, top, width: 200, height: 20, right: left + 200, bottom: top + 20 })
+  });
+  const editor1 = (await setupEnvironment({ extraNodes: [mkEditorNode('textarea.inputarea', 620, 120)] }).dispatchMessage('GET_PAGE_SIG')).data;
+  const editor2 = (await setupEnvironment({ extraNodes: [mkEditorNode('textarea.inputarea', 620, 260), mkEditorNode('.inline-progress-widget', 620, 140)] }).dispatchMessage('GET_PAGE_SIG')).data;
+  assert.equal(editor1.layoutHash, tick1.layoutHash, 'code editor caret textarea and progress widget must not alter layoutHash');
+  assert.equal(editor2.layoutHash, tick1.layoutHash);
 });

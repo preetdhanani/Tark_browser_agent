@@ -3,12 +3,12 @@ import type { JsonObject } from '../../shared/json.ts';
 import { ProviderError, classifyProviderFailure, describeCustomFailure, describeFailure, retryAfterOf, scrubKey, wrapCustomFailure, wrapFailure } from './errors.ts';
 import { normalizeFinishReason } from './completionPolicy.ts';
 import type { NormalizedFinishReason } from './completionPolicy.ts';
-import { NO_PATCH, applyEffortPatch, effortPatch, refusedEffortField, rememberRefused } from './effort.ts';
+import { NO_PATCH, applyEffortPatch, effortPatch, effortSupportOf, learnValuesFromError, refusedEffortField, rememberRefused } from './effort.ts';
 import type { EffortLevel, EffortPatch, EffortSupport } from './effort.ts';
 import { assertSecureCustomTransport, assertSecureEndpointTransport, watchFetch } from './factory.ts';
 import { DEFAULT_MAX_TOKENS, baseUrlOf, endpointOriginOf, getApiKey, maxTokensOf, normalizeCustomAnthropicBase } from './settings.ts';
 import { readAnthropicStream } from './stream.ts';
-import type { AnthropicThinkingBlock } from './stream.ts';
+import type { AnthropicThinkingBlock, StreamStage } from './stream.ts';
 import type { LlmSettings, TokenUsage } from './types.ts';
 
 export interface ContentPart {
@@ -213,7 +213,8 @@ export async function callAnthropicWithTools(
   providerId: string,
   signal: AbortSignal,
   effort: EffortContext | null,
-  onActivity?: () => void
+  onActivity?: () => void,
+  onStage?: (stage: StreamStage) => void
 ): Promise<AnthropicToolResult> {
   const custom = settings.customProviders?.[providerId];
   const apiKey = getApiKey(settings, providerId);
@@ -262,7 +263,7 @@ export async function callAnthropicWithTools(
   });
 
   const effortSettings = { ...settings, provider: providerId };
-  let current: EffortContext | null = custom ? null : effort;
+  let current: EffortContext | null = effort;
   let sent: AnthropicToolResult['effortSent'] = null;
   let response: Response;
 
@@ -279,9 +280,16 @@ export async function callAnthropicWithTools(
       body: JSON.stringify(bodyToSend),
       signal
     });
-    if (response.ok || !sent || attempt >= 1) break;
+    if (response.ok || !sent || attempt >= 2) break;
     const text = watch.body() ?? await response.clone().text();
     if (!refusedEffortField(response.status, text, fields, Boolean(patch?.minMaxTokens || patch?.maxTokensField))) break;
+    const sentEffort = isJsonObject(fields.output_config) && typeof fields.output_config.effort === 'string'
+      ? fields.output_config.effort
+      : '';
+    if (attempt === 0 && sentEffort && current && learnValuesFromError(effortSettings, current.support.dialect, text, sentEffort)) {
+      current = { support: effortSupportOf(effortSettings), level: current.level };
+      if (current.support.dialect !== 'none') continue;
+    }
     rememberRefused(effortSettings);
     current = null;
   }
@@ -301,7 +309,7 @@ export async function callAnthropicWithTools(
     );
   }
 
-  const parsed = await readAnthropicStream(response, onActivity);
+  const parsed = await readAnthropicStream(response, onActivity, onStage);
   watch.recordBody(parsed.raw, response.status);
   const usage = parsed.usage;
   const finish: Pick<AnthropicToolResult, 'finishReason' | 'rawFinishReason'> = {};

@@ -50,6 +50,13 @@ test('an estimate counts the text, each picture as 1,500 tokens, and the tool sc
   assert.equal(estimatePromptTokens([{ role: 'system', content: text }], tools), Math.ceil((4000 + JSON.stringify(tools).length) / 4), 'the tool schemas count');
   const call = [{ id: 'c1', function: { name: 'read_page', arguments: '{}' } }];
   assert.ok(estimatePromptTokens([{ role: 'assistant', content: '', tool_calls: call }]) > 0, 'a replayed tool call counts');
+  const base = estimatePromptTokens([{ role: 'assistant', content: 'ok' }]);
+  const withReasoningContent = estimatePromptTokens([{ role: 'assistant', content: 'ok', reasoning_content: 'r'.repeat(400) }]);
+  assert.equal(withReasoningContent, base + 100, 'replayed reasoning_content is counted in prompt tokens');
+  const withDetails = estimatePromptTokens([{ role: 'assistant', content: 'ok', reasoning_details: [{ type: 'r', text: 'x'.repeat(400) }] }]);
+  assert.ok(withDetails > base + 100, 'replayed reasoning_details are counted in prompt tokens');
+  const withThinkingBlocks = estimatePromptTokens([{ role: 'assistant', content: 'ok', thinkingBlocks: [{ type: 'thinking', thinking: 'y'.repeat(400), signature: 's' }] }]);
+  assert.ok(withThinkingBlocks > base + 100, 'replayed thinkingBlocks are counted in prompt tokens');
 });
 
 test('a /models entry names its window in context_length, max_model_len, context_window, max_context_length or top_provider', () => {

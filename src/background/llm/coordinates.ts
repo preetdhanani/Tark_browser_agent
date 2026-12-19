@@ -7,9 +7,10 @@ export type CoordinateSpace = 'pixels' | 'per-mille';
 export type CoordinateReading = 'pixels' | 'per-mille' | 'fraction';
 
 const PER_MILLE_MODELS: Array<RegExp> = [
-  /nemotron[^/]*(?:-vl|vision)/i,
+  /nemotron[^/]*(?:3\.5-super|-vl|vision)/i,
   /qwen3[-.]?vl/i,
   /gemini/i,
+  /gemma[-._]?4/i,
   /glm-4\.\dv/i
 ];
 

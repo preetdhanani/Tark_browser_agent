@@ -1,6 +1,7 @@
 import { isJsonObject, readJsonString } from '../../shared/json.ts';
 import type { JsonObject } from '../../shared/json.ts';
 import { UnreadableReplyError, scrubKey, statusOf } from './errors.ts';
+import { ensureExtensionOriginStripped } from './originHeader.ts';
 import { Logger } from '../../shared/logger.ts';
 import {
   baseUrlOf,
@@ -218,6 +219,8 @@ export function watchFetch(options: FetchWatchOptions = {}) {
       return new UnreadableReplyError(answered, error);
     },
     fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+      const requestUrl = typeof input === 'string' ? input : (input instanceof URL ? input.href : input.url);
+      await ensureExtensionOriginStripped(requestUrl);
       let response: Response;
       try {
         const requestInit = withWireHeaders(init, options);
@@ -225,7 +228,6 @@ export function watchFetch(options: FetchWatchOptions = {}) {
           ? { ...requestInit, redirect: 'manual' }
           : requestInit);
         if (options.refuseForeignRedirects) {
-          const requestUrl = typeof input === 'string' ? input : (input instanceof URL ? input.href : input.url);
           response = await foreignRedirectOf(response, requestUrl, requestInit, options.refuseForeignRedirects);
         }
       } catch (error) {

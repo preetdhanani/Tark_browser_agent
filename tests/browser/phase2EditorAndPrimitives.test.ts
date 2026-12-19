@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import { fakeChrome } from '../helpers/fakeChrome.ts';
 import { CDPManager } from '../../src/background/browser/cdp.ts';
 import { InputDispatcher, resolveKey } from '../../src/background/browser/input.ts';
+import { pasteDidLand } from '../../src/background/browser/fieldText.ts';
 import { fieldReadBack } from '../../src/background/mcp/server.ts';
 import { clickToolFor } from '../../src/background/mcp/client.ts';
 import { TARK_TOOLS } from '../../src/background/mcp/tools.ts';
@@ -18,7 +19,8 @@ function makeTypeRig(opts: {
   tag?: string;
   inputType?: string;
   baselineFieldKind?: string;
-  pasteScriptHandler?: (details: any) => Array<JsonObject>;
+  initialFieldText?: string;
+  pasteScriptHandler?: (details: any, state: { fieldText: string }) => Array<JsonObject>;
   postFocus?: any;
   mousePressThrows?: boolean;
   currentUrl?: { value: string };
@@ -26,6 +28,7 @@ function makeTypeRig(opts: {
   const cdpCalls: Array<{ method: string; params: any }> = [];
   const domMsgs: Array<{ action: string; payload: any }> = [];
   const syntheticCalls: Array<any> = [];
+  const state = { fieldText: opts.initialFieldText ?? '' };
   let probeReads = 0;
 
   const scriptCalls: Array<any> = [];
@@ -35,7 +38,7 @@ function makeTypeRig(opts: {
       executeScript: (details: any): JsonValue => {
         scriptCalls.push(details);
         if (details?.world === 'MAIN' && opts.pasteScriptHandler) {
-          return opts.pasteScriptHandler(details);
+          return opts.pasteScriptHandler(details, state);
         }
         return [{ result: 800 }];
       }
@@ -60,6 +63,7 @@ function makeTypeRig(opts: {
         },
         'Input.insertText': (params: any) => {
           cdpCalls.push({ method: 'Input.insertText', params });
+          state.fieldText = String(params?.text ?? '');
           return {};
         },
       },
@@ -76,7 +80,7 @@ function makeTypeRig(opts: {
         VERIFY_CLICK_POINT: () => ({ success: true, what: 'textarea "Editor"', hitTag: opts.tag ?? 'textarea', withinTarget: true }),
         SHOW_CLICK_ANIMATION: () => ({ success: true }),
         EFFECT_PROBE_BEGIN: () => {
-          const focus: JsonObject = { label: 'Editor', editable: true };
+          const focus: JsonObject = { label: 'Editor', editable: true, text: state.fieldText };
           if (opts.baselineFieldKind) focus.fieldKind = opts.baselineFieldKind;
           return {
             success: true,
@@ -88,7 +92,7 @@ function makeTypeRig(opts: {
           if (opts.postFocus && probeReads === 1) {
             return { success: true, effect: 'focus_changed', detail: { focus: opts.postFocus } };
           }
-          return { success: true, effect: 'value_set', detail: { focus: { label: 'Editor', editable: true, text: 'ok' } } };
+          return { success: true, effect: 'value_set', detail: { focus: { label: 'Editor', editable: true, text: state.fieldText || 'ok' } } };
         },
         EXECUTE_ACTION: (msg: any) => {
           domMsgs.push(msg);
@@ -135,8 +139,13 @@ test('handleType mode=insert skips selectAll/moveToEndOfDocument and text="" in 
   assert.ok(rigClear.cdpCalls.some((c) => c.method === 'Input.dispatchKeyEvent' && c.params.key === 'Backspace'));
 });
 
-test('handleType multi-line uses MAIN-world executeScript paste when handled, falls back to insertText when unhandled, and refuses masked', async (t) => {
-  const rigHandled = makeTypeRig({ pasteScriptHandler: () => [{ result: true }] });
+test('handleType multi-line uses MAIN-world executeScript paste when handled, falls back to insertText when unhandled or silently dropped, and refuses masked', async (t) => {
+  const rigHandled = makeTypeRig({
+    pasteScriptHandler: (details, state) => {
+      if (details.args?.[0]) state.fieldText = String(details.args[0]);
+      return [{ result: true }];
+    }
+  });
   t.after(rigHandled.restore);
   const res1 = await rigHandled.dispatcher.dispatchAction(101, { action: 'type', element_id: 1, text: 'line1\n  line2' }, noSleep);
   assert.equal(res1.success, true);
@@ -144,6 +153,44 @@ test('handleType multi-line uses MAIN-world executeScript paste when handled, fa
   const mainCall = rigHandled.scriptCalls.find((c) => c.world === 'MAIN');
   assert.ok(mainCall);
   assert.deepEqual(mainCall.args, ['line1\n  line2']);
+
+  // Silent drop (paste returns true via preventDefault, editor text stays unchanged) falls back to Input.insertText.
+  const rigSilentDrop = makeTypeRig({
+    initialFieldText: 'class Solution:\n    def solve(self):\n',
+    pasteScriptHandler: () => [{ result: true }]
+  });
+  t.after(rigSilentDrop.restore);
+  const droppedText = 'class Solution:\n    def solve(self):\n        return 42';
+  const resDrop = await rigSilentDrop.dispatcher.dispatchAction(101, { action: 'type', text: droppedText }, noSleep);
+  assert.equal(resDrop.success, true);
+  assert.equal(rigSilentDrop.cdpCalls.find((c) => c.method === 'Input.insertText')?.params.text, droppedText);
+  assert.equal(resDrop.fieldText, droppedText);
+
+  // If canceling an editor paste-progress widget inserts the text, Input.insertText is not needed.
+  let mainCalls = 0;
+  const rigCancelWidget = makeTypeRig({
+    initialFieldText: 'starter\n',
+    pasteScriptHandler: (_details, state) => {
+      mainCalls++;
+      if (mainCalls === 2) {
+        state.fieldText = 'lineA\nlineB';
+        return [{ result: true }];
+      }
+      return [{ result: mainCalls === 1 }];
+    }
+  });
+  t.after(rigCancelWidget.restore);
+  const resWidget = await rigCancelWidget.dispatcher.dispatchAction(101, { action: 'type', text: 'lineA\nlineB' }, noSleep);
+  assert.equal(resWidget.success, true);
+  assert.equal(rigCancelWidget.cdpCalls.some((c) => c.method === 'Input.insertText'), false);
+  assert.equal(resWidget.fieldText, 'lineA\nlineB');
+
+  // Shared starter-template header with unchanged text must NOT pass pasteDidLand.
+  assert.equal(pasteDidLand(
+    'class Solution:\n    def f(self):\n        pass',
+    'class Solution:\n    def f(self):\n        pass',
+    'class Solution:\n    def f(self):\n        return 42'
+  ), false);
 
   const dispatched: Array<any> = [];
   const shadowInput: any = {
@@ -422,6 +469,7 @@ test('fieldReadBack handles scrolled multi-line code editors and warns on unexpe
   assert.equal(fieldReadBack('echo tark\nls', 'echo tark'), '\nField now starts with: "echo tark ls"');
   const scrolledOk = fieldReadBack('return max_area\n}', 'def f():\n    x = 1\nreturn max_area\n}');
   assert.doesNotMatch(scrolledOk, /may have refused/);
+  assert.match(scrolledOk, /^\nTyped 4 lines \(36 chars\) verified in view; Field now starts with:/);
   const snowball = fieldReadBack('def f():\n                                return 1', 'def f():\n    return 1');
   assert.match(snowball, /indentation grew unexpectedly/);
   const unchangedTemplate = fieldReadBack(
@@ -429,6 +477,66 @@ test('fieldReadBack handles scrolled multi-line code editors and warns on unexpe
     'class Solution:\n    def maxArea(self, height: list[int]) -> int:\n        left = 0\n        right = len(height) - 1\n        return 0'
   );
   assert.match(unchangedTemplate, /does not contain the text you typed/);
+});
+
+test('content.js: effect probe detects selection changes in textarea and skips selection reading on masked fields', async () => {
+  const textarea: any = {
+    tagName: 'TEXTAREA',
+    nodeType: 1,
+    value: 'hello world',
+    selectionStart: 0,
+    selectionEnd: 0,
+    disabled: false,
+    readOnly: false,
+    closest: () => null,
+    getAttribute: () => 'Notes',
+    dispatchEvent: () => true,
+  };
+  const password: any = {
+    tagName: 'INPUT',
+    type: 'password',
+    nodeType: 1,
+    value: 'secret',
+    selectionStart: 0,
+    selectionEnd: 6,
+    disabled: false,
+    readOnly: false,
+    closest: () => null,
+    getAttribute: (name: string) => (name === 'type' ? 'password' : 'Password'),
+    dispatchEvent: () => true,
+  };
+  let listener: any = null;
+  const doc: any = {
+    activeElement: textarea,
+    documentElement: {},
+    hidden: true,
+    elementFromPoint: () => textarea,
+    querySelectorAll: () => [],
+    createTreeWalker: () => ({ nextNode: () => null }),
+  };
+  const win: any = {
+    location: { href: 'https://example.com/' },
+    innerWidth: 1200,
+    innerHeight: 800,
+    scrollX: 0,
+    scrollY: 0,
+    getComputedStyle: () => ({ pointerEvents: 'auto' }),
+    addEventListener: () => {},
+  };
+  new Function('window', 'document', 'chrome', CONTENT_SRC)(win, doc, {
+    runtime: { onMessage: { addListener: (fn: any) => { listener = fn; } } },
+  });
+
+  await new Promise((r) => { listener({ action: 'EFFECT_PROBE_BEGIN' }, {}, r); });
+  textarea.selectionEnd = 11;
+  const selected: any = await new Promise((r) => { listener({ action: 'EFFECT_PROBE_END' }, {}, r); });
+  assert.equal(selected.detail.selectionChanged, true);
+
+  doc.activeElement = password;
+  await new Promise((r) => { listener({ action: 'EFFECT_PROBE_BEGIN' }, {}, r); });
+  password.selectionStart = 2;
+  const masked: any = await new Promise((r) => { listener({ action: 'EFFECT_PROBE_END' }, {}, r); });
+  assert.equal(masked.detail.selectionChanged, false, 'masked fields never expose selection state changes');
 });
 
 test('right-click, double-click, hover, press_key URL change, F1-F12, and no post-press synthetic fallback', async (t) => {

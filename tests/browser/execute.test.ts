@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { executeAction, watchLoadStartWithChrome } from '../../src/background/browser/execute.ts';
+import { WAIT_POLL_MS, executeAction, watchLoadStartWithChrome } from '../../src/background/browser/execute.ts';
 import { fakeChrome } from '../helpers/fakeChrome.ts';
 
 test('executeAction - rejects immediately when signal is already aborted', async () => {
@@ -455,15 +455,18 @@ test('executeAction - wait allows up to 30s (M9) and click surfaces tab load tim
     readProbe: async () => null
   });
   assert.equal(waitRes.success, true);
-  assert.deepEqual(slept, [15_000]);
+  assert.equal(slept.reduce((a, b) => a + b, 0), 15_000);
+  assert.ok(slept.every((ms) => ms <= WAIT_POLL_MS), 'polling chunks never exceed WAIT_POLL_MS');
 
+  const slept90: Array<number> = [];
   await executeAction(101, { action: 'wait', amount: 90 }, {
     tabInfo: async () => ({ url: 'https://app.example.com/', title: 'App', windowId: 1, groupId: 0, status: 'complete' }),
     beginProbe: async () => {},
-    sleep: async (ms) => { slept.push(ms); },
+    sleep: async (ms) => { slept90.push(ms); },
     readProbe: async () => null
   });
-  assert.equal(slept[1], 30_000);
+  assert.equal(slept90.reduce((a, b) => a + b, 0), 30_000);
+  assert.ok(slept90.every((ms) => ms <= WAIT_POLL_MS));
 
   const slowRes = await executeAction(101, { action: 'click', element_id: 1 }, {
     dispatchAction: async () => ({ success: true, via: 'cdp', effect: 'dom_changed', message: 'Clicked' }),
@@ -474,4 +477,87 @@ test('executeAction - wait allows up to 30s (M9) and click surfaces tab load tim
   });
   assert.equal(slowRes.success, true);
   assert.match(String(slowRes.message), /still loading after 10s/);
+});
+
+test('executeAction - wait wakes early on substantial DOM/URL change, ignores tiny ticker updates, and handles abort mid-chunk', async () => {
+  let polls = 0;
+  const sleptEarly: Array<number> = [];
+  const earlyDom = await executeAction(101, { action: 'wait', amount: 10 }, {
+    tabInfo: async () => ({ url: 'https://app.example.com/', title: 'App', windowId: 1, groupId: 0, status: 'complete' }),
+    beginProbe: async () => {},
+    sleep: async (ms) => { sleptEarly.push(ms); },
+    readProbe: async () => {
+      polls += 1;
+      if (polls === 1) {
+        return {
+          base: true, url: 'https://app.example.com/', urlChanged: false,
+          focus: null, focusChanged: false, scroll: { x: 0, y: 0 }, scrollChanged: false,
+          container: null, textHash: 't1', textChanged: true, added: '1s', removed: '', changedChars: 2
+        };
+      }
+      return {
+        base: true, url: 'https://app.example.com/', urlChanged: false,
+        focus: null, focusChanged: false, scroll: { x: 0, y: 0 }, scrollChanged: false,
+        container: null, textHash: 't2', textChanged: true, added: 'Accepted 822/822', removed: 'Judging', changedChars: 24
+      };
+    }
+  });
+  assert.equal(sleptEarly.reduce((a, b) => a + b, 0), 4000, 'ignores 2-char ticker at 2s and wakes early at 4s on 24-char change');
+  assert.equal(earlyDom.effect, 'dom_changed');
+  assert.match(earlyDom.message || '', /Waited 4s \(page updated early\)/);
+
+  let url = 'https://app.example.com/1';
+  const urlWakeSleeps: Array<number> = [];
+  const earlyUrl = await executeAction(101, { action: 'wait', amount: 10 }, {
+    tabInfo: async () => ({ url, title: 'App', windowId: 1, groupId: 0, status: 'complete' }),
+    beginProbe: async () => {},
+    sleep: async (ms) => {
+      urlWakeSleeps.push(ms);
+      url = 'https://app.example.com/2';
+    },
+    waitForTabComplete: async () => {},
+    waitDomQuiet: async () => {},
+    readProbe: async () => null
+  });
+  assert.deepEqual(urlWakeSleeps, [2000]);
+  assert.equal(earlyUrl.effect, 'url_changed');
+  assert.match(earlyUrl.message || '', /Waited 2s \(page updated early\)/);
+
+  const ctrl = new AbortController();
+  let chunkCount = 0;
+  const aborted = await executeAction(101, { action: 'wait', amount: 10 }, {
+    signal: ctrl.signal,
+    tabInfo: async () => ({ url: 'https://app.example.com/', title: 'App', windowId: 1, groupId: 0, status: 'complete' }),
+    beginProbe: async () => {},
+    sleep: async () => { chunkCount += 1; if (chunkCount === 2) ctrl.abort(); },
+    readProbe: async () => null
+  });
+  assert.equal(aborted.success, false);
+  assert.equal(chunkCount, 2);
+});
+
+test('executeAction skips actionDelayMs for read_page and find_element while keeping it on click', async () => {
+  const slept: Array<number> = [];
+  const depsBase = {
+    actionDelayMs: 750,
+    sleep: async (ms: number) => { slept.push(ms); },
+    waitForTabComplete: async () => {},
+    waitDomQuiet: async () => {},
+    readProbe: async () => null,
+  };
+  await executeAction(101, { action: 'read_page' }, {
+    ...depsBase,
+    dispatchAction: async () => ({ success: true, via: 'synthetic', message: 'ok', result: { pageText: 'hi' } }),
+  } as any);
+  await executeAction(101, { action: 'find_element', query: 'Run' }, {
+    ...depsBase,
+    dispatchAction: async () => ({ success: true, via: 'synthetic', message: '[1] button "Run"' }),
+  } as any);
+  assert.deepEqual(slept, [], 'read-only verbs skip actionDelayMs');
+
+  await executeAction(101, { action: 'click', element_id: 1 }, {
+    ...depsBase,
+    dispatchAction: async () => ({ success: true, via: 'cdp', effect: 'dom_changed', message: 'Clicked' }),
+  } as any);
+  assert.deepEqual(slept, [750], 'interactive click still waits actionDelayMs');
 });

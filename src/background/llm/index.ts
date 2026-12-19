@@ -11,9 +11,11 @@ import { assertSecureCustomTransport, assertSecureEndpointTransport, createCusto
 import type { ProviderCall } from './factory.ts';
 import { callGeminiWithTools } from './geminiTools.ts';
 import { callOllama } from './ollama.ts';
+import { resetOriginStripCache } from './originHeader.ts';
 import { NVIDIA_BASE_URL, baseUrlOf, endpointOriginOf, getApiKey, normalizeCustomOpenaiBase, normalizeNvidiaBaseUrl, providerOf, timeoutMsOf, timeoutSourceOf, withV1 } from './settings.ts';
 import { readOllamaStream, readOpenAiStream } from './stream.ts';
-import type { AnthropicThinkingBlock } from './stream.ts';
+import type { AnthropicThinkingBlock, StreamStage } from './stream.ts';
+export type { StreamStage } from './stream.ts';
 import { getEffectiveContextWindow } from './models.ts';
 import { NO_PATCH, applyEffortPatch, effortPatch, effortSupportOf, geminiThinkingConfig, learnValuesFromError, nearestSupportedLevel, ollamaThink, openaiReasoningBody, refusedEffortField, registryDialect, rememberRefused, resolveEffortSupport } from './effort.ts';
 import type { EffortLevel, EffortPatch, EffortSupport } from './effort.ts';
@@ -30,6 +32,7 @@ export type { ChatTurn, CompletionOptions, LlmSettings, TokenUsage } from './typ
 export interface ToolCall {
   id: string;
   function: { name: string; arguments: string };
+  thoughtSignature?: string;
 }
 
 export type ContentPart = {
@@ -41,6 +44,7 @@ export type ContentPart = {
 export type LlmToolCallInput = {
   id?: string;
   type?: string;
+  thoughtSignature?: string;
   function?: {
     name?: string;
     arguments?: string | JsonObject;
@@ -52,6 +56,7 @@ export interface LlmMessage {
   content?: string | Array<ContentPart> | null;
   tool_calls?: Array<LlmToolCallInput>;
   tool_call_id?: string;
+  reasoning_content?: string;
   reasoning_details?: Array<JsonValue | unknown>;
   thinkingBlocks?: Array<AnthropicThinkingBlock>;
   images?: Array<string>;
@@ -71,6 +76,7 @@ export type OllamaMessage = {
   content?: string | Array<ContentPart> | null;
   tool_calls?: Array<OllamaToolCall>;
   tool_call_id?: string;
+  thinking?: string;
   images?: Array<string>;
 };
 
@@ -88,6 +94,7 @@ export type TypedToolMessage = {
   content?: string | Array<ContentPart> | null;
   tool_calls?: Array<TypedToolCall>;
   tool_call_id?: string;
+  reasoning_content?: string;
   reasoning_details?: Array<JsonValue>;
   images?: Array<string>;
 };
@@ -116,11 +123,13 @@ export interface ProviderOptions {
   toolChoice?: 'auto' | 'none';
   signal?: AbortSignal;
   effort?: EffortLevel;
+  onStage?: (stage: StreamStage) => void;
 }
 
 export interface ToolReply {
   text?: string;
   tool_calls?: Array<ToolCall>;
+  resolvedModel?: string;
   reasoning?: string;
   thinkingBlocks?: Array<AnthropicThinkingBlock>;
   reasoningDetails?: Array<JsonValue>;
@@ -146,9 +155,12 @@ interface RequestHeaders {
 
 const OPENAI_TOOL_PROVIDERS = new Set(['openai', 'openai_compatible', 'openrouter', 'groq', 'nvidia', 'agent_router']);
 const REASONING_DETAILS_REFUSED = new Set<string>();
+const REASONING_CONTENT_REFUSED = new Set<string>();
 
 export function resetToolClientCaches(): void {
   REASONING_DETAILS_REFUSED.clear();
+  REASONING_CONTENT_REFUSED.clear();
+  resetOriginStripCache();
 }
 
 function toThinkingConfigJson(cfg: NonNullable<CompletionOptions['thinkingConfig']>): JsonObject {
@@ -175,7 +187,7 @@ export async function callProviderWithTools(
   }
   const effortSettings = { ...settings, provider: providerId };
   const asked = options.effort ?? 'auto';
-  const effort: EffortSupport | null = asked === 'auto' || custom ? null : await resolveEffortSupport(effortSettings, options.signal);
+  const effort: EffortSupport | null = asked === 'auto' ? null : await resolveEffortSupport(effortSettings, options.signal);
   const level = effort ? nearestSupportedLevel(asked, effort.levels) : 'auto';
   const callEffort: CallEffort | null = effort !== null && effort.dialect !== 'none' && level !== 'auto'
     ? { support: effort, level }
@@ -183,17 +195,17 @@ export async function callProviderWithTools(
 
   return withDeadline({ provider: providerId, timeoutMs: timeoutMsOf(settings), signal: options.signal, source: timeoutSourceOf(settings) }, async (callSignal, touch): Promise<ToolReply> => {
     if (providerId === 'ollama') {
-      return callOllamaWithTools(settings, formattedMessages, options.tools, toolChoice, callSignal, callEffort, touch);
+      return callOllamaWithTools(settings, formattedMessages, options.tools, toolChoice, callSignal, callEffort, touch, options.onStage);
     }
     if (providerId === 'anthropic' || custom?.protocol === 'anthropic') {
-      return callAnthropicWithTools(settings, formattedMessages, options.tools, toolChoice, providerId, callSignal, callEffort, touch);
+      return callAnthropicWithTools(settings, formattedMessages, options.tools, toolChoice, providerId, callSignal, callEffort, touch, options.onStage);
     }
     if (providerId === 'gemini') {
       const thinkingConfig = callEffort ? geminiThinkingConfig(callEffort.support.dialect, callEffort.level, callEffort.support.values) : undefined;
-      return callGeminiWithTools(settings, formattedMessages, options.tools, toolChoice, callSignal, callEffort, thinkingConfig, touch);
+      return callGeminiWithTools(settings, formattedMessages, options.tools, toolChoice, callSignal, callEffort, thinkingConfig, touch, options.onStage);
     }
     if (OPENAI_TOOL_PROVIDERS.has(providerId) || custom?.protocol === 'openai') {
-      return callOpenAICompatibleWithTools(settings, formattedMessages, options.tools, toolChoice, providerId, callSignal, callEffort, touch);
+      return callOpenAICompatibleWithTools(settings, formattedMessages, options.tools, toolChoice, providerId, callSignal, callEffort, touch, options.onStage);
     }
     const thinkingConfig = callEffort ? geminiThinkingConfig(callEffort.support.dialect, callEffort.level, callEffort.support.values) : undefined;
     try {
@@ -308,6 +320,9 @@ function buildOllamaMessageFrom(message: LlmMessage, contentOverride?: string, i
   if (contentOverride !== undefined) out.content = contentOverride;
   else if (message.content !== undefined) out.content = message.content;
   if (message.tool_call_id !== undefined) out.tool_call_id = message.tool_call_id;
+  if (message.role === 'assistant' && typeof message.reasoning_content === 'string' && message.reasoning_content.length > 0) {
+    out.thinking = message.reasoning_content;
+  }
   if (images && images.length > 0) out.images = images;
   else if (message.images !== undefined) out.images = message.images;
   if (Array.isArray(message.tool_calls)) {
@@ -425,7 +440,8 @@ async function callOllamaWithTools(
   toolChoice: 'auto' | 'none',
   signal: AbortSignal,
   effort: CallEffort | null,
-  onActivity?: () => void
+  onActivity?: () => void,
+  onStage?: (stage: StreamStage) => void
 ): Promise<ToolReply> {
   (tools || []).forEach(assertToolSchema);
   const baseUrl = (baseUrlOf(settings) || 'http://localhost:11434').replace(/\/+$/, '');
@@ -487,7 +503,7 @@ async function callOllamaWithTools(
     );
   }
 
-  const parsed = await readOllamaStream(response, onActivity);
+  const parsed = await readOllamaStream(response, onActivity, onStage);
   const reasoning = parsed.thinking ? parsed.thinking : undefined;
   const usage = parsed.usage;
   const finish = finishReasonFields(parsed.doneReason);
@@ -523,10 +539,17 @@ function withoutReasoningDetails(message: TypedToolMessage): TypedToolMessage {
   return copy;
 }
 
-function openaiEffortPatch(providerId: string, effort: CallEffort): EffortPatch {
+function withoutReasoningContent(message: TypedToolMessage): TypedToolMessage {
+  if (!('reasoning_content' in message)) return message;
+  const copy = { ...message };
+  delete copy.reasoning_content;
+  return copy;
+}
+
+function openaiEffortPatch(providerId: string, effort: CallEffort, openaiReasoner: boolean): EffortPatch {
   if (effort.support.dialect === 'anthropic-budget' || effort.support.dialect === 'anthropic-adaptive') return NO_PATCH;
   const patch = effortPatch(effort.support.dialect, effort.level, effort.support.values);
-  return providerId === 'openai' ? openaiReasoningBody(patch) : patch;
+  return providerId === 'openai' && openaiReasoner ? openaiReasoningBody(patch) : patch;
 }
 
 async function callOpenAICompatibleWithTools(
@@ -537,7 +560,8 @@ async function callOpenAICompatibleWithTools(
   providerId: string,
   signal: AbortSignal,
   effort: CallEffort | null,
-  onActivity?: () => void
+  onActivity?: () => void,
+  onStage?: (stage: StreamStage) => void
 ): Promise<ToolReply> {
   (tools || []).forEach(assertToolSchema);
   const baseUrl = toolBaseUrlOf(settings, providerId);
@@ -558,15 +582,16 @@ async function callOpenAICompatibleWithTools(
 
   const endpointKey = `${providerId}|${url}|${String(settings.model || '')}`;
   const stripReasoning = providerId === 'nvidia' || REASONING_DETAILS_REFUSED.has(endpointKey);
-  const typedMessages = withTypedToolCalls(messages);
-  const preparedMessages = stripReasoning ? typedMessages.map(withoutReasoningDetails) : typedMessages;
-  const outgoingHasReasoningDetails = preparedMessages.some((m) => 'reasoning_details' in m);
+  const stripReasoningContent = providerId === 'openai' || REASONING_CONTENT_REFUSED.has(endpointKey);
+  let currentMessages = withTypedToolCalls(messages);
+  if (stripReasoning) currentMessages = currentMessages.map(withoutReasoningDetails);
+  if (stripReasoningContent) currentMessages = currentMessages.map(withoutReasoningContent);
 
   const openaiReasoner = providerId === 'openai' && registryDialect('openai', String(settings.model || '')) === 'openai';
   const completionPolicy = resolveOpenAiCompletionPolicy({ providerId, settings, custom, openaiReasoner });
   const payload: JsonObject = {
     model: settings.model,
-    messages: preparedMessages,
+    messages: currentMessages,
     tools: openaiTools,
     tool_choice: toolChoice === 'none' ? 'none' : 'auto',
     stream: true
@@ -591,13 +616,14 @@ async function callOpenAICompatibleWithTools(
   });
 
   const effortSettings = { ...settings, provider: providerId };
-  let current: CallEffort | null = custom ? null : effort;
+  let current: CallEffort | null = effort;
   let response: Response;
   let sent: ToolReply['effortSent'] = null;
   let strippedByRetry = false;
+  let strippedContentByRetry = false;
   let effortAttempts = 0;
   for (;;) {
-    const patch = current ? openaiEffortPatch(providerId, current) : null;
+    const patch = current ? openaiEffortPatch(providerId, current, openaiReasoner) : null;
     const fields = patch ? patch.set : {};
     sent = current && Object.keys(fields).length
       ? { dialect: current.support.dialect, level: current.level, source: current.support.source, fields }
@@ -605,10 +631,20 @@ async function callOpenAICompatibleWithTools(
     response = await post(patch ? applyEffortPatch(payload, patch) : payload);
     if (response.ok) break;
     const text = watch.body() ?? await response.clone().text();
-    if ((response.status === 400 || response.status === 422) && outgoingHasReasoningDetails && !strippedByRetry && /reasoning_details/i.test(text)) {
+    const hasReasoningDetails = currentMessages.some((m) => 'reasoning_details' in m);
+    if ((response.status === 400 || response.status === 422) && hasReasoningDetails && !strippedByRetry && /reasoning_details/i.test(text)) {
       REASONING_DETAILS_REFUSED.add(endpointKey);
       strippedByRetry = true;
-      payload.messages = typedMessages.map(withoutReasoningDetails);
+      currentMessages = currentMessages.map(withoutReasoningDetails);
+      payload.messages = currentMessages;
+      continue;
+    }
+    const hasReasoningContent = currentMessages.some((m) => 'reasoning_content' in m);
+    if ((response.status === 400 || response.status === 422) && hasReasoningContent && !strippedContentByRetry && /reasoning_content/i.test(text)) {
+      REASONING_CONTENT_REFUSED.add(endpointKey);
+      strippedContentByRetry = true;
+      currentMessages = currentMessages.map(withoutReasoningContent);
+      payload.messages = currentMessages;
       continue;
     }
     if (!sent || !patch || !current || effortAttempts >= 2) break;
@@ -645,7 +681,7 @@ async function callOpenAICompatibleWithTools(
     );
   }
 
-  const parsed = await readOpenAiStream(response, onActivity);
+  const parsed = await readOpenAiStream(response, onActivity, onStage);
   watch.recordBody(parsed.raw, response.status);
   const reasoning = parsed.reasoning;
   const reasoningDetails = parsed.reasoningDetails;
@@ -660,12 +696,14 @@ async function callOpenAICompatibleWithTools(
       effortSent: sent,
       ...finish
     };
+    if (parsed.model) reply.resolvedModel = parsed.model;
     if (parsed.content) reply.text = parsed.content;
     if (usage) reply.usage = usage;
     return reply;
   }
 
   const reply: ToolReply = { text: parsed.content || '', reasoning, reasoningDetails, effortSent: sent, ...finish };
+  if (parsed.model) reply.resolvedModel = parsed.model;
   if (usage) reply.usage = usage;
   return reply;
 }
@@ -696,6 +734,9 @@ export function withTypedToolCalls(messages: ReadonlyArray<LlmMessage>): Array<T
     if (message.tool_call_id !== undefined) cleaned.tool_call_id = message.tool_call_id;
     if (message.images !== undefined) cleaned.images = message.images;
     if (Array.isArray(message.reasoning_details)) cleaned.reasoning_details = toJsonArray(message.reasoning_details);
+    if (message.role === 'assistant' && typeof message.reasoning_content === 'string' && message.reasoning_content.length > 0 && !(Array.isArray(message.reasoning_details) && message.reasoning_details.length > 0)) {
+      cleaned.reasoning_content = message.reasoning_content;
+    }
     if (Array.isArray(message.tool_calls)) {
       cleaned.tool_calls = message.tool_calls.map((call) => ({
         id: call.id,
