@@ -213,6 +213,106 @@ function composedOrder(doc: Scope): Map<Element, number> {
   return order;
 }
 
+export const LABEL_SKIP_TAGS = new Set(['SELECT', 'TEXTAREA', 'INPUT', 'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE']);
+
+function isElementLike(node: Node): node is Element {
+  return node.nodeType === 1 || node.nodeType === undefined;
+}
+
+function hasNonSkippedText(node: Node): boolean {
+  if (node.nodeType === 3) return Boolean((node.textContent || '').trim());
+  if (!isElementLike(node)) return false;
+  if (LABEL_SKIP_TAGS.has((node.tagName || '').toUpperCase())) return false;
+  if (node.childNodes && node.childNodes.length > 0) {
+    for (const child of Array.from(node.childNodes)) {
+      if (hasNonSkippedText(child)) return true;
+    }
+    return false;
+  }
+  return Boolean((node.textContent || '').trim());
+}
+
+function readSvgStyle(svg: Element, win?: Window | null): CSSStyleDeclaration | null {
+  if (!win || typeof win.getComputedStyle !== 'function') return null;
+  try {
+    return win.getComputedStyle(svg);
+  } catch {
+    return null;
+  }
+}
+
+export function svgIsVisibleIcon(svg: Element, win?: Window | null): boolean {
+  if (typeof svg.getAttribute === 'function' && svg.getAttribute('hidden') !== null) return false;
+  const style = readSvgStyle(svg, win);
+  if (style && (style.display === 'none' || style.visibility === 'hidden')) return false;
+  if (typeof svg.getBoundingClientRect === 'function') {
+    try {
+      const rect = svg.getBoundingClientRect();
+      if ((rect.width > 0 || rect.height > 0) && (rect.width > 48 || rect.height > 48)) return false;
+    } catch {
+      return true;
+    }
+  }
+  return true;
+}
+
+function styleWindow(win?: Window | null): Window | undefined {
+  if (win && typeof win.getComputedStyle === 'function') return win;
+  return typeof window !== 'undefined' && typeof window.getComputedStyle === 'function' ? window : undefined;
+}
+
+function isUsableNamedLabel(el: Element, win?: Window | null): boolean {
+  try {
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 2 || rect.height <= 2) return false;
+  } catch {
+    return false;
+  }
+  if (!win || typeof win.getComputedStyle !== 'function') return true;
+  try {
+    return win.getComputedStyle(el).pointerEvents !== 'none';
+  } catch {
+    return true;
+  }
+}
+
+function hasLabelName(el: Element, doc: Scope, win?: Window | null): boolean {
+  const rawText = 'innerText' in el && typeof el.innerText === 'string'
+    ? el.innerText
+    : (el.textContent || '');
+  if (rawText.trim()) return true;
+  if (typeof el.getAttribute === 'function') {
+    if ((el.getAttribute('aria-label') || '').trim()) return true;
+    if ((el.getAttribute('title') || '').trim()) return true;
+    const labelledBy = (el.getAttribute('aria-labelledby') || '').trim();
+    if (labelledBy) {
+      const root = typeof el.getRootNode === 'function' ? el.getRootNode() : null;
+      const ownerDoc = el.ownerDocument || null;
+      for (const refId of new Set(labelledBy.split(/\s+/))) {
+        const ref = lookupById(root, refId) || lookupById(doc, refId) || lookupById(ownerDoc, refId);
+        if (ref && ref !== el && hasNonSkippedText(ref)) return true;
+      }
+    }
+  }
+  if (typeof el.querySelectorAll === 'function') {
+    try {
+      for (const node of Array.from(el.querySelectorAll('img[alt], svg'))) {
+        const tag = (node.tagName || '').toUpperCase();
+        if (tag === 'IMG') {
+          if ((node.getAttribute('alt') || '').trim()) return true;
+        } else if (tag === 'SVG' && svgIsVisibleIcon(node, win)) {
+          if ((node.getAttribute('aria-label') || '').trim()) return true;
+          const titleEl = typeof node.querySelector === 'function' ? node.querySelector('title') : null;
+          if (titleEl && (titleEl.textContent || '').trim()) return true;
+        }
+      }
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 function isClickableLeaf(el: Element, win?: Window | null): boolean {
   const children = el.children;
   if (children && children.length > 0) return false;
@@ -227,12 +327,10 @@ function isClickableLeaf(el: Element, win?: Window | null): boolean {
     ? ((el.getAttribute('aria-label') || '').trim() || (el.getAttribute('title') || '').trim())
     : '';
   if (!text && !label) return false;
-  const styleWin = win && typeof win.getComputedStyle === 'function'
-    ? win
-    : (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function' ? window : undefined);
-  if (!styleWin) return false;
+  const view = styleWindow(win);
+  if (!view) return false;
   try {
-    const style = styleWin.getComputedStyle(el);
+    const style = view.getComputedStyle(el);
     return style.cursor === 'pointer' && style.pointerEvents !== 'none';
   } catch {
     return false;
@@ -296,10 +394,35 @@ function collectFrom(scope: Scope, doc: Document, add: (el: Element) => void, ke
     if (isVisible(el) && !(inShadow && hasAtomicListedAncestor(el, kept))) add(el);
   }
 
+  const proxyCandidates: Array<{ label: Element; control: Element }> = [];
+  const proxyGroups = new Map<Element, Array<Element>>();
   for (const label of Array.from(scope.querySelectorAll('label'))) {
     if (kept.has(label) || !isVisible(label) || hasListedAncestor(label, kept)) continue;
     const control = labeledControl(label, idScope);
     if (!control || (control.getAttribute('type') || '').toLowerCase() === 'hidden' || isVisible(control)) continue;
+    proxyCandidates.push({ label, control });
+    const group = proxyGroups.get(control);
+    if (group) group.push(label);
+    else proxyGroups.set(control, [label]);
+  }
+  const droppedProxies = new Set<Element>();
+  const view = styleWindow(doc.defaultView);
+  for (const labels of proxyGroups.values()) {
+    if (labels.length < 2) continue;
+    const named = new Map<Element, boolean>();
+    let hasUsableNamed = false;
+    for (const label of labels) {
+      const isNamed = hasLabelName(label, idScope, view);
+      named.set(label, isNamed);
+      if (isNamed && isUsableNamedLabel(label, view)) hasUsableNamed = true;
+    }
+    if (!hasUsableNamed) continue;
+    for (const label of labels) {
+      if (!named.get(label)) droppedProxies.add(label);
+    }
+  }
+  for (const { label } of proxyCandidates) {
+    if (droppedProxies.has(label) || hasListedAncestor(label, kept)) continue;
     add(label);
   }
 

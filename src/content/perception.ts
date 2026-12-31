@@ -1,7 +1,7 @@
 
 import { MASKED_FIELD_KINDS } from '../shared/maskedFields.ts';
 import { sanitizeSectionHeading } from './sectionContext.ts';
-import { labeledControl } from './snapshot.ts';
+import { LABEL_SKIP_TAGS, labeledControl, svgIsVisibleIcon } from './snapshot.ts';
 
 export interface ElementLocator {
   index: number;
@@ -360,30 +360,6 @@ function svgClassIconHint(svg: Element): string {
   return '';
 }
 
-function readSvgStyle(svg: Element, win?: Window | null): CSSStyleDeclaration | null {
-  if (!win || typeof win.getComputedStyle !== 'function') return null;
-  try {
-    return win.getComputedStyle(svg);
-  } catch {
-    return null;
-  }
-}
-
-function svgIsVisibleIcon(svg: Element, win?: Window | null): boolean {
-  if (typeof svg.getAttribute === 'function' && svg.getAttribute('hidden') !== null) return false;
-  const style = readSvgStyle(svg, win);
-  if (style && (style.display === 'none' || style.visibility === 'hidden')) return false;
-  if (typeof svg.getBoundingClientRect === 'function') {
-    try {
-      const rect = svg.getBoundingClientRect();
-      if ((rect.width > 0 || rect.height > 0) && (rect.width > 48 || rect.height > 48)) return false;
-    } catch {
-      return true;
-    }
-  }
-  return true;
-}
-
 export function childSvgIconHints(el: Element, win?: Window | null): Array<string> {
   if (typeof el.querySelectorAll !== 'function') return [];
   const hints: Array<string> = [];
@@ -412,8 +388,6 @@ function hasLabelsProp(el: Element): el is Element & { labels: ArrayLike<Element
     && 'length' in el.labels
     && typeof el.labels.length === 'number';
 }
-
-const LABEL_SKIP_TAGS = new Set(['SELECT', 'TEXTAREA', 'INPUT', 'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE']);
 
 function isMaskedLabelSubtree(el: Element): boolean {
   const tag = (el.tagName || '').toLowerCase();

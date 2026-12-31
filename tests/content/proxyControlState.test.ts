@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import { DOMCompressor } from '../../src/content/domCompressor.ts';
 import { getElementSummary, selectedOptionText } from '../../src/content/perception.ts';
 import { extractPageTextFromDocument, extractFullPageTextFromDocument } from '../../src/content/pageText.ts';
-import { labeledControl } from '../../src/content/snapshot.ts';
+import { findInteractiveElements, labeledControl } from '../../src/content/snapshot.ts';
 import { fakeDocument, fakeWindow, parseHtml } from '../helpers/fakeElementTree.ts';
 import { withGlobals } from '../helpers/contentGlobals.ts';
 
@@ -892,4 +892,286 @@ test('getElementSummary and labelOfElement prefer <label for> when aria-label ma
   activeState.el = humanEl;
   const res2 = await dispatch('EFFECT_PROBE_BEGIN');
   assert.equal(res2.baseline?.focus?.label, 'textbox "Billing Email"');
+});
+
+test('snapshot and findElements drop unnamed duplicate proxy labels when a clickable named label targets the same hidden control', () => {
+  const doc = new MockDocument({
+    tag: 'body',
+    children: [
+      {
+        tag: 'main',
+        children: [
+          { tag: 'input', attrs: { type: 'checkbox', id: 'notify' }, rect: { width: 1, height: 1 }, checked: false },
+          { tag: 'label', attrs: { for: 'notify' }, text: 'Notifications' },
+          {
+            tag: 'label',
+            attrs: { for: 'notify', class: 'switch-track' },
+            children: [{ tag: 'span', attrs: { 'data-text-on': 'On', 'data-text-off': 'Off' } }],
+          },
+          { tag: 'input', attrs: { type: 'checkbox', id: 'alerts' }, rect: { width: 1, height: 1 }, checked: true },
+          { tag: 'label', attrs: { for: 'alerts', class: 'switch-track' } },
+          { tag: 'label', attrs: { for: 'alerts' }, text: 'Email alerts' },
+          { tag: 'label', attrs: { for: 'wrapped-toggle', class: 'switch-track' } },
+          {
+            tag: 'label',
+            text: 'Compact mode',
+            children: [{ tag: 'input', attrs: { type: 'checkbox', id: 'wrapped-toggle', style: 'display:none' }, checked: false }],
+          },
+          { tag: 'input', attrs: { type: 'checkbox', id: 'hidden-span' }, rect: { width: 1, height: 1 }, checked: false },
+          {
+            tag: 'label',
+            attrs: { for: 'hidden-span' },
+            children: [{ tag: 'span', attrs: { style: 'display:none' }, text: 'Invisible' }],
+          },
+          { tag: 'label', attrs: { for: 'hidden-span' }, text: 'Visible setting' },
+          { tag: 'input', attrs: { type: 'password', id: 'hidden-pw', style: 'display:none' }, value: 's3cr3t' },
+          { tag: 'label', attrs: { for: 'hidden-pw' }, text: 'Passphrase' },
+          { tag: 'label', attrs: { for: 'hidden-pw', class: 'toggle-box' } },
+        ],
+      },
+    ],
+  });
+  const win = makeWindow(doc);
+  const compressor = new DOMCompressor();
+  const snapshot = withGlobals({ document: doc, window: win, CSS: win.CSS }, () => compressor.getSnapshot());
+
+  const forControl = (id: string) => snapshot.elements.filter((e) => e.formatted.includes(`for="${id}"`));
+  assert.deepEqual(forControl('notify').map((e) => e.text), ['Notifications']);
+  assert.deepEqual(forControl('alerts').map((e) => e.text), ['Email alerts']);
+  assert.equal(forControl('alerts')[0].checked, true);
+  assert.deepEqual(forControl('wrapped-toggle').map((e) => e.text), ['Compact mode']);
+  assert.deepEqual(forControl('hidden-span').map((e) => e.text), ['Visible setting']);
+  assert.equal(snapshot.elements.length, 5);
+  const pwMatches = snapshot.elements.filter((e) => e.formatted.includes('(user only)'));
+  assert.equal(pwMatches.length, 1);
+  assert.doesNotMatch(pwMatches[0].locator.cssPath, /toggle-box/);
+  assert.equal(snapshot.elements[4].id, pwMatches[0].id);
+  const pwEl = compressor.getElement(pwMatches[0].id);
+  assert.equal(pwEl?.textContent, 'Passphrase');
+
+  const notifyFind = withGlobals({ document: doc, window: win, CSS: win.CSS }, () => compressor.findElements('Notifications'));
+  assert.equal(notifyFind.foundCount, 1);
+  assert.match(notifyFind.matches[0].line, /label "Notifications" \(checkbox for="notify"\)/);
+
+  const alertsFind = withGlobals({ document: doc, window: win, CSS: win.CSS }, () => compressor.findElements('alerts'));
+  assert.equal(alertsFind.foundCount, 1);
+  assert.match(alertsFind.matches[0].line, /label "Email alerts" \(checkbox for="alerts" checked\)/);
+});
+
+test('proxy label deduplication keeps visible empty fallback, distinct controls, distinct names, non-clickable name fallback, and accessible icon names', () => {
+  const doc = new MockDocument({
+    tag: 'body',
+    children: [
+      {
+        tag: 'main',
+        children: [
+          { tag: 'input', attrs: { type: 'checkbox', id: 'hidden-name' }, rect: { width: 1, height: 1 }, checked: false },
+          { tag: 'label', attrs: { for: 'hidden-name', style: 'display:none' }, text: 'Hidden label' },
+          { tag: 'label', attrs: { for: 'hidden-name' } },
+
+          { tag: 'input', attrs: { type: 'checkbox', id: 'zero-name' }, rect: { width: 1, height: 1 }, checked: false },
+          { tag: 'label', attrs: { for: 'zero-name' }, text: 'Zero label', rect: { width: 0, height: 0 } },
+          { tag: 'label', attrs: { for: 'zero-name' } },
+
+          { tag: 'input', attrs: { type: 'checkbox', id: 'diff-a' }, rect: { width: 1, height: 1 }, checked: false },
+          { tag: 'label', attrs: { for: 'diff-a' }, text: 'First control' },
+          { tag: 'input', attrs: { type: 'checkbox', id: 'diff-b' }, rect: { width: 1, height: 1 }, checked: false },
+          { tag: 'label', attrs: { for: 'diff-b' } },
+
+          { tag: 'input', attrs: { type: 'checkbox', id: 'dual-named' }, rect: { width: 1, height: 1 }, checked: false },
+          { tag: 'label', attrs: { for: 'dual-named' }, text: 'Enable' },
+          { tag: 'label', attrs: { for: 'dual-named' }, text: 'Weekly digest' },
+
+          { tag: 'input', attrs: { type: 'checkbox', id: 'pe-none' }, rect: { width: 1, height: 1 }, checked: false },
+          { tag: 'label', attrs: { for: 'pe-none' }, text: 'Read-only label', style: { pointerEvents: 'none' } },
+          { tag: 'label', attrs: { for: 'pe-none' } },
+
+          { tag: 'span', attrs: { id: 'ext-name' }, text: 'Referenced name' },
+          { tag: 'input', attrs: { type: 'checkbox', id: 'aria-ref' }, rect: { width: 1, height: 1 }, checked: false },
+          { tag: 'label', attrs: { for: 'aria-ref', 'aria-labelledby': 'ext-name' } },
+          { tag: 'label', attrs: { for: 'aria-ref' } },
+
+          { tag: 'input', attrs: { type: 'checkbox', id: 'aria-lbl' }, rect: { width: 1, height: 1 }, checked: false },
+          { tag: 'label', attrs: { for: 'aria-lbl', 'aria-label': 'Pin item' } },
+          { tag: 'label', attrs: { for: 'aria-lbl' } },
+
+          { tag: 'input', attrs: { type: 'checkbox', id: 'img-lbl' }, rect: { width: 1, height: 1 }, checked: false },
+          { tag: 'label', attrs: { for: 'img-lbl' }, children: [{ tag: 'img', attrs: { alt: 'Favorite' } }] },
+          { tag: 'label', attrs: { for: 'img-lbl' } },
+
+          { tag: 'input', attrs: { type: 'checkbox', id: 'svg-lbl' }, rect: { width: 1, height: 1 }, checked: false },
+          { tag: 'label', attrs: { for: 'svg-lbl' }, children: [{ tag: 'svg', attrs: { 'aria-label': 'Bookmark' }, rect: { width: 16, height: 16 } }] },
+          { tag: 'label', attrs: { for: 'svg-lbl' } },
+
+          { tag: 'input', attrs: { type: 'checkbox', id: 'svg-title-lbl' }, rect: { width: 1, height: 1 }, checked: false },
+          { tag: 'label', attrs: { for: 'svg-title-lbl' }, children: [{ tag: 'svg', rect: { width: 16, height: 16 }, children: [{ tag: 'title', text: 'Star' }] }] },
+          { tag: 'label', attrs: { for: 'svg-title-lbl' } },
+
+          { tag: 'input', attrs: { type: 'checkbox', id: 'title-attr-lbl' }, rect: { width: 1, height: 1 }, checked: false },
+          { tag: 'label', attrs: { for: 'title-attr-lbl', title: 'Mute thread' } },
+          { tag: 'label', attrs: { for: 'title-attr-lbl' } },
+        ],
+      },
+    ],
+  });
+  const win = makeWindow(doc);
+  const compressor = new DOMCompressor();
+  const snapshot = withGlobals({ document: doc, window: win, CSS: win.CSS }, () => compressor.getSnapshot());
+  const forControl = (id: string) => snapshot.elements.filter((e) => e.formatted.includes(`for="${id}"`));
+
+  assert.equal(forControl('hidden-name').length, 1);
+  assert.equal(forControl('hidden-name')[0].text, 'element');
+  assert.equal(forControl('zero-name').length, 1);
+  assert.equal(forControl('zero-name')[0].text, 'element');
+  assert.deepEqual(forControl('diff-a').map((e) => e.text), ['First control']);
+  assert.deepEqual(forControl('diff-b').map((e) => e.text), ['element']);
+  assert.deepEqual(forControl('dual-named').map((e) => e.text), ['Enable', 'Weekly digest']);
+  assert.equal(forControl('pe-none').length, 2);
+  assert.equal(forControl('aria-ref').length, 1);
+  assert.match(forControl('aria-ref')[0].formatted, /label="Referenced name"/);
+  assert.equal(forControl('aria-lbl').length, 1);
+  assert.equal(forControl('aria-lbl')[0].text, 'Pin item');
+  assert.equal(forControl('img-lbl').length, 1);
+  assert.match(forControl('img-lbl')[0].formatted, /label="Favorite"/);
+  assert.equal(forControl('svg-lbl').length, 1);
+  assert.match(forControl('svg-lbl')[0].formatted, /label="bookmark"/);
+  assert.equal(forControl('svg-title-lbl').length, 1);
+  assert.match(forControl('svg-title-lbl')[0].formatted, /label "Star" \(checkbox for="svg-title-lbl"\)/);
+  assert.equal(forControl('title-attr-lbl').length, 1);
+  assert.match(forControl('title-attr-lbl')[0].formatted, /label="Mute thread"/);
+
+  const pinFind = withGlobals({ document: doc, window: win, CSS: win.CSS }, () => compressor.findElements('Pin item'));
+  assert.equal(pinFind.foundCount, 1);
+  assert.match(pinFind.matches[0].line, /label "Pin item" \(label="Pin item" checkbox for="aria-lbl"\)/);
+  const muteFind = withGlobals({ document: doc, window: win, CSS: win.CSS }, () => compressor.findElements('Mute thread'));
+  assert.equal(muteFind.foundCount, 1);
+  assert.match(muteFind.matches[0].line, /label="Mute thread"/);
+});
+
+test('proxy label deduplication guards self-ref, skipped tags, hidden/oversized SVGs, clipped named labels, dual unnamed, nested labels, shadow IDs, and query errors', () => {
+  const doc = new MockDocument({
+    tag: 'body',
+    children: [
+      {
+        tag: 'main',
+        children: [
+          { tag: 'input', attrs: { type: 'checkbox', id: 'clipped-name' }, rect: { width: 1, height: 1 }, checked: false },
+          { tag: 'label', attrs: { for: 'clipped-name' }, text: 'SR label', rect: { width: 1, height: 1 } },
+          { tag: 'label', attrs: { for: 'clipped-name' } },
+
+          { tag: 'input', attrs: { type: 'checkbox', id: 'self-ref' }, rect: { width: 1, height: 1 }, checked: false },
+          {
+            tag: 'label',
+            attrs: { id: 'self-lbl', for: 'self-ref', 'aria-labelledby': 'self-lbl' },
+            children: [{ tag: 'span', attrs: { style: 'display:none' }, text: 'Hidden' }],
+          },
+          { tag: 'label', attrs: { for: 'self-ref' } },
+
+          { tag: 'span', attrs: { id: 'style-only' }, children: [{ tag: 'style', text: '.x { color: red }' }] },
+          { tag: 'input', attrs: { type: 'checkbox', id: 'style-ref' }, rect: { width: 1, height: 1 }, checked: false },
+          { tag: 'label', attrs: { for: 'style-ref', 'aria-labelledby': 'style-only missing-id  ' } },
+          { tag: 'label', attrs: { for: 'style-ref' } },
+
+          { tag: 'input', attrs: { type: 'checkbox', id: 'hidden-svg' }, rect: { width: 1, height: 1 }, checked: false },
+          { tag: 'label', attrs: { for: 'hidden-svg' }, children: [{ tag: 'svg', attrs: { 'aria-label': 'Hidden icon', style: 'display:none' } }] },
+          { tag: 'label', attrs: { for: 'hidden-svg' } },
+
+          { tag: 'input', attrs: { type: 'checkbox', id: 'attr-hidden-svg' }, rect: { width: 1, height: 1 }, checked: false },
+          { tag: 'label', attrs: { for: 'attr-hidden-svg' }, children: [{ tag: 'svg', attrs: { hidden: '' }, children: [{ tag: 'title', text: 'Hidden title' }] }] },
+          { tag: 'label', attrs: { for: 'attr-hidden-svg' } },
+
+          { tag: 'input', attrs: { type: 'checkbox', id: 'large-svg' }, rect: { width: 1, height: 1 }, checked: false },
+          { tag: 'label', attrs: { for: 'large-svg' }, children: [{ tag: 'svg', attrs: { 'aria-label': 'Banner' }, rect: { width: 64, height: 64 } }] },
+          { tag: 'label', attrs: { for: 'large-svg' } },
+
+          { tag: 'input', attrs: { type: 'checkbox', id: 'dual-empty' }, rect: { width: 1, height: 1 }, checked: false },
+          { tag: 'label', attrs: { for: 'dual-empty' } },
+          { tag: 'label', attrs: { for: 'dual-empty' } },
+
+          { tag: 'input', attrs: { type: 'checkbox', id: 'outer-c', style: 'display:none' }, checked: false },
+          { tag: 'input', attrs: { type: 'checkbox', id: 'inner-c', style: 'display:none' }, checked: false },
+          { tag: 'label', attrs: { for: 'inner-c' }, text: 'First inner' },
+          {
+            tag: 'label',
+            attrs: { for: 'outer-c' },
+            text: 'Outer',
+            children: [{ tag: 'label', attrs: { for: 'inner-c' }, text: 'Nested inner' }],
+          },
+        ],
+      },
+    ],
+  });
+  const win = makeWindow(doc);
+  const compressor = new DOMCompressor();
+  const snapshot = withGlobals({ document: doc, window: win, CSS: win.CSS }, () => compressor.getSnapshot());
+  const forControl = (id: string) => snapshot.elements.filter((e) => e.formatted.includes(`for="${id}"`));
+
+  assert.equal(forControl('clipped-name').length, 2);
+  assert.equal(forControl('self-ref').length, 2);
+  assert.equal(forControl('style-ref').length, 2);
+  assert.equal(forControl('hidden-svg').length, 2);
+  assert.equal(forControl('attr-hidden-svg').length, 2);
+  assert.equal(forControl('large-svg').length, 2);
+  assert.equal(forControl('dual-empty').length, 2);
+  assert.deepEqual(forControl('outer-c').map((e) => e.text), ['Outer Nested inner']);
+  assert.deepEqual(forControl('inner-c').map((e) => e.text), ['First inner']);
+
+  const throwDoc = new MockDocument({
+    tag: 'body',
+    children: [
+      { tag: 'input', attrs: { type: 'checkbox', id: 'throw-c' }, rect: { width: 1, height: 1 }, checked: false },
+      { tag: 'label', attrs: { id: 'throw-lbl', for: 'throw-c' } },
+      { tag: 'label', attrs: { id: 'throw-fallback', for: 'throw-c' } },
+    ],
+  });
+  const throwLbl = throwDoc.getElementById('throw-lbl');
+  if (throwLbl) {
+    throwLbl.querySelectorAll = () => {
+      throw new Error('selector failed');
+    };
+  }
+  const throwWin = makeWindow(throwDoc);
+  const throwListed = withGlobals(
+    { document: throwDoc, window: throwWin, CSS: throwWin.CSS },
+    () => findInteractiveElements(throwDoc as unknown as Document)
+  );
+  assert.deepEqual(throwListed.map((el) => el.id), ['throw-lbl', 'throw-fallback']);
+
+  const shadowDoc = new MockDocument({
+    tag: 'body',
+    children: [
+      { tag: 'span', attrs: { id: 'shared-ref' }, text: 'Light text' },
+      { tag: 'div', attrs: { id: 'shadow-host' } },
+    ],
+  });
+  const shadowSub = new MockDocument({
+    tag: 'div',
+    children: [
+      { tag: 'span', attrs: { id: 'shared-ref' } },
+      { tag: 'input', attrs: { type: 'checkbox', id: 'sh-cb', style: 'display:none' }, checked: false },
+      { tag: 'label', attrs: { id: 'sh-l1', for: 'sh-cb', 'aria-labelledby': 'shared-ref' } },
+      { tag: 'label', attrs: { id: 'sh-l2', for: 'sh-cb' } },
+    ],
+  });
+  const shHost = shadowDoc.getElementById('shadow-host');
+  const shadowRoot = {
+    host: shHost,
+    querySelectorAll: (sel: string) => shadowSub.querySelectorAll(sel),
+    getElementById: (id: string) => shadowSub.getElementById(id),
+  };
+  for (const el of shadowSub.elements()) {
+    el.getRootNode = () => shadowRoot as unknown as MockDocument;
+  }
+  if (shHost) {
+    Object.assign(shHost, { shadowRoot });
+  }
+  const shWin = makeWindow(shadowDoc);
+  const shListed = withGlobals(
+    { document: shadowDoc, window: shWin, CSS: shWin.CSS },
+    () => findInteractiveElements(shadowDoc as unknown as Document)
+  );
+  assert.deepEqual(
+    shListed.map((el) => el.id),
+    ['sh-l1', 'sh-l2']
+  );
 });
