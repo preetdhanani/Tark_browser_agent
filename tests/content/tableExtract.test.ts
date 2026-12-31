@@ -120,3 +120,274 @@ test('extractTablesFromDocument enforces MAX_DOM_TABLES and MAX_DOM_ROWS caps an
   assert.equal(resRows.tables[0].rows.length, MAX_DOM_ROWS);
   assert.equal(resRows.truncated, true);
 });
+
+test('extractTablesFromDocument places rowspan, colspan, rowspan="0", overlapping spans, and empty spanned cells on a row-group grid', () => {
+  const thead = el(
+    'thead',
+    {},
+    el('tr', {}, el('th', {}, 'Period'), el('th', {}, 'Name'), el('th', {}, 'Count'), el('th', {}, 'Total'))
+  );
+  const tbody1 = el(
+    'tbody',
+    {},
+    el('tr', {}, el('td', { attrs: { rowspan: '2' } }, '2022'), el('td', {}, 'Alice'), el('td', {}, '4'), el('td', {}, '$40')),
+    el('tr', {}, el('td', {}, 'Bob'), el('td', {}, '2'), el('td', {}, '$20')),
+    el('tr', {}, el('td', {}, '2021'), el('td', { attrs: { colspan: '3' } }, 'No records')),
+    el('tr', {}, el('td', { attrs: { rowspan: '0' } }, '2020'), el('td', { attrs: { rowspan: '2' } }, ''), el('td', {}, '1'), el('td', {}, '$10')),
+    el('tr', {}, el('td', {}, '3'), el('td', {}, '$30'))
+  );
+  const tbody2 = el(
+    'tbody',
+    {},
+    el('tr', {}, el('td', {}, '2019'), el('td', {}, 'Cara'), el('td', {}, '5'), el('td', {}, '$50')),
+    el('tr', {}, el('td', { attrs: { rowspan: '2', colspan: '2' } }, 'Merged'), el('td', {}, '6'), el('td', {}, '$60')),
+    el('tr', {}, el('td', {}, '7'), el('td', {}, '$70')),
+    el('tr', {}, el('td', { attrs: { rowspan: '2' } }, 'Hold'), el('td', {}, 'X'), el('td', { attrs: { rowspan: '2' } }, 'Keep'), el('td', {}, '$1')),
+    el('tr', {}, el('td', { attrs: { colspan: '2' } }, 'Overlap'), el('td', {}, '$2'))
+  );
+  const tfoot = el('tfoot', {}, el('tr', {}, el('td', {}, 'Sum'), el('td', {}, ''), el('td', {}, '28'), el('td', {}, '$280')));
+  const fullySpannedBody = el(
+    'tbody',
+    {},
+    el('tr', {}, el('td', { attrs: { rowspan: '2' } }, 'Only'), el('td', { attrs: { rowspan: '2' } }, 'Both')),
+    el('tr')
+  );
+  const fullySpannedTable = el(
+    'table',
+    {},
+    el('thead', {}, el('tr', {}, el('th', {}, 'A'), el('th', {}, 'B'))),
+    fullySpannedBody
+  );
+
+  const table = el('table', {}, thead, tbody1, tbody2, tfoot);
+  const doc = fakeDocument(el('body', {}, table, fullySpannedTable)) as unknown as Document;
+  const res = extractTablesFromDocument(doc, fakeWindow() as unknown as Window & typeof globalThis);
+
+  assert.equal(res.tables.length, 2);
+  assert.deepEqual(res.tables[0].rows, [
+    ['2022', 'Alice', '4', '$40'],
+    ['2022', 'Bob', '2', '$20'],
+    ['2021', 'No records', '', ''],
+    ['2020', '', '1', '$10'],
+    ['2020', '', '3', '$30'],
+    ['2019', 'Cara', '5', '$50'],
+    ['Merged', '', '6', '$60'],
+    ['Merged', '', '7', '$70'],
+    ['Hold', 'X', 'Keep', '$1'],
+    ['Hold', 'Overlap', 'Keep', '$2'],
+  ]);
+  assert.deepEqual(res.tables[1].rows, [
+    ['Only', 'Both'],
+    ['Only', 'Both'],
+  ]);
+});
+
+test('extractTablesFromDocument merges multi-row thead labels and ignores td filter rows when th headers exist', () => {
+  const filterInput = Object.assign(el('input', { attrs: { type: 'text', name: 'q' } }), { type: 'text', value: '' });
+  const filterSelect = el('select', {}, el('option', {}, 'All'));
+  const groupedTable = el(
+    'table',
+    {},
+    el(
+      'thead',
+      {},
+      el(
+        'tr',
+        {},
+        el('th', { attrs: { rowspan: '2' } }, 'Customer'),
+        el('th', { attrs: { colspan: '2' } }, 'Q1'),
+        el('th', { attrs: { colspan: '2' } }, 'Q2')
+      ),
+      el(
+        'tr',
+        {},
+        el('th', {}, 'Orders'),
+        el('th', {}, 'Revenue'),
+        el('th', {}, 'Orders'),
+        el('th', {}, 'Revenue')
+      ),
+      el(
+        'tr',
+        {},
+        el('td', {}, filterInput),
+        el('td', {}, ''),
+        el('td', {}, filterSelect),
+        el('td', {}, ''),
+        el('td', {}, '')
+      )
+    ),
+    el(
+      'tbody',
+      {},
+      el('tr', {}, el('td', {}, 'Alice'), el('td', {}, '2'), el('td', {}, '$20'), el('td', {}, '3'), el('td', {}, '$30')),
+      el('tr', {}, el('th', { attrs: { colspan: '5' } }, 'Subtotal'))
+    )
+  );
+
+  const singleSpanHeader = el(
+    'table',
+    {},
+    el('thead', {}, el('tr', {}, el('th', { attrs: { colspan: '2' } }, 'Name'), el('th', {}, 'Age'))),
+    el('tbody', {}, el('tr', {}, el('td', {}, 'Ada'), el('td', {}, 'Lovelace'), el('td', {}, '36')))
+  );
+
+  const repeatedHeader = el(
+    'table',
+    {},
+    el(
+      'thead',
+      {},
+      el('tr', {}, el('th', {}, 'Code'), el('th', {}, 'Value')),
+      el('tr', {}, el('th', {}, 'code'), el('th', {}, 'Value'))
+    ),
+    el('tbody', {}, el('tr', {}, el('td', {}, 'A'), el('td', {}, '1')))
+  );
+
+  const tdOnlyThead = el(
+    'table',
+    {},
+    el('thead', {}, el('tr', {}, el('td', {}, 'Key'), el('td', {}, 'Val'))),
+    el('tbody', {}, el('tr', {}, el('td', {}, 'x'), el('td', {}, 'y')))
+  );
+
+  const doc = fakeDocument(el('body', {}, groupedTable, singleSpanHeader, repeatedHeader, tdOnlyThead)) as unknown as Document;
+  const res = extractTablesFromDocument(doc, fakeWindow() as unknown as Window & typeof globalThis);
+
+  assert.equal(res.tables.length, 4);
+  assert.deepEqual(res.tables[0].columns, ['Customer', 'Q1 Orders', 'Q1 Revenue', 'Q2 Orders', 'Q2 Revenue']);
+  assert.deepEqual(res.tables[0].rows[0], ['Alice', '2', '$20', '3', '$30']);
+  assert.deepEqual(res.tables[0].rows[1], ['Subtotal', '', '', '', '']);
+  assert.deepEqual(res.tables[1].columns, ['Name', 'Col 2', 'Age']);
+  assert.deepEqual(res.tables[2].columns, ['Code', 'Value']);
+  assert.deepEqual(res.tables[3].columns, ['Key', 'Val']);
+});
+
+test('extractTablesFromDocument guards MAX_DOM_CELLS against huge spans, handles colspan="0", sparse spanned rows, mixed thead filters, and spanning td headers', () => {
+  const hugeSpanRows = Array.from({ length: 40 }, () =>
+    el('tr', {}, el('td', { attrs: { rowspan: '2000', colspan: '1000' } }, 'Huge'))
+  );
+  const hugeTable = el(
+    'table',
+    {},
+    el('thead', {}, el('tr', {}, el('th', {}, 'H'))),
+    el('tbody', {}, ...hugeSpanRows)
+  );
+  const trailingTable = makeTable(['After'], [['ok']]);
+  const docHuge = fakeDocument(el('body', {}, hugeTable, trailingTable)) as unknown as Document;
+  const resHuge = extractTablesFromDocument(docHuge, fakeWindow() as unknown as Window & typeof globalThis);
+  assert.equal(resHuge.truncated, true);
+  assert.equal(resHuge.tables.length, 0);
+
+  const sparseAndZero = el(
+    'table',
+    {},
+    el('thead', {}, el('tr', {}, el('th', {}, 'L'), el('th', {}, 'R'))),
+    el(
+      'tbody',
+      {},
+      el('tr', {}, el('td', { attrs: { colspan: '0' } }, 'Left'), el('td', { attrs: { rowspan: '2' } }, 'Right')),
+      el('tr')
+    )
+  );
+
+  const mixedFilter = el(
+    'table',
+    {},
+    el(
+      'thead',
+      {},
+      el('tr', {}, el('th', {}, 'ID'), el('th', {}, 'Name'), el('th', {}, 'Status')),
+      el(
+        'tr',
+        {},
+        el('th', {}, 'Filter:'),
+        el('td', {}, Object.assign(el('input', { attrs: { type: 'text' } }), { type: 'text', value: '' })),
+        el('td', {}, el('select', {}, el('option', {}, 'All')))
+      )
+    ),
+    el('tbody', {}, el('tr', {}, el('td', {}, '1'), el('td', {}, 'Ada'), el('td', {}, 'Open')))
+  );
+
+  const spanningTdHead = el(
+    'table',
+    {},
+    el(
+      'thead',
+      {},
+      el('tr', {}, el('th', { attrs: { rowspan: '2' } }, 'A'), el('th', {}, 'B'), el('th', {}, 'C')),
+      el('tr', {}, el('td', { attrs: { rowspan: '2' } }, 'X'), el('td', {}, 'Y')),
+      el('tr', {}, el('th', {}, 'Sub1'), el('th', {}, 'Sub2'))
+    ),
+    el('tbody', {}, el('tr', {}, el('td', {}, '1'), el('td', {}, '2'), el('td', {}, '3')))
+  );
+
+  const docMisc = fakeDocument(el('body', {}, sparseAndZero, mixedFilter, spanningTdHead)) as unknown as Document;
+  const resMisc = extractTablesFromDocument(docMisc, fakeWindow() as unknown as Window & typeof globalThis);
+  assert.equal(resMisc.tables.length, 3);
+  assert.deepEqual(resMisc.tables[0].rows, [['Left', 'Right'], ['', 'Right']]);
+  assert.deepEqual(resMisc.tables[1].columns, ['ID', 'Name', 'Status']);
+  assert.deepEqual(resMisc.tables[2].columns, ['A Sub1', 'B X', 'C Y Sub2']);
+});
+
+test('extractTablesFromDocument finds pagination hints in long multi-hop toolbars past sticky clones and ignores prose', () => {
+  const longFiller = 'Filter options '.repeat(30);
+  const longToolbar = el(
+    'div',
+    { attrs: { class: 'toolbar' } },
+    longFiller,
+    el('span', {}, '240 records found'),
+    el('button', {}, 'Export')
+  );
+  const stickyClone = el('table', {}, el('thead', {}, el('tr', {}, el('th', {}, 'ID'))), el('tbody'));
+  const nestedMiniTable = makeTable(['K'], [['v']]);
+  const deepTable = makeTable(['ID', 'Name'], [['1', 'Alpha'], ['2', nestedMiniTable]]);
+  const wrappedSection = el(
+    'div',
+    { attrs: { class: 'grid-root' } },
+    longToolbar,
+    el('div', { attrs: { class: 'sticky-wrap' } }, stickyClone),
+    el('div', { attrs: { class: 'hidden-spacer', style: 'display: none' } }, '999 records found'),
+    el('div', { attrs: { class: 'outer' } }, el('div', { attrs: { class: 'inner' } }, deepTable))
+  );
+
+  const proseTable = makeTable(['Title', 'Year'], [['Widget', '2024']]);
+  const proseAfter = el(
+    'p',
+    {},
+    'Filter options '.repeat(25),
+    'Rated 3 of 5 stars. A catalog of 1,200 products. History of 200 orders. Summary of 10 users. Consists of 24 pages. Steps 1-3 of 5. Showing 1 to 2 of 48rows. 1-2 of 10k.'
+  );
+
+  const boundaryTable1 = makeTable(['A'], [['1']]);
+  const boundaryTable2 = makeTable(['B'], [['2']]);
+  const boundaryPager2 = el('div', {}, '15 records found');
+  const sharedSection = el('section', {}, boundaryTable1, boundaryTable2, boundaryPager2);
+
+  const trailingButtonTable = makeTable(['Item'], [['Book']]);
+  const trailingButtonPager = el('div', {}, el('span', {}, 'Showing 1 to 2 of 48'), el('button', {}, 'Export'));
+
+  const inputPagerTable = makeTable(['Row'], [['R1']]);
+  const pageInput = Object.assign(el('input', { attrs: { type: 'text', value: '1' } }), { type: 'text', value: '1' });
+  const inputPager = el('div', {}, pageInput, el('span', {}, ' of 16'));
+
+  const doc = fakeDocument(
+    el(
+      'body',
+      {},
+      wrappedSection,
+      el('section', {}, proseTable, proseAfter),
+      sharedSection,
+      el('section', {}, trailingButtonTable, trailingButtonPager),
+      el('section', {}, inputPagerTable, inputPager)
+    )
+  ) as unknown as Document;
+  const res = extractTablesFromDocument(doc, fakeWindow() as unknown as Window & typeof globalThis);
+
+  assert.equal(res.tables.length, 7);
+  assert.equal(res.tables[0].paginationHint, '240 records found');
+  assert.equal(res.tables[2].paginationHint, undefined);
+  assert.equal(res.tables[3].paginationHint, undefined);
+  assert.equal(res.tables[4].paginationHint, '15 records found');
+  assert.equal(res.tables[5].paginationHint, 'Showing 1 to 2 of 48');
+  assert.equal(res.tables[6].paginationHint, '[value: 1] of 16');
+});

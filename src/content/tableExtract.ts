@@ -12,12 +12,16 @@ export const MAX_DOM_ROWS = 2000;
 export const MAX_DOM_CELLS = 20_000;
 
 const CONTROL_SELECTOR = 'input, textarea, select, [contenteditable], [role="textbox"], [role="combobox"]';
+const NON_FILTER_INPUT_TYPES = new Set(['checkbox', 'radio', 'hidden', 'button', 'submit', 'reset', 'image']);
+const MAX_SPAN_COLS = 1000;
+const MAX_PAGER_TEXT_LEN = 4000;
+const MAX_PAGER_ANCESTOR_DEPTH = 4;
 const PAGINATION_PATTERNS: Array<RegExp> = [
-  /\b\d[\d,]*\s+records?\s+found\b/i,
-  /\bshowing\s+\d[\d,]*\s*(?:to|-)\s*\d[\d,]*\s+of\s+\d[\d,]*(?:\s+[a-z]+)?/i,
-  /\b\d[\d,]*\s*-\s*\d[\d,]*\s+of\s+\d[\d,]*(?:\s+[a-z]+)?/i,
-  /\bpage\s+\d[\d,]*\s+of\s+\d[\d,]*/i,
-  /\bof\s+\d[\d,]*(?:\s+(?:records?|items?|rows?|results?|entries|orders?|pages?))?\b/i,
+  /\b\d[\d,]*\s+(?:records?|items?|rows?|results?|entries)\s+found\b/i,
+  /\bshowing\s+\d[\d,]*\s*(?:to|[-–])\s*\d[\d,]*\s+of\s+\d[\d,]*(?:\s+(?:records?|items?|rows?|results?|entries|orders?|pages?|products?|customers?|users?|matches?))?\b/i,
+  /(?<!\b(?:steps?|lines?|chapters?|sections?|parts?|phases?|days?|weeks?|months?|years?)\s+)\b\d[\d,]*\s*[-–]\s*\d[\d,]*\s+of\s+\d[\d,]*(?:\s+(?:records?|items?|rows?|results?|entries|orders?|pages?|products?|customers?|users?|matches?))?\b/i,
+  /\bpage\s+\d[\d,]*\s+of\s+\d[\d,]*\b/i,
+  /\[value:\s*\d[\d,]*\]\s*of\s+\d[\d,]*\b/i,
 ];
 
 export interface TableExtractResult {
@@ -197,28 +201,95 @@ function resolveTableLabel(tableEl: Element, doc: Document | null, index: number
   return `Table ${index}`;
 }
 
-function findPaginationHint(tableEl: Element, doc: Document | null): string | undefined {
-  const candidates: Array<Element> = [];
-  if (typeof tableEl.querySelector === 'function') {
-    const tfoot = tableEl.querySelector('tfoot');
-    if (tfoot) candidates.push(tfoot);
+function matchPaginationText(el: Element, doc: Document | null): string | undefined {
+  const raw = visibleText(el, doc).replaceAll(/\s+/g, ' ').trim();
+  if (!raw || raw.length > MAX_PAGER_TEXT_LEN) return undefined;
+  const text = raw.replaceAll(/([a-z\d])([A-Z])/g, '$1 $2');
+  for (const pattern of PAGINATION_PATTERNS) {
+    const match = pattern.exec(text);
+    if (match) return match[0].trim();
   }
-  const pushSiblingChrome = (el: Element | null | undefined) => {
-    if (!el) return;
-    const prev = adjacentSibling(el, -1);
-    if (prev && !isTableRoot(prev)) candidates.push(prev);
-    const next = adjacentSibling(el, 1);
-    if (next && !isTableRoot(next)) candidates.push(next);
-  };
-  pushSiblingChrome(tableEl);
-  pushSiblingChrome(tableEl.parentElement);
-  for (const el of candidates) {
-    const text = visibleText(el, doc).replaceAll(/\s+/g, ' ').trim();
-    if (!text || text.length > 300) continue;
-    for (const pattern of PAGINATION_PATTERNS) {
-      const match = pattern.exec(text);
-      if (match) return match[0].trim();
+  return undefined;
+}
+
+function isDescendantOf(el: Element, ancestor: Element): boolean {
+  let cur: Element | null = el.parentElement;
+  for (let i = 0; cur && i < 64; i++) {
+    if (cur === ancestor) return true;
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
+function containsOtherDataTable(el: Element, dataTableRoots: ReadonlySet<Element>, self: Element): boolean {
+  if (el !== self && dataTableRoots.has(el)) return true;
+  if (typeof el.querySelectorAll !== 'function') return false;
+  for (const nested of Array.from(el.querySelectorAll('table, [role="table"], [role="grid"]'))) {
+    if (nested !== self && !isDescendantOf(nested, self) && dataTableRoots.has(nested)) return true;
+  }
+  return false;
+}
+
+function findPaginationHint(
+  tableEl: Element,
+  doc: Document | null,
+  win: Window | null,
+  dataTableRoots: ReadonlySet<Element>
+): string | undefined {
+  if (typeof tableEl.querySelectorAll === 'function') {
+    for (const tfoot of Array.from(tableEl.querySelectorAll('tfoot'))) {
+      if (closestTableRoot(tfoot) !== tableEl || isElementHidden(tfoot, win)) continue;
+      const hint = matchPaginationText(tfoot, doc);
+      if (hint) return hint;
     }
+  }
+  let cur: Element | null = tableEl;
+  for (let depth = 0; cur && depth < MAX_PAGER_ANCESTOR_DEPTH; depth++) {
+    const curTag = (cur.tagName || '').toUpperCase();
+    if (curTag === 'BODY' || curTag === 'HTML') break;
+    const parent: Element | null = cur.parentElement;
+    if (!parent) break;
+    if (parent.children) {
+      const siblings = Array.from(parent.children);
+      const idx = siblings.indexOf(cur);
+      if (idx >= 0) {
+        let stopPrev = false;
+        let stopNext = false;
+        for (let dist = 1; !stopPrev || !stopNext; dist++) {
+          const prev = idx - dist >= 0 ? siblings[idx - dist] : null;
+          const next = idx + dist < siblings.length ? siblings[idx + dist] : null;
+          if (!prev) stopPrev = true;
+          if (!next) stopNext = true;
+          if (!stopPrev && prev) {
+            if (containsOtherDataTable(prev, dataTableRoots, tableEl)) {
+              stopPrev = true;
+            } else if (!isElementHidden(prev, win)) {
+              const hint = matchPaginationText(prev, doc);
+              if (hint) return hint;
+            }
+          }
+          if (!stopNext && next) {
+            if (containsOtherDataTable(next, dataTableRoots, tableEl)) {
+              stopNext = true;
+            } else if (!isElementHidden(next, win)) {
+              const hint = matchPaginationText(next, doc);
+              if (hint) return hint;
+            }
+          }
+        }
+      }
+    } else {
+      const dirs: Array<-1 | 1> = [-1, 1];
+      for (const dir of dirs) {
+        const sib = adjacentSibling(cur, dir);
+        if (!sib || containsOtherDataTable(sib, dataTableRoots, tableEl) || isElementHidden(sib, win)) continue;
+        const hint = matchPaginationText(sib, doc);
+        if (hint) return hint;
+      }
+    }
+    const parentTag = (parent.tagName || '').toUpperCase();
+    if (parentTag === 'BODY' || parentTag === 'HTML' || containsOtherDataTable(parent, dataTableRoots, tableEl)) break;
+    cur = parent;
   }
   return undefined;
 }
@@ -238,14 +309,168 @@ function directCellsOfRow(row: Element, isNativeTable: boolean): Array<Element> 
   });
 }
 
-function isHeaderRow(row: Element, tableEl: Element, isNativeTable: boolean): boolean {
-  if (isNativeTable) {
-    if (isInsideTag(row, tableEl, 'THEAD')) return true;
-    const cells = directCellsOfRow(row, true);
-    return cells.length > 0 && cells.every((c) => (c.tagName || '').toUpperCase() === 'TH' || attrOf(c, 'role').toLowerCase() === 'columnheader');
+function isHeaderCell(cell: Element): boolean {
+  return (cell.tagName || '').toUpperCase() === 'TH' || attrOf(cell, 'role').toLowerCase() === 'columnheader';
+}
+
+function isAllHeaderCells(row: Element, isNativeTable: boolean): boolean {
+  const cells = directCellsOfRow(row, isNativeTable);
+  if (cells.length === 0) return false;
+  return isNativeTable ? cells.every(isHeaderCell) : cells.some(isHeaderCell);
+}
+
+function rowGroupOf(row: Element, root: Element): Element {
+  let cur: Element | null = row.parentElement;
+  for (let i = 0; cur && cur !== root && i < 32; i++) {
+    const tag = (cur.tagName || '').toUpperCase();
+    const role = attrOf(cur, 'role').toLowerCase();
+    if (tag === 'THEAD' || tag === 'TBODY' || tag === 'TFOOT' || role === 'rowgroup') return cur;
+    cur = cur.parentElement;
   }
-  const cells = directCellsOfRow(row, false);
-  return cells.length > 0 && cells.some((c) => attrOf(c, 'role').toLowerCase() === 'columnheader');
+  return root;
+}
+
+function groupRowsByRowGroup(rows: Array<Element>, root: Element): Array<Array<Element>> {
+  const groups: Array<{ key: Element; rows: Array<Element> }> = [];
+  for (const row of rows) {
+    const key = rowGroupOf(row, root);
+    const prev = groups.at(-1);
+    if (prev && prev.key === key) prev.rows.push(row);
+    else groups.push({ key, rows: [row] });
+  }
+  return groups.map((g) => g.rows);
+}
+
+function parseSpanAttr(cell: Element, name: string, zeroValue: number): number {
+  const match = /^\s*(\d+)/.exec(attrOf(cell, name));
+  if (!match) return 1;
+  const parsed = Number(match[1]);
+  if (!Number.isFinite(parsed) || parsed === 0) return zeroValue;
+  return parsed;
+}
+
+function isFilterControl(el: Element): boolean {
+  if (!matchesControlSelector(el)) return false;
+  const tag = (el.tagName || '').toLowerCase();
+  if (tag !== 'input') return true;
+  const type = (attrOf(el, 'type') || ('type' in el && typeof el.type === 'string' ? el.type : '')).toLowerCase();
+  return !NON_FILTER_INPUT_TYPES.has(type);
+}
+
+function rowHasFilterControl(row: Element, isNative: boolean): boolean {
+  return directCellsOfRow(row, isNative).some((cell) => {
+    if (isFilterControl(cell)) return true;
+    if (typeof cell.querySelectorAll !== 'function') return false;
+    return Array.from(cell.querySelectorAll(CONTROL_SELECTOR)).some(isFilterControl);
+  });
+}
+
+interface PartitionedTableRows {
+  headerRows: Array<Element>;
+  dataRows: Array<Element>;
+}
+
+function partitionTableRows(allRows: Array<Element>, root: Element, isNative: boolean): PartitionedTableRows {
+  if (isNative) {
+    const theadRows = allRows.filter((r) => isInsideTag(r, root, 'THEAD'));
+    if (theadRows.length > 0) {
+      const dataRows = allRows.filter((r) => !isInsideTag(r, root, 'THEAD'));
+      return { headerRows: theadRows, dataRows };
+    }
+  }
+  const headerRows: Array<Element> = [];
+  const dataRows: Array<Element> = [];
+  let seenData = false;
+  for (const row of allRows) {
+    if (!seenData && isAllHeaderCells(row, isNative)) {
+      headerRows.push(row);
+    } else {
+      seenData = true;
+      dataRows.push(row);
+    }
+  }
+  return { headerRows, dataRows };
+}
+
+interface HeaderSlot {
+  id: number;
+  text: string;
+  colCont: boolean;
+  ignored: boolean;
+}
+
+function buildHeaderLabels(headerRows: Array<Element>, root: Element, isNative: boolean, doc: Document | null): Array<string> {
+  if (headerRows.length === 0) return [];
+  const rowFlags = headerRows.map((row) => isNative && rowHasFilterControl(row, true));
+  const hasNonControlRow = rowFlags.some((flagged) => !flagged);
+  const ignoredRowSet = new Set<Element>();
+  if (hasNonControlRow) {
+    for (let i = 0; i < headerRows.length; i++) {
+      if (rowFlags[i]) ignoredRowSet.add(headerRows[i]);
+    }
+  }
+  const groups = groupRowsByRowGroup(headerRows, root);
+  const allGridRows: Array<Array<HeaderSlot | undefined>> = [];
+  let maxCols = 0;
+  let nextId = 1;
+  let allocatedSlots = 0;
+
+  for (const group of groups) {
+    const grid: Array<Array<HeaderSlot | undefined>> = group.map(() => []);
+    for (let r = 0; r < group.length; r++) {
+      const cells = directCellsOfRow(group[r], isNative);
+      const ignored = ignoredRowSet.has(group[r]);
+      let col = 0;
+      for (const cell of cells) {
+        while (grid[r][col] !== undefined) col += 1;
+        const rawRowSpan = isNative ? parseSpanAttr(cell, 'rowspan', 0) : 1;
+        const rowSpan = rawRowSpan === 0 ? group.length - r : Math.min(rawRowSpan, group.length - r);
+        const colSpan = isNative ? Math.min(parseSpanAttr(cell, 'colspan', 1), MAX_SPAN_COLS) : 1;
+        if (rowSpan * colSpan > MAX_DOM_CELLS - allocatedSlots) break;
+        const text = ignored ? '' : extractCellText(cell, doc).trim();
+        const id = nextId;
+        nextId += 1;
+        for (let dr = 0; dr < rowSpan; dr++) {
+          for (let dc = 0; dc < colSpan; dc++) {
+            if (grid[r + dr][col + dc] === undefined) {
+              grid[r + dr][col + dc] = { id, text, colCont: dc > 0, ignored };
+              allocatedSlots += 1;
+            }
+          }
+        }
+        col += colSpan;
+        maxCols = Math.max(maxCols, col);
+      }
+      maxCols = Math.max(maxCols, grid[r].length);
+    }
+    for (const row of grid) allGridRows.push(row);
+  }
+
+  const labels: Array<string> = [];
+  for (let c = 0; c < maxCols; c++) {
+    const seen = new Set<number>();
+    const slots: Array<HeaderSlot> = [];
+    for (const row of allGridRows) {
+      const slot = row[c];
+      if (!slot || slot.ignored || seen.has(slot.id)) continue;
+      seen.add(slot.id);
+      slots.push(slot);
+    }
+    const hasDirect = slots.some((s) => !s.colCont && s.text !== '');
+    if (!hasDirect) {
+      labels.push('');
+      continue;
+    }
+    const parts: Array<string> = [];
+    for (const slot of slots) {
+      if (!slot.text) continue;
+      const prev = parts.at(-1);
+      if (prev && prev.toLowerCase() === slot.text.toLowerCase()) continue;
+      parts.push(slot.text);
+    }
+    labels.push(parts.join(' '));
+  }
+  return labels;
 }
 
 export function extractTablesFromDocument(
@@ -254,13 +479,14 @@ export function extractTablesFromDocument(
 ): TableExtractResult {
   if (!doc || typeof doc.querySelectorAll !== 'function') return { tables: [], truncated: false };
   const roots = Array.from(doc.querySelectorAll('table, [role="table"], [role="grid"]'));
-  const tables: Array<TableData> = [];
+  const pending: Array<{ root: Element; data: TableData }> = [];
+  const dataTableRoots = new Set<Element>();
   let totalRows = 0;
   let totalCells = 0;
   let truncated = false;
 
   for (const root of roots) {
-    if (tables.length >= MAX_DOM_TABLES) {
+    if (pending.length >= MAX_DOM_TABLES) {
       truncated = true;
       break;
     }
@@ -274,64 +500,99 @@ export function extractTablesFromDocument(
     });
     if (allRows.length === 0) continue;
 
-    let headerRow: Element | null = null;
-    const dataRows: Array<Element> = [];
-    for (const r of allRows) {
-      if (isHeaderRow(r, root, isNative)) {
-        headerRow = r;
-      } else {
-        dataRows.push(r);
-      }
-    }
+    const { headerRows, dataRows } = partitionTableRows(allRows, root, isNative);
     if (dataRows.length === 0) continue;
-    if (!headerRow && dataRows.length < 2) continue;
+    if (headerRows.length === 0 && dataRows.length < 2) continue;
 
+    const rawHeaders = buildHeaderLabels(headerRows, root, isNative, doc);
     const extractedRows: Array<Array<string>> = [];
     let tableTruncated = false;
-    let maxCols = 0;
-    const rawHeaders = headerRow ? directCellsOfRow(headerRow, isNative).map((c) => extractCellText(c, doc)) : [];
-    maxCols = Math.max(maxCols, rawHeaders.length);
+    let maxCols = rawHeaders.length;
+    const baseTotalCells = totalCells;
+    let allocatedSlots = totalCells;
+    const dataGroups = groupRowsByRowGroup(dataRows, root);
 
-    for (const dr of dataRows) {
-      if (totalRows >= MAX_DOM_ROWS || totalCells >= MAX_DOM_CELLS) {
-        truncated = true;
-        tableTruncated = true;
-        break;
+    for (const group of dataGroups) {
+      const cellsByRow = group.map((r) => directCellsOfRow(r, isNative));
+      const grid: Array<Array<string | undefined>> = group.map(() => []);
+      for (let r = 0; r < group.length; r++) {
+        if (totalRows >= MAX_DOM_ROWS || totalCells >= MAX_DOM_CELLS) {
+          truncated = true;
+          tableTruncated = true;
+          break;
+        }
+        const cells = cellsByRow[r];
+        if (cells.length === 0 && grid[r].length === 0) continue;
+        let col = 0;
+        for (const cell of cells) {
+          while (grid[r][col] !== undefined) col += 1;
+          const rawRowSpan = isNative ? parseSpanAttr(cell, 'rowspan', 0) : 1;
+          const maxRowSpan = Math.min(group.length - r, MAX_DOM_ROWS - totalRows);
+          const rowSpan = rawRowSpan === 0 ? maxRowSpan : Math.min(rawRowSpan, maxRowSpan);
+          const colSpan = isNative ? Math.min(parseSpanAttr(cell, 'colspan', 1), MAX_SPAN_COLS) : 1;
+          if (rowSpan * colSpan > MAX_DOM_CELLS - allocatedSlots) {
+            truncated = true;
+            tableTruncated = true;
+            break;
+          }
+          const text = extractCellText(cell, doc);
+          for (let dr = 0; dr < rowSpan; dr++) {
+            for (let dc = 0; dc < colSpan; dc++) {
+              if (grid[r + dr][col + dc] === undefined) {
+                grid[r + dr][col + dc] = dc === 0 ? text : '';
+                allocatedSlots += 1;
+              }
+            }
+          }
+          col += colSpan;
+        }
+        if (tableTruncated) break;
+        const rowWidth = grid[r].length;
+        const nextMaxCols = Math.max(maxCols, rowWidth);
+        if (nextMaxCols * (extractedRows.length + 1) > MAX_DOM_CELLS - baseTotalCells) {
+          truncated = true;
+          tableTruncated = true;
+          break;
+        }
+        const values = Array.from({ length: rowWidth }, (_, i) => grid[r][i] ?? '');
+        maxCols = nextMaxCols;
+        extractedRows.push(values);
+        totalRows += 1;
+        totalCells = baseTotalCells + extractedRows.length * maxCols;
       }
-      const cells = directCellsOfRow(dr, isNative);
-      if (cells.length === 0) continue;
-      if (totalCells + cells.length > MAX_DOM_CELLS) {
-        truncated = true;
-        tableTruncated = true;
-        break;
-      }
-      const values = cells.map((c) => extractCellText(c, doc));
-      maxCols = Math.max(maxCols, values.length);
-      extractedRows.push(values);
-      totalRows += 1;
-      totalCells += values.length;
+      if (tableTruncated) break;
     }
 
-    if (extractedRows.length === 0 || maxCols === 0) continue;
+    if (extractedRows.length === 0 || maxCols === 0) {
+      if (tableTruncated) break;
+      continue;
+    }
     const columns: Array<string> = [];
     for (let i = 0; i < maxCols; i++) {
       const h = (rawHeaders[i] ?? '').trim();
       columns.push(h || `Col ${i + 1}`);
     }
     const paddedRows = extractedRows.map((r) => columns.map((_, i) => r[i] ?? ''));
-    const index = tables.length + 1;
+    const index = pending.length + 1;
     const label = resolveTableLabel(root, doc, index);
-    const paginationHint = findPaginationHint(root, doc);
-    tables.push({
-      index,
-      label,
-      columns,
-      rows: paddedRows,
-      paginationHint,
-      truncated: tableTruncated || undefined,
+    pending.push({
+      root,
+      data: {
+        index,
+        label,
+        columns,
+        rows: paddedRows,
+        truncated: tableTruncated || undefined,
+      },
     });
+    dataTableRoots.add(root);
     if (tableTruncated) break;
   }
+
+  const tables = pending.map(({ root, data }) => ({
+    ...data,
+    paginationHint: findPaginationHint(root, doc, win, dataTableRoots),
+  }));
 
   return { tables, truncated };
 }
