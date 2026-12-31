@@ -117,6 +117,9 @@ export interface RunRuntime {
   markInteractionStart?: (tabId: number) => void;
   markInteractionEnd?: (tabId: number) => void;
   consumeChildTab?: () => { tabId: number; ready: Promise<number | null>; cancel?: () => void } | null;
+  dropPendingChildTab?: () => void;
+  noteUnannouncedChildTab?: (tabId: number) => void;
+  consumeUnannouncedChildTabs?: () => Array<number>;
   typedTexts?: Array<string>;
   navigatedFrom?: { site: string; before: string } | null;
 }

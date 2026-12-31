@@ -4,6 +4,7 @@ import type { FramePort } from '../browser/frames.ts';
 import { raceTimeout } from '../timing.ts';
 import { executeAction, LOAD_COMPLETE_MAX_MS, SETTLE_QUIET_MAX_MS, stillLoadingNote, tabGoneText } from '../browser/execute.ts';
 import { describeRestrictedUrl } from '../browser/tabs.ts';
+import { MAX_GROUP_TABS } from '../browser/tabSession.ts';
 import { cdp } from '../browser/cdp.ts';
 import { captureScreenshot, ScreenshotError, VIEWPORT_RESIZED_MESSAGE, chromePagePort } from '../browser/screenshot.ts';
 import type { ScreenshotDeps } from '../browser/screenshot.ts';
@@ -94,6 +95,21 @@ export function normalizeElementId(args: JsonObject): JsonObject {
   const n = typeof raw === 'number' ? raw : typeof raw === 'string' && /^\s*\d+\s*$/.test(raw) ? Number(raw) : Number.NaN;
   const { element_id: _dropped, ...rest } = args;
   return Number.isInteger(n) && n >= 1 ? { ...rest, element_id: n } : rest;
+}
+
+function cleanNoticeUrl(value: string): string {
+  let out = '';
+  for (const ch of String(value || '')) {
+    const code = ch.codePointAt(0) ?? 0;
+    const isControl = code <= 0x1f || (code >= 0x7f && code <= 0x9f)
+      || code === 0x20_0e || code === 0x20_0f
+      || code === 0x20_28 || code === 0x20_29
+      || (code >= 0x20_2a && code <= 0x20_2e)
+      || (code >= 0x20_66 && code <= 0x20_69);
+    out += isControl ? ' ' : ch;
+  }
+  const trimmed = out.replaceAll(/\s+/g, ' ').trim();
+  return trimmed.length > 160 ? `${trimmed.slice(0, 159)}…` : trimmed;
 }
 
 function quoted(text: string, max = 120): string {
@@ -368,6 +384,7 @@ export class TarkMCPServer {
   }
 
   async callTool(name: string, args: JsonObject = {}, availableTools?: Array<string>, signal?: AbortSignal): Promise<ToolOutcome> {
+    if (name !== 'wait') this.runtime?.dropPendingChildTab?.();
     if (RESEARCH_TOOL_NAMES.has(name)) return await this.research(name, args || {});
 
     if (!this.runtime) {
@@ -399,7 +416,8 @@ export class TarkMCPServer {
 
     const rt = this.runtime;
     try {
-      return await dispatchToolHandler({ name, args: normalized, tabId, rt, availableTools, signal }, this.handlerContext());
+      const outcome = await dispatchToolHandler({ name, args: normalized, tabId, rt, availableTools, signal }, this.handlerContext());
+      return await this.appendUnannouncedChildTabNotice(name, rt, outcome);
     } catch (error) {
       Logger.error('MCP Server', `Tool ${name} failed`, error);
       return { text: `Error: ${error instanceof Error ? error.message : String(error)}`, isError: true };
@@ -500,6 +518,9 @@ export class TarkMCPServer {
     ]);
     if (!childTabId || childTabId === tabId) {
       child.cancel?.();
+      if (typeof child.tabId === 'number' && child.tabId > 0) {
+        rt.noteUnannouncedChildTab?.(child.tabId);
+      }
       return null;
     }
     let loadTimedOut = false;
@@ -516,6 +537,7 @@ export class TarkMCPServer {
     const childInfo = await rt.browser.tabInfo(childTabId).catch(() => null);
     if (!childInfo || !(await this.tabInScope(childTabId, rt))) {
       child.cancel?.();
+      if (rt.tabs.activeTabId === childTabId) rt.tabs.activeTabId = tabId;
       return null;
     }
     rt.tabs.activeTabId = childTabId;
@@ -532,6 +554,46 @@ export class TarkMCPServer {
       text: `${message}${loadingNote}\nOpened new tab [${childTabId}] (${url}) and switched active tab to [${childTabId}] (previous tab [${tabId}] is still open).\nTitle:\n${title}${arrived}${dialogs}${sprawlNote}\n${OBSERVATION_PREFIX} switched to new tab [${childTabId}] (${url})`
     };
     return await this.attachFreshScreenshot(childTabId, out, '\nA fresh screenshot of this tab is attached.', this.backgroundTabNote(childTabId));
+  }
+
+  private async appendUnannouncedChildTabNotice(
+    toolName: string,
+    rt: RunRuntime,
+    outcome: ToolOutcome
+  ): Promise<ToolOutcome> {
+    if (typeof rt.consumeUnannouncedChildTabs !== 'function') return outcome;
+    if (toolName === 'finish') return outcome;
+    if (toolName === 'list_tabs' && outcome.isError) return outcome;
+    const ids = rt.consumeUnannouncedChildTabs();
+    if (ids.length === 0) return outcome;
+    const activeId = rt.tabs.activeTabId ?? rt.tabs.ownerTabId;
+    const openCount = rt.tabs.sessionTabs?.size ?? 0;
+    const countPart = openCount > 0 ? `, ${openCount} of ${MAX_GROUP_TABS} tabs open` : '';
+    const skipActiveId = !outcome.isError && (toolName === 'open_tab' || toolName === 'switch_tab') ? activeId : null;
+    const notes: Array<string> = [];
+    for (const id of ids) {
+      const info = await rt.browser.tabInfo(id).catch(() => null);
+      if (!info) continue;
+      const cleaned = cleanNoticeUrl(info.url || '');
+      const isLoading = !cleaned || cleaned === 'about:blank';
+      if (!isLoading && describeRestrictedUrl(cleaned)) continue;
+      if (!(await this.tabInScope(id, rt))) {
+        if (rt.tarkGroupIds.size > 0 && info.groupId === -1 && rt.tabs.sessionTabs?.has(id)) {
+          rt.noteUnannouncedChildTab?.(id);
+        }
+        continue;
+      }
+      if (toolName === 'list_tabs' || id === skipActiveId) continue;
+      const where = isLoading ? ' (still loading)' : `\n${wrapUntrusted(sourceOf(cleaned), cleaned)}`;
+      if (id === activeId) {
+        const countLabel = openCount > 0 ? `${openCount} of ${MAX_GROUP_TABS} tabs open` : 'active';
+        notes.push(`\nNote: New tab [${id}] opened and is now the active tab in this Tark group (${countLabel}).${where}`);
+      } else {
+        notes.push(`\nNote: New tab [${id}] opened and is in this Tark group (active tab is [${activeId}]${countPart}). Use switch_tab to view it or close_tab to close it.${where}`);
+      }
+    }
+    if (notes.length === 0) return outcome;
+    return { ...outcome, text: `${outcome.text}${notes.join('')}` };
   }
 
   private async afterInteractiveAction(

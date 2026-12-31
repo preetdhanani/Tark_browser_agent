@@ -205,6 +205,7 @@ export class AgentRunner {
   private interactionTabId: number | null = null;
   private lastInteractionAt = 0;
   private pendingChildTab: { tabId: number; ready: Promise<number | null>; cancel?: () => void } | null = null;
+  private unannouncedChildTabs = new Set<number>();
 
   private taskClaimed = false;
   private stopDuringClaim = false;
@@ -304,6 +305,8 @@ export class AgentRunner {
       this.runtime.control.abortStep('user_stop');
       this.mcpClient?.stop();
       this.releasePendingConfirms();
+      this.clearPendingChildTab();
+      this.unannouncedChildTabs.clear();
       void this.detachAllTabs();
     }
   }
@@ -316,6 +319,8 @@ export class AgentRunner {
   }
 
   forgetTab(tabId: number): void {
+    this.unannouncedChildTabs.delete(tabId);
+    if (this.pendingChildTab?.tabId === tabId) this.clearPendingChildTab();
     if (!this.sessionTabs.delete(tabId)) return;
     this.options.onTabReleased?.(tabId);
     void this.persistState();
@@ -329,12 +334,25 @@ export class AgentRunner {
     return null;
   }
 
+  private clearPendingChildTab(): void {
+    const pending = this.pendingChildTab;
+    this.pendingChildTab = null;
+    pending?.cancel?.();
+  }
+
+  dropPendingChildTab(): void {
+    const dropped = this.pendingChildTab;
+    this.pendingChildTab = null;
+    if (!dropped) return;
+    dropped.cancel?.();
+    this.noteUnannouncedChildTab(dropped.tabId);
+  }
+
   markInteractionStart(tabId: number): void {
     this.interactionDepth += 1;
     this.interactionTabId = tabId;
     this.lastInteractionAt = Date.now();
-    this.pendingChildTab?.cancel?.();
-    this.pendingChildTab = null;
+    this.dropPendingChildTab();
   }
 
   markInteractionEnd(tabId: number): void {
@@ -350,7 +368,13 @@ export class AgentRunner {
   }
 
   recordChildTab(tabId: number, ready: Promise<number | null>, cancel?: () => void): void {
-    this.pendingChildTab?.cancel?.();
+    const dropped = this.pendingChildTab;
+    this.pendingChildTab = null;
+    if (dropped) {
+      dropped.cancel?.();
+      if (dropped.tabId !== tabId) this.noteUnannouncedChildTab(dropped.tabId);
+    }
+    this.unannouncedChildTabs.delete(tabId);
     this.pendingChildTab = { tabId, ready, cancel };
   }
 
@@ -358,6 +382,20 @@ export class AgentRunner {
     const next = this.pendingChildTab;
     this.pendingChildTab = null;
     return next;
+  }
+
+  noteUnannouncedChildTab(tabId: number): void {
+    if (tabId > 0 && tabId !== this.ownerTabId && this.sessionTabs.has(tabId)) {
+      this.unannouncedChildTabs.add(tabId);
+    }
+  }
+
+  consumeUnannouncedChildTabs(): Array<number> {
+    this.dropPendingChildTab();
+    if (this.unannouncedChildTabs.size === 0) return [];
+    const ids = Array.from(this.unannouncedChildTabs);
+    this.unannouncedChildTabs.clear();
+    return ids;
   }
 
   get tarkGroupId(): number | null {
@@ -426,7 +464,7 @@ export class AgentRunner {
         return new Promise<{ url: string; title: string; windowId: number; groupId: number; status: string; active: boolean } | null>((resolve) => {
           chrome.tabs.get(tabId, (tab) => {
             if (lastRuntimeError() || !tab) resolve(null);
-            else resolve({ url: tab.url ?? '', title: tab.title ?? '', windowId: tab.windowId, groupId: tab.groupId, status: tab.status ?? 'complete', active: tab.active === true });
+            else resolve({ url: tab.url || tab.pendingUrl || '', title: tab.title ?? '', windowId: tab.windowId, groupId: tab.groupId, status: tab.status ?? 'complete', active: tab.active === true });
           });
         });
       },
@@ -581,6 +619,9 @@ export class AgentRunner {
       markInteractionStart: (tabId: number) => this.markInteractionStart(tabId),
       markInteractionEnd: (tabId: number) => this.markInteractionEnd(tabId),
       consumeChildTab: () => this.consumeChildTab(),
+      dropPendingChildTab: () => this.dropPendingChildTab(),
+      noteUnannouncedChildTab: (tabId: number) => this.noteUnannouncedChildTab(tabId),
+      consumeUnannouncedChildTabs: () => this.consumeUnannouncedChildTabs(),
       emit: {
         enterNode: (name: string) => {
           this.currentPhase = name;
@@ -973,6 +1014,8 @@ export class AgentRunner {
     this.mcpClient?.stop();
     this.mcpClient?.releaseTranscript?.();
     this.releasePendingConfirms();
+    this.clearPendingChildTab();
+    this.unannouncedChildTabs.clear();
     this.dirty = true;
 
 
@@ -989,6 +1032,8 @@ export class AgentRunner {
 
   replaceTab(oldTabId: number, newTabId: number): void {
     if (this.sessionTabs.delete(oldTabId)) this.sessionTabs.add(newTabId);
+    if (this.unannouncedChildTabs.delete(oldTabId)) this.unannouncedChildTabs.add(newTabId);
+    if (this.pendingChildTab?.tabId === oldTabId) this.pendingChildTab.tabId = newTabId;
     if (this.ownerTabId === oldTabId) {
       this.ownerTabId = newTabId;
       this.runtime.ownerTabId = newTabId;
@@ -1020,6 +1065,8 @@ export class AgentRunner {
 
     const ended = this.endRun('idle', null);
     this.releasePendingConfirms();
+    this.clearPendingChildTab();
+    this.unannouncedChildTabs.clear();
 
 
     if (!ended) this.mcpClient?.stop();

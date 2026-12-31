@@ -110,7 +110,7 @@ export async function openGroupTab(opts: {
     if (opts.existingTabs.length >= MAX_GROUP_TABS) {
       const temps = opts.existingTabs
         .filter((t) => !t.isMain)
-        .map((t) => `[${t.id}] ${String(t.url || '').replaceAll(/[\r\n]+/g, ' ').trim().slice(0, 120)}`)
+        .map((t) => `[${t.id}] ${String(t.url || '').replaceAll(/[\r\n]+/g, ' ').trim().slice(0, 120) || '(loading)'}`)
         .join(', ');
       return {
         ok: false,

@@ -246,6 +246,11 @@ function moveSessionToReplacedTab(addedTabId: number, removedTabId: number): voi
   if (!session) return;
   sessions.delete(removedTabId);
   sessions.set(addedTabId, session);
+  const pending = pendingChildTabs.get(removedTabId);
+  if (pending) {
+    pendingChildTabs.delete(removedTabId);
+    pending.resolve(null);
+  }
   if (session.ownerTabId === removedTabId) session.ownerTabId = addedTabId;
   session.engine.replaceTab(removedTabId, addedTabId);
   Logger.info('Background', `[TAB_REPLACED] Chrome replaced tab [${removedTabId}] with tab [${addedTabId}]; its session moved with it.`);
@@ -533,6 +538,7 @@ function finalizePendingChild(
       session.engine.activeTabId = tabId;
       resolve(tabId);
     } else {
+      session.engine.forgetTab(tabId);
       resolve(null);
     }
   }, () => resolve(null));
@@ -596,6 +602,7 @@ if (typeof chrome !== 'undefined' && chrome.tabs) {
         finalizePendingChild(tabId, pending.session, pending.groupPromise, pending.resolve, pending.isCancelled);
       } else if (changeInfo.status === 'complete' && url && url !== 'about:blank') {
         pendingChildTabs.delete(tabId);
+        pending.session.engine.forgetTab(tabId);
         pending.resolve(null);
       }
     });
