@@ -1,7 +1,7 @@
 
 import { clipWithNote, PAGE_TEXT_MORE_HINT } from '../shared/clip.ts';
 import { collapseRepeatedRuns, normalizePageText } from '../shared/textPaging.ts';
-import { computeFieldKind, isControlChecked, MASKED_FIELD_KINDS, selectedOptionText } from './perception.ts';
+import { computeFieldKind, isControlChecked, MASKED_FIELD_KINDS, selectedOptionLabels } from './perception.ts';
 import { isVisible, labeledControl } from './snapshot.ts';
 export { collapseRepeatedRuns, HAS_LETTER, PAGE_TEXT_PART, pageTextPart, partCount, normalizePageText, collapseRepeatedRunsOnce, REPEAT_MIN_RUN, REPEAT_MAX_UNIT_WORDS, REPEAT_MAX_PASSES, PRICE_LIKE, DELIVERY_LIKE } from '../shared/textPaging.ts';
 export type { PageTextPart } from '../shared/textPaging.ts';
@@ -199,8 +199,10 @@ function collectShadowText(node: Node, chunks: Array<string>, hiddenByVisibility
   }
   if (tag === 'SELECT') {
     if (!nextHidden && !isControlHidden(node)) {
-      const sel = selectedOptionText(node);
-      if (sel) chunks.push(` [selected: ${sel}] `);
+      const labels = selectedOptionLabels(node);
+      if (labels.length > 0) {
+        chunks.push(` [selected: ${labels.join(', ').slice(0, 120)}] `);
+      }
     }
     return;
   }

@@ -119,17 +119,24 @@
 
   function describeElement(el) {
     if (!el || el.nodeType !== 1) return 'unknown';
-    let desc = el.tagName.toLowerCase();
+    const tag = el.tagName.toLowerCase();
+    let desc = tag;
     if (el.id) desc += `#${el.id}`;
     else if (el.className && typeof el.className === 'string') {
       const cls = el.className.trim().split(/\s+/).slice(0, 2).join('.');
       if (cls) desc += `.${cls}`;
     }
 
-    if (!isMaskedField(el)) {
-      const text = (typeof el.innerText === 'string' ? el.innerText : (el.textContent || '')).trim().replaceAll(/\s+/g, ' ').slice(0, 30);
-      if (text) desc += ` "${text}"`;
+    const preferredAria = String(preferredAriaLabelOf(el) || '').replaceAll(/\s+/g, ' ').trim();
+    const assoc = preferredAria ? '' : associatedLabelTextOf(el);
+    let text = preferredAria || assoc;
+    if (!text && !isMaskedField(el)) {
+      text = tag === 'select'
+        ? selectedOptionTextOf(el, 30)
+        : (typeof el.innerText === 'string' ? el.innerText : (el.textContent || '')).trim().replaceAll(/\s+/g, ' ');
     }
+    text = text.slice(0, 30);
+    if (text) desc += ` "${text}"`;
     return desc;
   }
 
@@ -735,30 +742,119 @@
     return /^[a-z][a-z0-9]*(?:[-_:](?:[A-Z0-9]{4,}|[a-z0-9]*\d[a-z0-9]*))+$/.test(value);
   }
 
+  function optionDisplayTextOf(opt) {
+    if (!opt) return '';
+    const cleanText = (v) => (typeof v === 'string' ? v.replaceAll(/\s+/g, ' ').trim() : '');
+    const labelAttr = typeof opt.getAttribute === 'function' ? cleanText(opt.getAttribute('label')) : '';
+    if (labelAttr) return labelAttr;
+    const text = cleanText(opt.textContent);
+    if (text) return text;
+    const labelProp = typeof opt.label === 'string' ? cleanText(opt.label) : '';
+    if (labelProp) return labelProp;
+    const valueProp = typeof opt.value === 'string' ? cleanText(opt.value) : '';
+    if (valueProp) return valueProp;
+    return typeof opt.getAttribute === 'function' ? cleanText(opt.getAttribute('value')) : '';
+  }
+
+  function selectedOptionTextOf(el, limit) {
+    if (!el || String(el.tagName || '').toUpperCase() !== 'SELECT') return '';
+    if (isMaskedField(el)) return '';
+    const multiple = typeof el.multiple === 'boolean'
+      ? el.multiple
+      : (typeof el.getAttribute === 'function' && el.getAttribute('multiple') !== null);
+    const hasSelectProps = Boolean(el.options && 'selectedIndex' in el);
+    const options = hasSelectProps
+      ? Array.from(el.options)
+      : (typeof el.querySelectorAll === 'function' ? Array.from(el.querySelectorAll('option')) : []);
+    if (options.length === 0) return '';
+    const isSelected = (opt) => (typeof opt.selected === 'boolean'
+      ? opt.selected
+      : (typeof opt.getAttribute === 'function' && opt.getAttribute('selected') !== null));
+    let chosen;
+    if (multiple && hasSelectProps) {
+      chosen = options.filter(isSelected);
+    } else if (hasSelectProps && typeof el.selectedIndex === 'number') {
+      chosen = el.selectedIndex >= 0 && el.selectedIndex < options.length ? [options[el.selectedIndex]] : [];
+    } else {
+      const selected = options.filter(isSelected);
+      chosen = selected.length > 0 ? selected : (multiple ? [] : [options[0]]);
+    }
+    const labels = chosen.map(optionDisplayTextOf).filter(Boolean);
+    return labels.length ? labels.join(', ').slice(0, limit) : '';
+  }
+
+  const LABEL_SKIP_TAGS = new Set(['SELECT', 'TEXTAREA', 'INPUT', 'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE']);
+
+  function collectLabelNodeTextOf(node, controlEl, out) {
+    if (!node || node === controlEl) return;
+    if (node.nodeType === 3) {
+      if (node.textContent) out.push(node.textContent);
+      return;
+    }
+    if (node.nodeType === 1 || node.nodeType === undefined) {
+      const tag = String(node.tagName || '').toUpperCase();
+      if (LABEL_SKIP_TAGS.has(tag)) return;
+      if (isMaskedField(node)) return;
+      if (node.childNodes && node.childNodes.length > 0) {
+        for (const child of Array.from(node.childNodes)) collectLabelNodeTextOf(child, controlEl, out);
+        return;
+      }
+      const raw = typeof node.innerText === 'string' && node.innerText ? node.innerText : (node.textContent || '');
+      if (raw) out.push(raw);
+    }
+  }
+
+  function safeLabelTextOf(node, controlEl) {
+    const out = [];
+    collectLabelNodeTextOf(node, controlEl, out);
+    return out.join(' ').replaceAll(/\s+/g, ' ').trim();
+  }
+
+  function associatedLabelTextOf(el) {
+    if (!el || el.nodeType !== 1) return '';
+    if (el.labels && typeof el.labels.length === 'number') {
+      const texts = Array.from(el.labels)
+        .map((lbl) => safeLabelTextOf(lbl, el))
+        .filter(Boolean);
+      if (texts.length) return texts.join(' ');
+    }
+    const labelledBy = typeof el.getAttribute === 'function' ? String(el.getAttribute('aria-labelledby') || '').trim() : '';
+    if (labelledBy) {
+      const joined = labelledBy
+        .split(/\s+/)
+        .filter(Boolean)
+        .map((id) => {
+          const n = lookupByIdForField(el, id);
+          return n && n !== el ? safeLabelTextOf(n, el) : '';
+        })
+        .filter(Boolean)
+        .join(' ');
+      if (joined) return joined;
+    }
+    return '';
+  }
+
+  function preferredAriaLabelOf(el) {
+    if (!el || el.nodeType !== 1) return '';
+    const hasGetAttr = typeof el.getAttribute === 'function';
+    const ariaLabel = hasGetAttr ? (el.getAttribute('aria-label') || '') : '';
+    const cleanAria = String(ariaLabel).replaceAll(/\s+/g, ' ').trim();
+    if (!cleanAria) return '';
+    const ariaDescribedBy = hasGetAttr ? String(el.getAttribute('aria-describedby') || '').replaceAll(/\s+/g, ' ').trim() : '';
+    const assocText = associatedLabelTextOf(el).slice(0, 60);
+    const ariaIsInternal = (Boolean(ariaDescribedBy) && ariaDescribedBy.split(/\s+/).includes(cleanAria))
+      || isInternalAriaTokenOf(cleanAria);
+    if (assocText && assocText.toLowerCase() !== cleanAria.toLowerCase() && ariaIsInternal) {
+      return assocText;
+    }
+    return ariaLabel;
+  }
+
   function labelOfElement(el) {
     if (!el || el.nodeType !== 1) return '';
     const tag = el.tagName.toLowerCase();
-    const ariaLabel = typeof el.getAttribute === 'function' ? (el.getAttribute('aria-label') || '') : '';
-    const ariaDescribedBy = typeof el.getAttribute === 'function' ? (el.getAttribute('aria-describedby') || '') : '';
-    const cleanAria = String(ariaLabel).replaceAll(/\s+/g, ' ').trim();
-    const cleanDesc = String(ariaDescribedBy).replaceAll(/\s+/g, ' ').trim();
-    const assocText = el.labels && el.labels[0]
-      ? String(el.labels[0].innerText || el.labels[0].textContent || '').replaceAll(/\s+/g, ' ').trim()
-      : '';
-    const ariaIsInternal = Boolean(
-      cleanAria && (
-        (cleanDesc && cleanDesc.split(/\s+/).includes(cleanAria))
-        || isInternalAriaTokenOf(cleanAria)
-      )
-    );
-    let name = assocText && assocText.toLowerCase() !== cleanAria.toLowerCase() && ariaIsInternal
-      ? assocText
-      : ariaLabel;
-    if (!name) {
-      const ids = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
-      name = ids.map((id) => { const n = document.getElementById(id); return n ? (n.innerText || n.textContent || '') : ''; }).join(' ');
-    }
-    if (!name && el.labels && el.labels[0]) name = el.labels[0].innerText || el.labels[0].textContent || '';
+    let name = preferredAriaLabelOf(el);
+    if (!name) name = associatedLabelTextOf(el);
     if (!name) name = el.getAttribute('placeholder') || el.getAttribute('title') || el.getAttribute('name') || '';
     name = String(name).replaceAll(/\s+/g, ' ').trim().slice(0, 60);
     const role = el.getAttribute('role')
@@ -917,9 +1013,7 @@
       return `[${type} ${labelOfElement(el).slice(0, 60)}: ${el.checked ? 'checked' : 'unchecked'}]`;
     }
     if (tag === 'SELECT') {
-      const idx = typeof el.selectedIndex === 'number' ? el.selectedIndex : -1;
-      const opt = idx >= 0 && el.options ? el.options[idx] : null;
-      const selText = String(opt ? (opt.textContent || opt.label || opt.value || '') : (el.value || '')).replaceAll(/\s+/g, ' ').trim().slice(0, 80);
+      const selText = selectedOptionTextOf(el, 80);
       return `[select ${labelOfElement(el).slice(0, 60)}: ${selText}]`;
     }
     const val = String(el.value === null || el.value === undefined ? '' : el.value).replaceAll(/\s+/g, ' ').trim().slice(0, 120);

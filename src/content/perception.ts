@@ -412,16 +412,56 @@ function hasLabelsProp(el: Element): el is Element & { labels: ArrayLike<Element
     && typeof el.labels.length === 'number';
 }
 
+const LABEL_SKIP_TAGS = new Set(['SELECT', 'TEXTAREA', 'INPUT', 'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE']);
+
+function isMaskedLabelSubtree(el: Element): boolean {
+  const tag = (el.tagName || '').toLowerCase();
+  const type = tag === 'input' ? elementTypeAttr(el) : '';
+  const kind = computeFieldKind(el, tag, type);
+  return Boolean(kind && MASKED_FIELD_KINDS.has(kind));
+}
+
+function isElNode(node: Node): node is Element {
+  return node.nodeType === 1 || node.nodeType === undefined;
+}
+
+function collectLabelNodeText(node: Node, controlEl: Element, out: Array<string>): void {
+  if (node === controlEl) return;
+  if (node.nodeType === 3) {
+    if (node.textContent) out.push(node.textContent);
+    return;
+  }
+  if (isElNode(node)) {
+    const tag = (node.tagName || '').toUpperCase();
+    if (LABEL_SKIP_TAGS.has(tag)) return;
+    if (isMaskedLabelSubtree(node)) return;
+    if (node.childNodes && node.childNodes.length > 0) {
+      for (const child of Array.from(node.childNodes)) collectLabelNodeText(child, controlEl, out);
+      return;
+    }
+    if (node.textContent) out.push(node.textContent);
+  }
+}
+
+function safeLabelText(node: Element, controlEl: Element): string {
+  const out: Array<string> = [];
+  collectLabelNodeText(node, controlEl, out);
+  return clean(out.join(' '));
+}
+
 export function associatedLabelText(el: Element): string {
   if (hasLabelsProp(el)) {
-    const texts = Array.from(el.labels).map((lbl) => clean(lbl.textContent)).filter(Boolean);
+    const texts = Array.from(el.labels).map((lbl) => safeLabelText(lbl, el)).filter(Boolean);
     if (texts.length) return clean(texts.join(' '));
   }
-  const labelledBy = clean(el.getAttribute('aria-labelledby'));
+  const labelledBy = typeof el.getAttribute === 'function' ? clean(el.getAttribute('aria-labelledby')) : '';
   if (labelledBy) {
     const joined = labelledBy
       .split(/\s+/)
-      .map((id) => clean(lookupElementById(el, id)?.textContent))
+      .map((id) => {
+        const ref = lookupElementById(el, id);
+        return ref && ref !== el ? safeLabelText(ref, el) : '';
+      })
       .filter(Boolean)
       .join(' ');
     if (joined) return clean(joined);
@@ -512,28 +552,65 @@ export function proxyCheckableKind(proxy: Element | null): string {
   return '';
 }
 
-export function selectedOptionText(el: Element): string {
-  if ((el.tagName || '').toUpperCase() !== 'SELECT') return '';
+export function isSelectMultiple(el: Element): boolean {
+  if ('multiple' in el && typeof el.multiple === 'boolean') return el.multiple;
+  return typeof el.getAttribute === 'function' && el.getAttribute('multiple') !== null;
+}
+
+export function isOptionSelected(opt: Element): boolean {
+  if ('selected' in opt && typeof opt.selected === 'boolean') return opt.selected;
+  return typeof opt.getAttribute === 'function' && opt.getAttribute('selected') !== null;
+}
+
+export function optionDisplayText(opt: Element): string {
+  const labelAttr = typeof opt.getAttribute === 'function' ? clean(opt.getAttribute('label')) : '';
+  if (labelAttr) return labelAttr;
+  const text = clean(opt.textContent);
+  if (text) return text;
+  const labelProp = 'label' in opt && typeof opt.label === 'string' ? clean(opt.label) : '';
+  if (labelProp) return labelProp;
+  const valueProp = 'value' in opt && typeof opt.value === 'string' ? clean(opt.value) : '';
+  if (valueProp) return valueProp;
+  return typeof opt.getAttribute === 'function' ? clean(opt.getAttribute('value')) : '';
+}
+
+export function selectedOptionLabels(el: Element): Array<string> {
+  if ((el.tagName || '').toUpperCase() !== 'SELECT') return [];
   const kind = computeFieldKind(el, 'select', '');
-  if (kind && MASKED_FIELD_KINDS.has(kind)) return '';
+  if (kind && MASKED_FIELD_KINDS.has(kind)) return [];
+  const multiple = isSelectMultiple(el);
   if (isSelectEl(el)) {
     const options = el.options;
+    if (!options || options.length === 0) return [];
+    if (multiple) {
+      const selected: Array<string> = [];
+      for (let i = 0; i < options.length; i++) {
+        const opt = options[i];
+        if (opt && isOptionSelected(opt)) {
+          const text = optionDisplayText(opt);
+          if (text) selected.push(text);
+        }
+      }
+      return selected;
+    }
     const idx = el.selectedIndex;
-    if (!options || typeof idx !== 'number' || idx < 0 || idx >= options.length) return '';
-    return clean(options[idx]?.textContent).slice(0, 60);
+    if (typeof idx !== 'number' || idx < 0 || idx >= options.length) return [];
+    const text = options[idx] ? optionDisplayText(options[idx]) : '';
+    return text ? [text] : [];
   }
   if (typeof el.querySelectorAll === 'function') {
     const options = Array.from(el.querySelectorAll('option'));
-    if (options.length === 0) return '';
-    const selected = options.find((opt) =>
-      ('selected' in opt && opt.selected === true)
-      || (typeof opt.getAttribute === 'function' && opt.getAttribute('selected') !== null)
-    );
-    const fallback = typeof el.getAttribute === 'function' && el.getAttribute('multiple') === null ? options[0] : undefined;
-    const chosen = selected ?? fallback;
-    return chosen ? clean(chosen.textContent).slice(0, 60) : '';
+    if (options.length === 0) return [];
+    const selected = options.filter(isOptionSelected);
+    const chosen = selected.length > 0 ? selected : (multiple ? [] : [options[0]]);
+    return chosen.map(optionDisplayText).filter(Boolean);
   }
-  return '';
+  return [];
+}
+
+export function selectedOptionText(el: Element): string {
+  const labels = selectedOptionLabels(el);
+  return labels.length ? clean(labels.join(', ')).slice(0, 60) : '';
 }
 
 export function computeAccessibleName(el: Element, tagName: string, type: string, text: string): string {
@@ -655,6 +732,21 @@ function isInternalAriaToken(value: string): boolean {
   return /^[a-z][a-z0-9]*(?:[-_:](?:[A-Z0-9]{4,}|[a-z0-9]*\d[a-z0-9]*))+$/.test(value);
 }
 
+export function resolvePreferredAriaLabel(el: Element, precomputedAssoc?: string): string {
+  const hasGetAttr = typeof el.getAttribute === 'function';
+  const ariaLabel = hasGetAttr ? (el.getAttribute('aria-label') || '') : '';
+  const cleanAria = clean(ariaLabel);
+  if (!cleanAria) return '';
+  const ariaDescribedBy = hasGetAttr ? clean(el.getAttribute('aria-describedby')) : '';
+  const assocLabel = (precomputedAssoc ?? associatedLabelText(el)).slice(0, 60);
+  const ariaIsInternal = (Boolean(ariaDescribedBy) && ariaDescribedBy.split(/\s+/).includes(cleanAria))
+    || isInternalAriaToken(cleanAria);
+  if (assocLabel && assocLabel.toLowerCase() !== cleanAria.toLowerCase() && ariaIsInternal) {
+    return assocLabel;
+  }
+  return ariaLabel;
+}
+
 export function getElementSummary(
   el: Element,
   id: number,
@@ -664,18 +756,8 @@ export function getElementSummary(
   const tagName = el.tagName.toLowerCase();
   const type = el.getAttribute('type') || '';
   const placeholder = el.getAttribute('placeholder') || '';
-  const ariaLabel = el.getAttribute('aria-label') || '';
-  const cleanAria = clean(ariaLabel);
-  const ariaDescribedBy = clean(el.getAttribute('aria-describedby'));
   const assocLabel = associatedLabelText(el).slice(0, 60);
-  const ariaIsInternal = Boolean(
-    cleanAria && (
-      (ariaDescribedBy && ariaDescribedBy.split(/\s+/).includes(cleanAria))
-      || isInternalAriaToken(cleanAria)
-    )
-  );
-  const preferAssoc = Boolean(assocLabel && assocLabel.toLowerCase() !== cleanAria.toLowerCase() && ariaIsInternal);
-  const effectiveAriaLabel = preferAssoc ? assocLabel : ariaLabel;
+  const effectiveAriaLabel = resolvePreferredAriaLabel(el, assocLabel);
   const fieldKind = computeFieldKind(el, tagName, type);
   const proxy = tagName === 'label' ? labeledControl(el) : null;
   const proxyKind = proxyCheckableKind(proxy);

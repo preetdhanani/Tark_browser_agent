@@ -1,5 +1,13 @@
 
-import { computeFieldKind, computeFormTarget, isSubmitControl, MASKED_FIELD_KINDS } from './perception.ts';
+import {
+  associatedLabelText,
+  computeFieldKind,
+  computeFormTarget,
+  isSubmitControl,
+  MASKED_FIELD_KINDS,
+  resolvePreferredAriaLabel,
+  selectedOptionText,
+} from './perception.ts';
 import { framePathKeyOf } from './frameIds.ts';
 
 export const MASK_LAYER_ID = 'tark-shot-mask';
@@ -86,13 +94,19 @@ export function describePointElement(el: Element | null): string {
   const valueSlot = masked
     ? (rawValue || nonEmptyHolder ? REDACTED_MARKER : '')
     : rawValue;
+  const preferredAria = resolvePreferredAriaLabel(el);
+  const assoc = preferredAria ? '' : associatedLabelText(el);
+  const isSelect = tag === 'select';
+  const textSlot = masked ? '' : (isSelect ? selectedOptionText(el) : elementInnerTextOf(el));
+  const fallbackTextSlot = masked ? '' : (isSelect ? '' : el.textContent);
   const label = (
-    el.getAttribute?.('aria-label')
-    || (masked ? '' : elementInnerTextOf(el))
+    preferredAria
+    || assoc
+    || textSlot
     || valueSlot
     || el.getAttribute?.('placeholder')
     || (masked ? el.getAttribute?.('title') : '')
-    || (masked ? '' : el.textContent)
+    || fallbackTextSlot
     || ''
   ).trim().replaceAll(/\s+/g, ' ');
   if (label) out += ` ${JSON.stringify(label.slice(0, 60))}`;

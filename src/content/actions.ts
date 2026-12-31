@@ -6,7 +6,17 @@ import { runScrollAction } from './scrollActions.ts';
 import type { ScrollActionResponse, ScrollActionResult } from './scrollActions.ts';
 import { collectLinks, linksBlock } from './pageLinks.ts';
 import type { PageLink } from './pageLinks.ts';
-import { computeFieldKind, MASKED_FIELD_KINDS } from './perception.ts';
+import {
+  associatedLabelText,
+  computeFieldKind,
+  isOptionSelected,
+  isSelectMultiple,
+  MASKED_FIELD_KINDS,
+  optionDisplayText,
+  resolvePreferredAriaLabel,
+  selectedOptionLabels,
+  selectedOptionText,
+} from './perception.ts';
 import { REDACTED_MARKER } from './screenshotPrivacy.ts';
 import { executeTableQuery } from './tableExtract.ts';
 import type { TableActionResultData } from './tableExtract.ts';
@@ -192,12 +202,15 @@ export function describeElement(el: Element | null): string {
     ? pick(innerText || el.textContent).length > 0
     : false;
   const valueSlot = masked ? (rawValue || nonEmptyHolder ? REDACTED_MARKER : '') : pick(rawValue);
+  const preferredAria = pick(resolvePreferredAriaLabel(el));
+  const textSlot = masked ? '' : (tag === 'select' ? selectedOptionText(el) : pick(innerText || el.textContent));
   const candidates = [
-    pick(typeof el.getAttribute === 'function' ? el.getAttribute('aria-label') : null),
+    preferredAria,
+    preferredAria ? '' : associatedLabelText(el),
     pick(typeof el.getAttribute === 'function' ? el.getAttribute('alt') : null),
     pick(typeof el.getAttribute === 'function' ? el.getAttribute('title') : null),
     pick(typeof el.getAttribute === 'function' ? el.getAttribute('placeholder') : null),
-    masked ? '' : pick(innerText || el.textContent),
+    textSlot,
     pick(typeof el.getAttribute === 'function' ? el.getAttribute('name') : null),
     valueSlot
   ];
@@ -208,7 +221,14 @@ export function describeElement(el: Element | null): string {
 const PICKER_INPUT_TYPES = new Set(['date', 'time', 'datetime-local', 'month', 'week', 'color']);
 
 function isDisabledOptGroup(el: Element | null): el is HTMLOptGroupElement {
-  return Boolean(el && el.tagName === 'OPTGROUP' && 'disabled' in el && el.disabled === true);
+  if (!el || (el.tagName || '').toUpperCase() !== 'OPTGROUP') return false;
+  if ('disabled' in el && typeof el.disabled === 'boolean') return el.disabled;
+  return typeof el.getAttribute === 'function' && el.getAttribute('disabled') !== null;
+}
+
+function isDisabledOption(opt: Element): boolean {
+  if ('disabled' in opt && typeof opt.disabled === 'boolean') return opt.disabled;
+  return typeof opt.getAttribute === 'function' && opt.getAttribute('disabled') !== null;
 }
 
 export function setFieldValue(el: Element, text: unknown): SetFieldValueResult {
@@ -490,7 +510,87 @@ export interface ReadableTextResult {
   hidesLines: boolean;
 }
 
+const MAX_SELECT_READ_OPTIONS = 100;
+const MAX_SELECT_READ_SELECTED = 50;
+
+function selectOptionsOf(el: Element): Array<Element> {
+  if (isSelectElement(el) && el.options) return Array.from(el.options);
+  return typeof el.querySelectorAll === 'function' ? Array.from(el.querySelectorAll('option')) : [];
+}
+
+function formatSelectReadableText(el: Element): string {
+  const kind = computeFieldKind(el, 'select', '');
+  if (kind && MASKED_FIELD_KINDS.has(kind)) {
+    const hasSelected = selectOptionsOf(el).some(isOptionSelected);
+    const hasValue = 'value' in el && typeof el.value === 'string' && el.value.trim().length > 0;
+    return hasSelected || hasValue ? '[field redacted: populated]' : '[field redacted: empty]';
+  }
+  const multiple = isSelectMultiple(el);
+  const selected = selectedOptionLabels(el);
+  const selectedSummary = selected.length === 0
+    ? 'none'
+    : (selected.length > MAX_SELECT_READ_SELECTED
+      ? `${selected.slice(0, MAX_SELECT_READ_SELECTED).join(', ')} (+${selected.length - MAX_SELECT_READ_SELECTED} more)`
+      : selected.join(', '));
+  const mode = multiple ? 'select multiple' : 'select';
+  const indexSelected = !multiple && isSelectElement(el) && 'selectedIndex' in el && typeof el.selectedIndex === 'number'
+    ? el.selectedIndex
+    : null;
+
+  const lines: Array<string> = [];
+  let totalOptions = 0;
+  let shownOptions = 0;
+  const pushOption = (opt: Element, indent: string, groupDisabled: boolean) => {
+    const idx = totalOptions++;
+    if (shownOptions >= MAX_SELECT_READ_OPTIONS) return;
+    shownOptions++;
+    const label = optionDisplayText(opt) || '(empty)';
+    const flags: Array<string> = [];
+    const selectedOpt = indexSelected !== null ? idx === indexSelected : isOptionSelected(opt);
+    if (selectedOpt) flags.push('selected');
+    if (isDisabledOption(opt) || groupDisabled) flags.push('disabled');
+    lines.push(`${indent}- ${label}${flags.length ? ` [${flags.join(', ')}]` : ''}`);
+  };
+
+  const childrenOf = (node: Element): Array<Element> => {
+    const list = node.children && node.children.length > 0
+      ? Array.from(node.children)
+      : Array.from(node.childNodes || []).filter((n): n is Element => n.nodeType === 1);
+    return list;
+  };
+  const directChildren = childrenOf(el);
+  let sawStructured = false;
+  for (const child of directChildren) {
+    const cTag = (child.tagName || '').toUpperCase();
+    if (cTag === 'OPTION') {
+      sawStructured = true;
+      pushOption(child, '', false);
+    } else if (cTag === 'OPTGROUP') {
+      sawStructured = true;
+      const groupDisabled = isDisabledOptGroup(child);
+      const groupLabelAttr = typeof child.getAttribute === 'function' ? (child.getAttribute('label') || '') : '';
+      const groupLabelProp = 'label' in child && typeof child.label === 'string' ? child.label : '';
+      const groupLabel = (groupLabelAttr || groupLabelProp).trim().replaceAll(/\s+/g, ' ') || '(group)';
+      const groupOptions = childrenOf(child).filter((n) => (n.tagName || '').toUpperCase() === 'OPTION');
+      if (shownOptions < MAX_SELECT_READ_OPTIONS && groupOptions.length > 0) {
+        lines.push(`Group: ${groupLabel}${groupDisabled ? ' [disabled]' : ''}`);
+      }
+      for (const opt of groupOptions) pushOption(opt, '  ', groupDisabled);
+    }
+  }
+  if (!sawStructured) {
+    for (const opt of selectOptionsOf(el)) pushOption(opt, '', false);
+  }
+  if (totalOptions === 0) return `${mode}: selected=${selectedSummary}\nOptions (0): (none)`;
+  const out = [`${mode}: selected=${selectedSummary}`, `Options (${totalOptions}):`, ...lines];
+  if (totalOptions > shownOptions) out.push(`... (${totalOptions - shownOptions} more options)`);
+  return out.join('\n');
+}
+
 export function readableText(el: Element): ReadableTextResult {
+  if ((el.tagName || '').toUpperCase() === 'SELECT') {
+    return { text: formatSelectReadableText(el), hidesLines: false };
+  }
   const editors: Array<Element> = [];
   const own = typeof el.closest === 'function' ? el.closest('.cm-content') : null;
   if (own) editors.push(own);
