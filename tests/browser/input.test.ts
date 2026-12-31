@@ -788,3 +788,187 @@ test('InputDispatcher: type without element_id on focused select routes to synth
   assert.equal(syntheticPayload?.text, 'DE');
   assert.equal(cdpMouseCommands.length, 0);
 });
+
+test('InputDispatcher: type with element_id fails loudly when clicking leaves focus null', async (t) => {
+  const cdpEvents: Array<any> = [];
+
+  const fc = fakeChrome({
+    debugger: {
+      commands: {
+        'Emulation.setFocusEmulationEnabled': {},
+        'Input.dispatchMouseEvent': (params: any) => { cdpEvents.push({ method: 'mouse', ...params }); return {}; },
+        'Input.dispatchKeyEvent': (params: any) => { cdpEvents.push({ method: 'key', ...params }); return {}; },
+        'Input.insertText': (params: any) => { cdpEvents.push({ method: 'insertText', ...params }); return {}; }
+      }
+    },
+    tabs: { list: [{ id: 101, url: 'https://example.com' }] },
+    scripting: { executeScript: [{ result: 800 }] },
+    dom: {
+      101: {
+        RESOLVE_ELEMENT_POINT: () => ({
+          success: true,
+          point: { x: 100, y: 120 },
+          tag: 'div',
+          text: 'Static row'
+        }),
+        VERIFY_CLICK_POINT: () => ({ success: true, what: 'div "Static row"', hitTag: 'div', withinTarget: true }),
+        EFFECT_PROBE_BEGIN: () => ({
+          success: true,
+          baseline: { url: 'https://example.com', focus: null }
+        }),
+        EFFECT_PROBE_END: () => ({
+          success: true,
+          effect: 'none',
+          detail: {
+            base: true,
+            url: 'https://example.com',
+            urlChanged: false,
+            focus: null,
+            focusChanged: false,
+            textChanged: false,
+            scrollChanged: false,
+            scroll: { x: 0, y: 0 },
+            container: null,
+            added: '',
+            removed: '',
+            changedChars: 0
+          }
+        })
+      }
+    }
+  });
+  const restore = fc.install();
+  t.after(() => { restore(); });
+
+  const dispatcher = new InputDispatcher(new CDPManager());
+  const res = await dispatcher.dispatchAction(101, {
+    action: 'type',
+    element_id: 7,
+    text: 'hello'
+  });
+
+  assert.equal(res.success, false);
+  assert.equal(res.via, 'cdp');
+  assert.match(res.error || '', /did not focus an editable field/);
+  assert.equal(cdpEvents.some((e) => e.method === 'insertText'), false);
+  assert.doesNotMatch(res.message || '', /Typed/);
+});
+
+test('InputDispatcher: type with element_id names non-editable postFocus and still allows iframe focus with null editable', async (t) => {
+  const cdpEvents: Array<any> = [];
+  const focuses = [
+    { label: 'span "Heading"', editable: false, tag: 'span' },
+    { label: 'iframe "Editor frame"', editable: null, tag: 'iframe' }
+  ];
+  let focusIdx = 0;
+
+  const fc = fakeChrome({
+    debugger: {
+      commands: {
+        'Emulation.setFocusEmulationEnabled': {},
+        'Input.dispatchMouseEvent': (params: any) => { cdpEvents.push({ method: 'mouse', ...params }); return {}; },
+        'Input.dispatchKeyEvent': (params: any) => { cdpEvents.push({ method: 'key', ...params }); return {}; },
+        'Input.insertText': (params: any) => { cdpEvents.push({ method: 'insertText', ...params }); return {}; }
+      }
+    },
+    tabs: { list: [{ id: 101, url: 'https://example.com' }] },
+    scripting: { executeScript: [{ result: 800 }] },
+    dom: {
+      101: {
+        RESOLVE_ELEMENT_POINT: () => ({
+          success: true,
+          point: { x: 100, y: 120 },
+          tag: 'div',
+          text: 'Panel'
+        }),
+        VERIFY_CLICK_POINT: () => ({ success: true, what: 'div "Panel"', hitTag: 'div', withinTarget: true }),
+        EFFECT_PROBE_BEGIN: () => ({
+          success: true,
+          baseline: { url: 'https://example.com', focus: null }
+        }),
+        EFFECT_PROBE_END: () => ({
+          success: true,
+          effect: 'dom_changed',
+          detail: {
+            base: true,
+            url: 'https://example.com',
+            urlChanged: false,
+            focus: focuses[focusIdx],
+            focusChanged: true,
+            textChanged: false,
+            scrollChanged: false,
+            scroll: { x: 0, y: 0 },
+            container: null,
+            added: '',
+            removed: '',
+            changedChars: 0
+          }
+        })
+      }
+    }
+  });
+  const restore = fc.install();
+  t.after(() => { restore(); });
+
+  const dispatcher = new InputDispatcher(new CDPManager());
+  const refused = await dispatcher.dispatchAction(101, {
+    action: 'type',
+    element_id: 7,
+    text: 'hello'
+  });
+  assert.equal(refused.success, false);
+  assert.match(refused.error || '', /did not focus an editable field \(focus moved to span "Heading"\)/);
+  assert.equal(cdpEvents.some((e) => e.method === 'insertText'), false);
+
+  focusIdx = 1;
+  const allowed = await dispatcher.dispatchAction(101, {
+    action: 'type',
+    element_id: 7,
+    text: 'hello'
+  });
+  assert.equal(allowed.success, true);
+  assert.equal(cdpEvents.some((e) => e.method === 'insertText' && e.text === 'hello'), true);
+});
+
+test('InputDispatcher: type with element_id still proceeds when readProbe returns null', async (t) => {
+  const cdpEvents: Array<any> = [];
+
+  const fc = fakeChrome({
+    debugger: {
+      commands: {
+        'Emulation.setFocusEmulationEnabled': {},
+        'Input.dispatchMouseEvent': (params: any) => { cdpEvents.push({ method: 'mouse', ...params }); return {}; },
+        'Input.dispatchKeyEvent': (params: any) => { cdpEvents.push({ method: 'key', ...params }); return {}; },
+        'Input.insertText': (params: any) => { cdpEvents.push({ method: 'insertText', ...params }); return {}; }
+      }
+    },
+    tabs: { list: [{ id: 101, url: 'https://example.com' }] },
+    scripting: { executeScript: [{ result: 800 }] },
+    dom: {
+      101: {
+        RESOLVE_ELEMENT_POINT: () => ({
+          success: true,
+          point: { x: 100, y: 120 },
+          tag: 'div',
+          text: 'Editor'
+        }),
+        VERIFY_CLICK_POINT: () => ({ success: true, what: 'div "Editor"', hitTag: 'div', withinTarget: true }),
+        EFFECT_PROBE_BEGIN: () => ({ success: true }),
+        EFFECT_PROBE_END: () => ({ success: true, effect: 'dom_changed' })
+      }
+    }
+  });
+  const restore = fc.install();
+  t.after(() => { restore(); });
+
+  const dispatcher = new InputDispatcher(new CDPManager());
+  const res = await dispatcher.dispatchAction(101, {
+    action: 'type',
+    element_id: 7,
+    text: 'hello'
+  });
+
+  assert.equal(res.success, true);
+  assert.equal(res.via, 'cdp');
+  assert.equal(cdpEvents.some((e) => e.method === 'insertText' && e.text === 'hello'), true);
+});

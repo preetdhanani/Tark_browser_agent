@@ -216,14 +216,24 @@ function composedOrder(doc: Scope): Map<Element, number> {
 function isClickableLeaf(el: Element, win?: Window | null): boolean {
   const children = el.children;
   if (children && children.length > 0) return false;
+  if (typeof el.getAttribute === 'function') {
+    if ((el.getAttribute('aria-hidden') || '').toLowerCase() === 'true') return false;
+    if ((el.getAttribute('aria-disabled') || '').toLowerCase() === 'true') return false;
+    const disabled = el.getAttribute('disabled');
+    if (disabled !== null && disabled !== undefined) return false;
+  }
   const text = (('innerText' in el && typeof el.innerText === 'string' ? el.innerText : '') || el.textContent || '').trim();
-  if (!text) return false;
+  const label = typeof el.getAttribute === 'function'
+    ? ((el.getAttribute('aria-label') || '').trim() || (el.getAttribute('title') || '').trim())
+    : '';
+  if (!text && !label) return false;
   const styleWin = win && typeof win.getComputedStyle === 'function'
     ? win
     : (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function' ? window : undefined);
   if (!styleWin) return false;
   try {
-    return styleWin.getComputedStyle(el).cursor === 'pointer';
+    const style = styleWin.getComputedStyle(el);
+    return style.cursor === 'pointer' && style.pointerEvents !== 'none';
   } catch {
     return false;
   }

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { childSvgIconHints, getElementSummary } from '../../src/content/perception.ts';
 import { DOMCompressor } from '../../src/content/domCompressor.ts';
+import { findInteractiveElements, INTERACTIVE_SELECTOR } from '../../src/content/snapshot.ts';
 import { withGlobals } from '../helpers/contentGlobals.ts';
 
 function svgNode(opts: {
@@ -166,5 +167,81 @@ test('DOMCompressor.findElements matches elements by inline SVG icon hints', () 
     const checkRes = comp.findElements('check');
     assert.equal(checkRes.foundCount, 1);
     assert.match(checkRes.matches[0].line, /1\. Two Sum.*icon="check"/);
+  });
+});
+
+test('icon-only cursor:pointer leaves with title or aria-label are listed, labeled in snapshots, and searchable', () => {
+  const leafNode = (tag: string, attrs: Record<string, string>, cursor: string, children: Array<any> = [], pointerEvents = 'auto') => {
+    const node: any = {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      id: attrs.id ?? '',
+      innerText: '',
+      textContent: '',
+      children,
+      isConnected: true,
+      parentElement: null,
+      parentNode: null,
+      style: { display: 'inline-block', visibility: 'visible', opacity: '1', cursor, pointerEvents },
+      getAttribute: (name: string) => (name in attrs ? attrs[name] : null),
+      getBoundingClientRect: () => ({ width: 20, height: 20, top: 10, left: 10, bottom: 30, right: 30 }),
+      getRootNode: () => doc,
+      closest: () => null,
+      querySelectorAll: () => [],
+      setAttribute: (name: string, val: string) => { attrs[name] = val; },
+    };
+    return node;
+  };
+
+  const closeIcon = leafNode('i', { title: 'Close view' }, 'pointer');
+  const ariaIcon = leafNode('span', { 'aria-label': 'Expand row' }, 'pointer');
+  const blankIcon = leafNode('i', {}, 'pointer');
+  const hiddenIcon = leafNode('i', { title: 'Hidden', 'aria-hidden': 'true' }, 'pointer');
+  const disabledIcon = leafNode('i', { title: 'Disabled', disabled: '' }, 'pointer');
+  const ariaDisabledIcon = leafNode('i', { title: 'Aria disabled', 'aria-disabled': 'true' }, 'pointer');
+  const inertPointerIcon = leafNode('i', { title: 'No pointer' }, 'pointer', [], 'none');
+  const childIcon = leafNode('span', {}, 'pointer');
+  const wrapper = leafNode('div', { title: 'Container' }, 'pointer', [childIcon]);
+  childIcon.parentElement = wrapper;
+  childIcon.parentNode = wrapper;
+  const all = [closeIcon, ariaIcon, blankIcon, hiddenIcon, disabledIcon, ariaDisabledIcon, inertPointerIcon, wrapper, childIcon];
+
+  const win: any = {
+    location: { href: 'https://app.test/', hostname: 'app.test' },
+    innerWidth: 1200,
+    innerHeight: 800,
+    scrollY: 0,
+    getComputedStyle: (n: any) => n.style,
+  };
+  const doc: any = {
+    title: 'Controls',
+    contentType: 'text/html',
+    defaultView: win,
+    documentElement: { scrollHeight: 800 },
+    body: { tagName: 'BODY', innerText: '', textContent: '', children: all },
+    contains: (n: any) => all.includes(n),
+    querySelector: () => null,
+    querySelectorAll: (sel: string) => {
+      if (sel === '*') return all;
+      if (sel === 'label' || sel === INTERACTIVE_SELECTOR) return [];
+      return all;
+    },
+  };
+  for (const node of all) node.ownerDocument = doc;
+
+  const listed = withGlobals(
+    { window: win, document: doc, Node: { ELEMENT_NODE: 1 }, CSS: { escape: (s: string) => s } },
+    () => findInteractiveElements(doc)
+  );
+  assert.deepEqual(listed, [closeIcon, ariaIcon]);
+
+  withGlobals({ window: win, document: doc, Node: { ELEMENT_NODE: 1 }, CSS: { escape: (s: string) => s } }, () => {
+    const comp = new DOMCompressor();
+    const snap = comp.getSnapshot();
+    const closeLine = snap.elements.find((e) => e.formatted.includes('Close view'))?.formatted ?? '';
+    assert.match(closeLine, /label="Close view"/);
+    const found = comp.findElements('Close view');
+    assert.equal(found.foundCount, 1);
+    assert.match(found.matches[0].line, /label="Close view"/);
   });
 });

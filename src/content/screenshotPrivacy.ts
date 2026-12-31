@@ -107,6 +107,7 @@ export function describePointElement(el: Element | null): string {
     || el.getAttribute?.('placeholder')
     || (masked ? el.getAttribute?.('title') : '')
     || fallbackTextSlot
+    || (tag === 'iframe' ? '' : el.getAttribute?.('title'))
     || ''
   ).trim().replaceAll(/\s+/g, ' ');
   if (label) out += ` ${JSON.stringify(label.slice(0, 60))}`;
@@ -124,14 +125,71 @@ export function describePointElement(el: Element | null): string {
   return out;
 }
 
+const INTERACTIVE_ROLES = new Set([
+  'button',
+  'link',
+  'menuitem',
+  'menuitemcheckbox',
+  'menuitemradio',
+  'tab',
+  'checkbox',
+  'radio',
+  'switch',
+  'option',
+  'textbox',
+  'searchbox',
+  'combobox',
+  'spinbutton',
+  'slider',
+  'treeitem',
+]);
+
+const INTERACTIVE_CLOSEST_SELECTOR = [
+  'a',
+  'button',
+  'label',
+  ...[...INTERACTIVE_ROLES].map((role) => `[role="${role}"]`),
+].join(', ');
+
 export function isInteractiveElement(el: Element | null): boolean {
   if (!el || !el.tagName) return false;
   const tag = el.tagName.toLowerCase();
   if (tag === 'a' || tag === 'button' || tag === 'select' || tag === 'textarea' || tag === 'summary') return true;
   if (tag === 'input') return inputTypeOf(el, tag) !== 'hidden';
-  if (typeof el.closest === 'function' && el.closest('a, button, [role="button"], [role="link"], [role="menuitem"], [role="tab"], label')) return true;
+  const onclick = el.getAttribute?.('onclick');
+  if (onclick !== null && onclick !== undefined) return true;
+  const contenteditable = el.getAttribute?.('contenteditable');
+  const ceLower = typeof contenteditable === 'string' ? contenteditable.toLowerCase() : null;
+  if (
+    ('isContentEditable' in el && el.isContentEditable === true)
+    || ceLower === ''
+    || ceLower === 'true'
+    || ceLower === 'plaintext-only'
+  ) return true;
+  const role = (el.getAttribute?.('role') || '').toLowerCase();
+  if (INTERACTIVE_ROLES.has(role)) return true;
+  if (typeof el.closest === 'function' && el.closest(INTERACTIVE_CLOSEST_SELECTOR)) return true;
   const tabindex = el.getAttribute?.('tabindex');
-  return tabindex !== null && tabindex !== undefined && tabindex !== '-1';
+  if (tabindex !== null && tabindex !== undefined && tabindex !== '-1') return true;
+  if (!el.children || el.children.length === 0) {
+    if ((el.getAttribute?.('aria-hidden') || '').toLowerCase() === 'true') return false;
+    if ((el.getAttribute?.('aria-disabled') || '').toLowerCase() === 'true') return false;
+    const disabled = el.getAttribute?.('disabled');
+    if (disabled !== null && disabled !== undefined) return false;
+    const label = (el.getAttribute?.('aria-label') || '').trim() || (el.getAttribute?.('title') || '').trim();
+    if (label) {
+      const view = el.ownerDocument?.defaultView;
+      if (view && typeof view.getComputedStyle === 'function') {
+        try {
+          const style = view.getComputedStyle(el);
+          return style.cursor === 'pointer' && style.pointerEvents !== 'none';
+        } catch {
+          return false;
+        }
+      }
+    }
+  }
+  return false;
 }
 
 function isHtmlElForShadow(el: Element): el is HTMLElement {

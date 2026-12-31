@@ -92,3 +92,56 @@ test('W2-C4: the VERIFY_CLICK_POINT what text of a masked field carries no value
   assert.ok(!JSON.stringify(res).includes(SECRET), 'the value must not appear in the verification reply');
   assert.match(String(res.what), /input/);
 });
+
+test('content.js describeElement falls back to title on unmasked icon-only elements and ignores title on masked fields', async () => {
+  const icon = {
+    tagName: 'I',
+    nodeType: 1,
+    id: '',
+    className: '',
+    innerText: '',
+    textContent: '',
+    getAttribute: (name: string) => (name === 'title' ? 'Close view' : null),
+    closest: () => null,
+    labels: null,
+  };
+  const iconRes = await setupContentJs(icon).dispatch('VERIFY_CLICK_POINT', { x: 20, y: 20 });
+  assert.equal(iconRes.what, 'i "Close view"');
+
+  const btnWithText = {
+    tagName: 'BUTTON',
+    nodeType: 1,
+    id: '',
+    className: '',
+    innerText: 'Save',
+    textContent: 'Save',
+    getAttribute: (name: string) => (name === 'title' ? 'Save draft' : null),
+    closest: () => null,
+    labels: null,
+  };
+  const btnRes = await setupContentJs(btnWithText).dispatch('VERIFY_CLICK_POINT', { x: 20, y: 20 });
+  assert.equal(btnRes.what, 'button "Save"');
+
+  const masked = {
+    ...passwordEl(),
+    getAttribute: (name: string) => (name === 'id' ? 'pwd' : name === 'type' ? 'password' : name === 'title' ? 'Enter PIN' : null),
+  };
+  const maskedRes = await setupContentJs(masked).dispatch('VERIFY_CLICK_POINT', { x: 20, y: 20 });
+  assert.equal(maskedRes.what, 'input#pwd');
+  assert.ok(!JSON.stringify(maskedRes).includes(SECRET));
+  assert.ok(!String(maskedRes.what).includes('Enter PIN'));
+
+  const frame = {
+    tagName: 'IFRAME',
+    nodeType: 1,
+    id: '',
+    className: '',
+    innerText: '',
+    textContent: '',
+    getAttribute: (name: string) => (name === 'title' ? 'Embedded chart' : null),
+    closest: () => null,
+    labels: null,
+  };
+  const frameRes = await setupContentJs(frame).dispatch('VERIFY_CLICK_POINT', { x: 20, y: 20 });
+  assert.equal(frameRes.what, 'iframe');
+});

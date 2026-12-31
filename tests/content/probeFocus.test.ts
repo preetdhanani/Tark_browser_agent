@@ -56,16 +56,27 @@ function formEl(attrs: Record<string, string>, fields: Array<any>, buttons: Arra
   };
 }
 
-function setup(activeElement: any) {
+function setup(
+  activeElement: any,
+  opts: {
+    body?: any;
+    designMode?: string;
+    chromeDom?: any;
+  } = {}
+) {
+  const body = opts.body ?? { innerText: 'Checkout', isContentEditable: false };
+  const resolvedActive = activeElement === 'body' ? body : activeElement;
   const doc: any = {
     title: 'Checkout',
-    body: { innerText: 'Checkout' },
-    activeElement,
-    documentElement: {},
+    body,
+    designMode: opts.designMode ?? 'off',
+    activeElement: resolvedActive,
+    documentElement: { isContentEditable: false },
     querySelectorAll: () => [],
     createTreeWalker: () => ({ nextNode: () => null }),
     elementFromPoint: () => null,
   };
+  if (opts.body && !opts.body.ownerDocument) opts.body.ownerDocument = doc;
   const win: any = {
     location: { href: 'https://shop.example/checkout' },
     scrollX: 0,
@@ -75,8 +86,12 @@ function setup(activeElement: any) {
     addEventListener: () => {},
     removeEventListener: () => {},
     getComputedStyle: () => ({}),
+    getSelection: () => null,
   };
-  const chrome = { runtime: { onMessage: { addListener: (fn: any) => { (globalThis as any).__tarkProbeFocusListener = fn; } } } };
+  const chrome: any = {
+    runtime: { onMessage: { addListener: (fn: any) => { (globalThis as any).__tarkProbeFocusListener = fn; } } }
+  };
+  if (opts.chromeDom) chrome.dom = opts.chromeDom;
   new Function('window', 'document', 'chrome', CONTENT_SRC)(win, doc, chrome);
   return {
     dispatch: (action: string, payload?: any): Promise<any> => new Promise((resolve) => {
@@ -137,4 +152,53 @@ test('CONTRACT-PROBE-FOCUS: no focus means no baseline focus facts', async () =>
   const fixture = setup(null);
   const res = await fixture.dispatch('EFFECT_PROBE_BEGIN');
   assert.equal(res.baseline?.focus, null);
+});
+
+test('deepActiveElement and isEditableElement recognize contenteditable body, designMode on, and closed shadow DOM inputs', async () => {
+  const editableBody = {
+    tagName: 'BODY',
+    nodeType: 1,
+    id: '',
+    innerText: 'Draft text',
+    textContent: 'Draft text',
+    isContentEditable: true,
+    getAttribute: (name: string) => (name === 'contenteditable' ? 'true' : null),
+    closest: () => null,
+    labels: null,
+  };
+  const bodyRes = await setup('body', { body: editableBody }).dispatch('EFFECT_PROBE_BEGIN');
+  assert.equal(bodyRes.baseline?.focus?.editable, true);
+
+  const designBody = {
+    tagName: 'BODY',
+    nodeType: 1,
+    id: '',
+    innerText: 'Editable doc',
+    textContent: 'Editable doc',
+    isContentEditable: false,
+    getAttribute: () => null,
+    closest: () => null,
+    labels: null,
+  };
+  const designRes = await setup('body', { body: designBody, designMode: 'on' }).dispatch('EFFECT_PROBE_BEGIN');
+  assert.equal(designRes.baseline?.focus?.editable, true);
+
+  const closedInput = fieldEl({ id: 'inner-note', name: 'note' });
+  const host = {
+    tagName: 'DIV',
+    nodeType: 1,
+    id: 'host',
+    shadowRoot: null,
+    isContentEditable: false,
+    getAttribute: () => null,
+    closest: () => null,
+    labels: null,
+  };
+  const closedRes = await setup(host, {
+    chromeDom: {
+      openOrClosedShadowRoot: (node: any) => (node === host ? { activeElement: closedInput } : null),
+    },
+  }).dispatch('EFFECT_PROBE_BEGIN');
+  assert.equal(closedRes.baseline?.focus?.tag, 'input');
+  assert.equal(closedRes.baseline?.focus?.editable, true);
 });

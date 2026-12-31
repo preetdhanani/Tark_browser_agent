@@ -286,6 +286,79 @@ test('a control counts as interactive, a wrapper does not', () => {
   assert.equal(isInteractiveElement(null), false);
 });
 
+test('describePointElement falls back to title on unmasked icon-only elements without altering text labels', () => {
+  const iconOnly = el('i', { attrs: { title: 'Close view' } });
+  assert.equal(describePointElement(iconOnly as unknown as Element), 'i "Close view"');
+
+  const withText = el('i', { textContent: 'X', attrs: { title: 'Close view' } });
+  assert.equal(describePointElement(withText as unknown as Element), 'i "X"');
+
+  const withAria = el('i', { attrs: { 'aria-label': 'Dismiss', title: 'Close view' } });
+  assert.equal(describePointElement(withAria as unknown as Element), 'i "Dismiss"');
+
+  const maskedWithTitle = el('input', { type: 'password', value: 'secret-pass', attrs: { title: 'PIN' } });
+  assert.equal(describePointElement(maskedWithTitle as unknown as Element), 'input "[REDACTED: populated]"');
+
+  const frameWithTitle = el('iframe', { attrs: { title: 'Embedded chart', src: 'https://embed.example/chart' } });
+  assert.equal(describePointElement(frameWithTitle as unknown as Element), 'iframe "Embedded chart" (embed.example)');
+});
+
+test('isInteractiveElement recognizes onclick, contenteditable, interactive ARIA roles, and labeled cursor:pointer leaves only', () => {
+  const asElement = (node: FakeEl) => node as unknown as Element;
+  const withStyle = (
+    node: FakeEl,
+    style: { cursor: string; pointerEvents?: string },
+    children: Array<FakeEl> = []
+  ) => {
+    node.children = children;
+    node.ownerDocument = {
+      defaultView: {
+        getComputedStyle: () => style
+      }
+    };
+    return node;
+  };
+
+  assert.equal(isInteractiveElement(asElement(el('div', { attrs: { onclick: 'open()' } }))), true);
+  assert.equal(isInteractiveElement(asElement(el('div', { attrs: { onclick: '' } }))), true);
+  const onclickDescendant = el('p', { textContent: 'Body text' });
+  onclickDescendant.closest = (sel: string) => (sel.includes('[onclick]') ? el('div', { attrs: { onclick: 'open()' } }) : null);
+  assert.equal(isInteractiveElement(asElement(onclickDescendant)), false);
+
+  assert.equal(isInteractiveElement(asElement(Object.assign(el('div'), { isContentEditable: true }))), true);
+  assert.equal(isInteractiveElement(asElement(el('div', { attrs: { contenteditable: '' } }))), true);
+  assert.equal(isInteractiveElement(asElement(el('div', { attrs: { contenteditable: 'true' } }))), true);
+  assert.equal(isInteractiveElement(asElement(el('div', { attrs: { contenteditable: 'TRUE' } }))), true);
+  assert.equal(isInteractiveElement(asElement(el('div', { attrs: { contenteditable: 'plaintext-only' } }))), true);
+  assert.equal(isInteractiveElement(asElement(el('div', { attrs: { contenteditable: 'false' } }))), false);
+
+  const roles = [
+    'checkbox', 'radio', 'switch', 'option', 'textbox', 'searchbox',
+    'combobox', 'spinbutton', 'slider', 'treeitem', 'menuitemcheckbox', 'menuitemradio'
+  ];
+  for (const role of roles) {
+    assert.equal(isInteractiveElement(asElement(el('div', { attrs: { role } }))), true, `role=${role}`);
+  }
+
+  assert.equal(isInteractiveElement(asElement(withStyle(el('i', { attrs: { title: 'Close view' } }), { cursor: 'pointer' }))), true);
+  assert.equal(isInteractiveElement(asElement(withStyle(el('span', { attrs: { 'aria-label': 'Open menu' } }), { cursor: 'pointer' }))), true);
+  assert.equal(isInteractiveElement(asElement(withStyle(el('i', { attrs: { title: 'Static' } }), { cursor: 'default' }))), false);
+  assert.equal(isInteractiveElement(asElement(withStyle(el('i'), { cursor: 'pointer' }))), false);
+  assert.equal(isInteractiveElement(asElement(withStyle(el('div', { attrs: { title: 'Wrapper' } }), { cursor: 'pointer' }, [el('span')]))), false);
+  assert.equal(isInteractiveElement(asElement(withStyle(el('i', { attrs: { title: 'Hidden', 'aria-hidden': 'true' } }), { cursor: 'pointer' }))), false);
+  assert.equal(isInteractiveElement(asElement(withStyle(el('i', { attrs: { title: 'Disabled', disabled: '' } }), { cursor: 'pointer' }))), false);
+  assert.equal(isInteractiveElement(asElement(withStyle(el('i', { attrs: { title: 'Aria disabled', 'aria-disabled': 'true' } }), { cursor: 'pointer' }))), false);
+  assert.equal(isInteractiveElement(asElement(withStyle(el('i', { attrs: { title: 'No pointer' } }), { cursor: 'pointer', pointerEvents: 'none' }))), false);
+
+  const throwing = el('i', { attrs: { title: 'Broken' } });
+  throwing.ownerDocument = {
+    defaultView: {
+      getComputedStyle: () => { throw new Error('boom'); }
+    }
+  };
+  assert.equal(isInteractiveElement(asElement(throwing)), false);
+});
+
 test('a point on a web-component page names the element inside the shadow root, not the host', () => {
   const inner = el('button', { id: 'search', textContent: 'Suchen' });
   const host: any = el('div', { textContent: '@font-face{font-family:DBWebIconFont}' });

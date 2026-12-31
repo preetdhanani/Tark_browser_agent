@@ -134,6 +134,9 @@
       text = tag === 'select'
         ? selectedOptionTextOf(el, 30)
         : (typeof el.innerText === 'string' ? el.innerText : (el.textContent || '')).trim().replaceAll(/\s+/g, ' ');
+      if (!text && tag !== 'iframe' && typeof el.getAttribute === 'function') {
+        text = String(el.getAttribute('title') || '').trim().replaceAll(/\s+/g, ' ');
+      }
     }
     text = text.slice(0, 30);
     if (text) desc += ` "${text}"`;
@@ -412,8 +415,17 @@
 
   function deepActiveElement() {
     let el = document.activeElement;
-    for (let depth = 0; el && el.shadowRoot && el.shadowRoot.activeElement && depth < 32; depth++) el = el.shadowRoot.activeElement;
-    return el && el !== document.body && el !== document.documentElement ? el : null;
+    for (let depth = 0; el && depth < 32; depth++) {
+      const sr = shadowRootOf(el);
+      if (!sr || !sr.activeElement || sr.activeElement === el) break;
+      el = sr.activeElement;
+    }
+    if (!el) return null;
+    if (el === document.body || el === document.documentElement) {
+      const designModeOn = String(document.designMode || '').toLowerCase() === 'on';
+      return (el.isContentEditable === true || designModeOn) ? el : null;
+    }
+    return el;
   }
 
   const NOT_TEXT_INPUTS = new Set(['button', 'submit', 'reset', 'checkbox', 'radio', 'file', 'image', 'range', 'color', 'hidden']);
@@ -682,6 +694,8 @@
     if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') return null;
     if (el.tagName === 'TEXTAREA') return !el.disabled && !el.readOnly;
     if (el.tagName === 'INPUT') return !el.disabled && !el.readOnly && !NOT_TEXT_INPUTS.has(String(el.type || 'text').toLowerCase());
+    const doc = el.ownerDocument || (typeof document !== 'undefined' ? document : null);
+    if (doc && doc.designMode && String(doc.designMode).toLowerCase() === 'on') return true;
     return !!el.isContentEditable;
   }
 
@@ -1302,7 +1316,51 @@
           });
         }
 
+        const nextComposedAncestor = (node) => node.assignedSlot || node.parentElement || (node.parentNode && node.parentNode.host ? node.parentNode.host : null);
         const el = resolved.element;
+        const savedWinX = typeof window.scrollX === 'number' ? window.scrollX : null;
+        const savedWinY = typeof window.scrollY === 'number' ? window.scrollY : null;
+        const savedAncestors = [];
+        let anc = nextComposedAncestor(el);
+        while (anc) {
+          if (typeof anc.scrollLeft === 'number' && typeof anc.scrollTop === 'number') {
+            savedAncestors.push({ node: anc, left: anc.scrollLeft, top: anc.scrollTop });
+          }
+          anc = nextComposedAncestor(anc);
+        }
+        const restoreScroll = () => {
+          for (const saved of savedAncestors) {
+            if (saved.node.scrollLeft !== saved.left || saved.node.scrollTop !== saved.top) {
+              const assignOffsets = () => {
+                try {
+                  if (saved.node.scrollLeft !== saved.left) saved.node.scrollLeft = saved.left;
+                  if (saved.node.scrollTop !== saved.top) saved.node.scrollTop = saved.top;
+                } catch {
+                  return false;
+                }
+                return true;
+              };
+              if (typeof saved.node.scrollTo === 'function') {
+                try {
+                  saved.node.scrollTo({ left: saved.left, top: saved.top, behavior: 'instant' });
+                } catch {
+                  assignOffsets();
+                }
+              } else {
+                assignOffsets();
+              }
+            }
+          }
+          if (savedWinX !== null && savedWinY !== null && typeof window.scrollTo === 'function') {
+            if (window.scrollX !== savedWinX || window.scrollY !== savedWinY) {
+              try {
+                window.scrollTo({ left: savedWinX, top: savedWinY, behavior: 'instant' });
+              } catch {
+                window.scrollTo(savedWinX, savedWinY);
+              }
+            }
+          }
+        };
         if (typeof el.scrollIntoView === 'function') {
           try {
             el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
@@ -1323,6 +1381,7 @@
               }
             }
             if (rect.width === 0 || rect.height === 0) {
+              restoreScroll();
               return sendResponse({ success: false, error: `Element [${payload?.element_id}] has zero size.` });
             }
             const x = Math.round(rect.left + rect.width / 2);
@@ -1332,6 +1391,7 @@
             const hit = initialHit && !isAcceptedHit(el, initialHit) ? pierceNonBlockingHit(x, y, initialHit) : initialHit;
 
             if (hit && !isAcceptedHit(el, hit)) {
+              restoreScroll();
               const obscuredBy = describeElement(hit);
               return sendResponse({
                 success: false,
@@ -1365,6 +1425,7 @@
               ...securityFactsOf(el)
             });
           } catch (error) {
+            restoreScroll();
             sendResponse({ success: false, error: error.message });
           }
         };

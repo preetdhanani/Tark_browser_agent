@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import vm from 'node:vm';
 import { DOMCompressor } from '../../src/content/domCompressor.ts';
 import { withGlobals } from '../helpers/contentGlobals.ts';
 
@@ -278,4 +279,196 @@ test('DOMCompressor preserves existing element IDs across snapshots, prunes deta
   const found = compressor.findElements('Second action');
   assert.equal(found.matches[0]?.id, idB1, 'findElements must reuse the element existing ID');
   assert.equal(compressor.counter, counterBeforeFind, 'findElements must not mutate counter');
+});
+
+test('RESOLVE_ELEMENT_POINT restores window and ancestor scroll when returning obscuredBy, zero size, or throwing, and keeps scroll when uncovered', async () => {
+  const runResolveCase = async (mode: 'obscured' | 'zero' | 'throw' | 'uncovered') => {
+    let listener: ((req: any, sender: any, sendResponse: (res: any) => void) => boolean) | null = null;
+    const scrollToCalls: Array<any> = [];
+    const ancestorScrollToCalls: Array<any> = [];
+    const outerParent = {
+      scrollLeft: 0,
+      scrollTop: 80,
+      parentElement: null,
+      parentNode: null
+    };
+    const innerParent = {
+      scrollLeft: 5,
+      scrollTop: 30,
+      parentElement: outerParent,
+      parentNode: null,
+      scrollTo(arg: any) {
+        ancestorScrollToCalls.push({ left: arg.left, top: arg.top, behavior: arg.behavior });
+        innerParent.scrollLeft = arg.left;
+        innerParent.scrollTop = arg.top;
+      }
+    };
+    const shadowHost = {
+      scrollLeft: 2,
+      scrollTop: 10,
+      parentElement: innerParent,
+      parentNode: null
+    };
+    const shadowRoot = { host: shadowHost };
+    const slotParent = {
+      scrollLeft: 3,
+      scrollTop: 14,
+      parentElement: null,
+      parentNode: shadowRoot
+    };
+    const overlay = {
+      tagName: 'DIV',
+      nodeType: 1,
+      id: '',
+      className: 'modal-overlay',
+      innerText: '',
+      textContent: '',
+      getAttribute: () => null,
+      contains: () => false,
+      closest: () => null
+    };
+    const target = {
+      tagName: 'BUTTON',
+      nodeType: 1,
+      id: '',
+      className: '',
+      innerText: 'Confirm',
+      textContent: 'Confirm',
+      assignedSlot: slotParent,
+      parentElement: outerParent,
+      parentNode: outerParent,
+      scrollIntoView() {
+        sandbox.scrollX = 120;
+        sandbox.scrollY = 950;
+        slotParent.scrollLeft = 11;
+        slotParent.scrollTop = 90;
+        shadowHost.scrollLeft = 15;
+        shadowHost.scrollTop = 200;
+        innerParent.scrollLeft = 25;
+        innerParent.scrollTop = 400;
+        outerParent.scrollTop = 500;
+      },
+      getBoundingClientRect: () => (mode === 'zero'
+        ? { left: 0, top: 0, width: 0, height: 0 }
+        : { left: 10, top: 20, width: 100, height: 30 }),
+      getAttribute: () => null,
+      contains: (node: any) => node === target,
+      closest: () => null
+    };
+
+    const sandbox: any = {
+      console: { log() {}, warn() {}, error() {} },
+      Date,
+      Math,
+      String,
+      Number,
+      Array,
+      Object,
+      Set,
+      Map,
+      RegExp,
+      Error,
+      setTimeout,
+      clearTimeout,
+      scrollX: 12,
+      scrollY: 40,
+      scrollTo(arg: any, y?: number) {
+        scrollToCalls.push(
+          y === undefined && typeof arg === 'object' && arg !== null
+            ? { left: arg.left, top: arg.top, behavior: arg.behavior }
+            : [arg, y]
+        );
+        if (typeof arg === 'object' && arg !== null) {
+          sandbox.scrollX = arg.left;
+          sandbox.scrollY = arg.top;
+        } else {
+          sandbox.scrollX = arg;
+          sandbox.scrollY = y;
+        }
+      },
+      chrome: {
+        runtime: {
+          onMessage: { addListener: (fn: any) => { listener = fn; } },
+          sendMessage: () => {}
+        }
+      },
+      document: {
+        hidden: true,
+        documentElement: {},
+        elementFromPoint: () => {
+          if (mode === 'throw') throw new Error('hit-test failed');
+          return mode === 'obscured' ? overlay : target;
+        },
+        querySelectorAll: () => [],
+        activeElement: null
+      },
+      window: null as any
+    };
+    sandbox.window = sandbox;
+    sandbox.window.addEventListener = () => {};
+    sandbox.window.location = { href: 'https://example.com/' };
+    sandbox.window.getComputedStyle = () => ({ pointerEvents: 'auto' });
+    sandbox.window.domCompressor = {
+      resolveElementWithStatus: () => ({ success: true, element: target })
+    };
+
+    vm.runInNewContext(CONTENT_SRC, sandbox);
+    assert.ok(listener);
+    const response = await new Promise<any>((resolveResp) => {
+      listener!({ action: 'RESOLVE_ELEMENT_POINT', payload: { element_id: 1 } }, {}, resolveResp);
+    });
+    return { response, sandbox, slotParent, shadowHost, innerParent, outerParent, scrollToCalls, ancestorScrollToCalls };
+  };
+
+  const obscured = await runResolveCase('obscured');
+  assert.equal(obscured.response.success, false);
+  assert.match(obscured.response.obscuredBy || '', /modal-overlay/);
+  assert.equal(obscured.sandbox.scrollX, 12);
+  assert.equal(obscured.sandbox.scrollY, 40);
+  assert.equal(obscured.slotParent.scrollLeft, 3);
+  assert.equal(obscured.slotParent.scrollTop, 14);
+  assert.equal(obscured.shadowHost.scrollLeft, 2);
+  assert.equal(obscured.shadowHost.scrollTop, 10);
+  assert.equal(obscured.innerParent.scrollLeft, 5);
+  assert.equal(obscured.innerParent.scrollTop, 30);
+  assert.equal(obscured.outerParent.scrollTop, 80);
+  assert.deepEqual(obscured.scrollToCalls, [{ left: 12, top: 40, behavior: 'instant' }]);
+  assert.deepEqual(obscured.ancestorScrollToCalls, [{ left: 5, top: 30, behavior: 'instant' }]);
+
+  const zero = await runResolveCase('zero');
+  assert.equal(zero.response.success, false);
+  assert.match(zero.response.error || '', /zero size/);
+  assert.equal(zero.sandbox.scrollX, 12);
+  assert.equal(zero.sandbox.scrollY, 40);
+  assert.equal(zero.slotParent.scrollLeft, 3);
+  assert.equal(zero.slotParent.scrollTop, 14);
+  assert.equal(zero.shadowHost.scrollLeft, 2);
+  assert.equal(zero.shadowHost.scrollTop, 10);
+  assert.equal(zero.innerParent.scrollLeft, 5);
+  assert.equal(zero.innerParent.scrollTop, 30);
+  assert.equal(zero.outerParent.scrollTop, 80);
+  assert.deepEqual(zero.scrollToCalls, [{ left: 12, top: 40, behavior: 'instant' }]);
+  assert.deepEqual(zero.ancestorScrollToCalls, [{ left: 5, top: 30, behavior: 'instant' }]);
+
+  const thrown = await runResolveCase('throw');
+  assert.equal(thrown.response.success, false);
+  assert.match(thrown.response.error || '', /hit-test failed/);
+  assert.equal(thrown.sandbox.scrollX, 12);
+  assert.equal(thrown.sandbox.scrollY, 40);
+  assert.equal(thrown.slotParent.scrollTop, 14);
+  assert.equal(thrown.shadowHost.scrollTop, 10);
+  assert.equal(thrown.innerParent.scrollTop, 30);
+  assert.equal(thrown.outerParent.scrollTop, 80);
+  assert.deepEqual(thrown.scrollToCalls, [{ left: 12, top: 40, behavior: 'instant' }]);
+
+  const uncovered = await runResolveCase('uncovered');
+  assert.equal(uncovered.response.success, true);
+  assert.equal(uncovered.sandbox.scrollX, 120);
+  assert.equal(uncovered.sandbox.scrollY, 950);
+  assert.equal(uncovered.slotParent.scrollTop, 90);
+  assert.equal(uncovered.shadowHost.scrollTop, 200);
+  assert.equal(uncovered.innerParent.scrollTop, 400);
+  assert.equal(uncovered.outerParent.scrollTop, 500);
+  assert.equal(uncovered.scrollToCalls.length, 0);
+  assert.equal(uncovered.ancestorScrollToCalls.length, 0);
 });

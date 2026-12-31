@@ -1067,10 +1067,10 @@ export class InputDispatcher {
         if (postFocus?.fieldKind && MASKED_FIELD_KINDS.has(String(postFocus.fieldKind))) {
           throw new SecurityRefusalError(MASKED_TYPE_REFUSAL);
         }
-        if (postFocus && postFocus.editable === false) {
+        if (postProbe && (!postFocus || postFocus.editable === false)) {
           return {
             success: false,
-            error: `Clicking the target moved focus to ${postFocus.label || 'a non-editable element'}, so nothing was typed.`,
+            error: `Clicking the target did not focus an editable field${postFocus?.label ? ` (focus moved to ${postFocus.label})` : ''}, so nothing was typed.`,
             via: 'cdp'
           };
         }
