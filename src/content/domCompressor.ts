@@ -9,8 +9,9 @@ import {
 } from './pageText.ts';
 import { generateDocId, getElementFromMap, isAttached, resolveElementWithStatus } from './refMap.ts';
 import type { ElementMap, ResolveElementResult } from './refMap.ts';
-import { associatedLabelText, childImgAltTexts, childSvgIconHints, computeRole, computeFieldKind, computeFormKind, computeHrefDomain, getElementSummary as formatElementSummary, getFocusedElementInfo, isControlChecked, isControlDisabled, MASKED_FIELD_KINDS, proxyCheckableKind, selectedOptionText, siblingLabelText, visibleElementText } from './perception.ts';
+import { associatedLabelText, childImgAltTexts, childSvgIconHints, computeRole, computeFieldKind, computeFormKind, computeHrefDomain, elementDisambiguationInfo, getElementSummary as formatElementSummary, getFocusedElementInfo, isControlChecked, isControlDisabled, MASKED_FIELD_KINDS, proxyCheckableKind, selectedOptionText, siblingLabelText, visibleElementText } from './perception.ts';
 import type { FormattedElement, ElementInfoRecord } from './perception.ts';
+import { computeSectionContexts } from './sectionContext.ts';
 import {
   getCssPath,
   findInteractiveElements,
@@ -69,6 +70,7 @@ export interface FindFields {
   id?: string;
   state?: string;
   value?: string;
+  section?: string;
 }
 
 export interface FindCandidate<T> {
@@ -79,7 +81,7 @@ export interface FindCandidate<T> {
 }
 
 const FIND_FIELD_WEIGHTS: Array<[keyof FindFields, number]> = [
-  ['text', 3], ['ariaLabel', 3], ['placeholder', 2], ['name', 2], ['id', 2], ['state', 2], ['title', 2], ['alt', 2], ['value', 1], ['hrefPath', 1], ['role', 1]
+  ['text', 3], ['ariaLabel', 3], ['placeholder', 2], ['name', 2], ['id', 2], ['state', 2], ['title', 2], ['alt', 2], ['section', 2], ['value', 1], ['hrefPath', 1], ['role', 1]
 ];
 
 const CHECKABLE_ROLES = new Set(['checkbox', 'radio', 'switch', 'menuitemcheckbox', 'menuitemradio']);
@@ -301,6 +303,7 @@ export class DOMCompressor {
 
     const interactiveElements = this.findInteractiveElements();
     const ordered = orderByViewport(interactiveElements, win);
+    const sectionContexts = this.sectionContextsFor(ordered, win);
     const listed = ordered.slice(0, maxElements);
     const omittedCount = ordered.length - listed.length;
 
@@ -315,7 +318,7 @@ export class DOMCompressor {
         this.elementMap.set(id, el);
       }
 
-      const info = this.getElementSummary(el, id);
+      const info = this.getElementSummary(el, id, sectionContexts.get(el));
       formattedElements.push(info);
     }
 
@@ -341,7 +344,7 @@ export class DOMCompressor {
         continue;
       }
       this.elementMap.set(id, ref);
-      this.getElementSummary(el, id);
+      this.getElementSummary(el, id, sectionContexts.get(el));
     }
 
     const refs = Array.from(new Set([...windowRefs, ...this.elementMap.keys()]));
@@ -407,9 +410,21 @@ export class DOMCompressor {
     return findInteractiveElements(doc);
   }
 
+  private sectionContextsFor(elements: Array<Element>, win?: Window | null): Map<Element, string> {
+    const isMaskedElement = (el: Element): boolean => {
+      const tag = (el.tagName || '').toLowerCase();
+      const type = typeof el.getAttribute === 'function' ? (el.getAttribute('type') || '') : '';
+      const kind = this.computeFieldKind(el, tag, type);
+      return Boolean(kind && MASKED_FIELD_KINDS.has(kind));
+    };
+    const candidates = elements.map((el) => ({ el, ...elementDisambiguationInfo(el, win) }));
+    return computeSectionContexts(candidates, { win, isMaskedElement });
+  }
+
   findElements(query: string): FindElementsResult {
     const win = typeof window !== 'undefined' ? window : undefined;
     const candidates = this.findInteractiveElements();
+    const sectionContexts = this.sectionContextsFor(candidates, win);
     const records: Array<FindCandidate<Element>> = candidates.map((el) => {
       const pos = viewportPosition(el, win);
       const tag = (el.tagName || '').toLowerCase();
@@ -474,8 +489,9 @@ export class DOMCompressor {
         ? el.value
         : '';
       const sibLabel = siblingLabelText(el, tag, type);
+      const safeText = isMasked ? '' : visibleElementText(el);
       const fields: FindFields = {
-        text: [visibleElementText(el), buttonValue, sibLabel].filter(Boolean).join(' '),
+        text: [safeText, buttonValue, sibLabel].filter(Boolean).join(' '),
         ariaLabel: [attr('aria-label'), proxyAttr('aria-label'), associatedLabelText(el), sibLabel].filter(Boolean).join(' '),
         placeholder: attr('placeholder'),
         name: [attr('name'), proxyAttr('name')].filter(Boolean).join(' '),
@@ -485,7 +501,8 @@ export class DOMCompressor {
         role: [this.computeRole(el, tag, type), proxy ? this.computeRole(proxy, proxyTag, proxyType) : ''].filter(Boolean).join(' '),
         id: [el.id || attr('id'), attr('for'), proxy ? (proxy.id || proxyAttr('id')) : ''].filter(Boolean).join(' '),
         state: stateTokens.join(' '),
-        value: valueField
+        value: valueField,
+        section: sectionContexts.get(el) ?? ''
       };
       return { item: el, fields, inViewport: pos.inViewport, distance: pos.distance };
     });
@@ -498,7 +515,7 @@ export class DOMCompressor {
       const id = this.assignElementId(item);
       const entry: WeakRef<Element> | Element = typeof WeakRef !== 'undefined' ? new WeakRef(item) : item;
       this.elementMap.set(id, entry);
-      const summary = this.getElementSummary(item, id);
+      const summary = this.getElementSummary(item, id, sectionContexts.get(item));
       this.foundElements.set(id, entry);
       return { id, line: summary.formatted, score };
     });
@@ -535,9 +552,9 @@ export class DOMCompressor {
     return computeHrefDomain(el, tagName, win && win.location ? win.location.href : undefined);
   }
 
-  getElementSummary(el: Element, id: number): FormattedElement {
+  getElementSummary(el: Element, id: number, sectionHeading?: string): FormattedElement {
     const win = typeof window !== 'undefined' ? window : undefined;
-    const { summary, info } = formatElementSummary(el, id, (element) => this.getCssPath(element), win);
+    const { summary, info } = formatElementSummary(el, id, (element) => this.getCssPath(element), win, sectionHeading);
     this.elementInfo = this.elementInfo || {};
     this.elementInfo[id] = info;
     return summary;

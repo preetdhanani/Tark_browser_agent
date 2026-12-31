@@ -1,5 +1,6 @@
 
 import { MASKED_FIELD_KINDS } from '../shared/maskedFields.ts';
+import { sanitizeSectionHeading } from './sectionContext.ts';
 import { labeledControl } from './snapshot.ts';
 
 export interface ElementLocator {
@@ -747,11 +748,51 @@ export function resolvePreferredAriaLabel(el: Element, precomputedAssoc?: string
   return ariaLabel;
 }
 
+export interface ElementDisambiguationInfo {
+  key: string;
+  label: string;
+}
+
+export function elementDisambiguationInfo(
+  el: Element,
+  win: Window | null = typeof window !== 'undefined' ? window : null
+): ElementDisambiguationInfo {
+  const tagName = (el.tagName || '').toLowerCase();
+  const type = typeof el.getAttribute === 'function' ? (el.getAttribute('type') || '').toLowerCase() : '';
+  const role = computeRole(el, tagName, type);
+  const groupRole = role === 'link' || role === 'button' ? 'action' : role;
+  const fieldKind = computeFieldKind(el, tagName, type);
+  const proxy = tagName === 'label' ? labeledControl(el) : null;
+  const proxyTag = proxy ? (proxy.tagName || '').toLowerCase() : '';
+  const proxyType = proxy ? elementTypeAttr(proxy) : '';
+  const proxyFieldKind = proxy ? computeFieldKind(proxy, proxyTag, proxyType) : undefined;
+  const isForbidden = (fieldKind !== undefined && MASKED_FIELD_KINDS.has(fieldKind))
+    || (proxyFieldKind !== undefined && MASKED_FIELD_KINDS.has(proxyFieldKind));
+  const assocLabel = associatedLabelText(el).slice(0, 60);
+  const effectiveAriaLabel = clean(resolvePreferredAriaLabel(el, assocLabel));
+  const placeholder = typeof el.getAttribute === 'function' ? clean(el.getAttribute('placeholder')) : '';
+  const titleAttr = typeof el.getAttribute === 'function' ? clean(el.getAttribute('title')) : '';
+  const imgAlts = clean(childImgAltTexts(el).join(' '));
+  const svgIcons = clean(childSvgIconHints(el, win).join(' '));
+  const sibLabel = siblingLabelText(el, tagName, type);
+  const buttonValue = tagName === 'input' && (type === 'submit' || type === 'button' || type === 'reset') && 'value' in el && typeof el.value === 'string'
+    ? clean(el.value)
+    : '';
+  const rawVisible = isForbidden
+    ? ''
+    : (tagName === 'select' ? '' : clean(visibleElementText(el)).slice(0, 60));
+  const displayLabel = rawVisible || effectiveAriaLabel || placeholder || buttonValue || 'element';
+  const name = (effectiveAriaLabel || assocLabel || rawVisible || buttonValue || placeholder || titleAttr || imgAlts || svgIcons || sibLabel).toLowerCase();
+  if (!name || name === 'element') return { key: '', label: displayLabel };
+  return { key: `${groupRole}\0${name}`, label: displayLabel };
+}
+
 export function getElementSummary(
   el: Element,
   id: number,
   getCssPath: (el: Element) => string,
-  win: Window | null = typeof window !== 'undefined' ? window : null
+  win: Window | null = typeof window !== 'undefined' ? window : null,
+  sectionHeading?: string
 ): ElementSummaryResult {
   const tagName = el.tagName.toLowerCase();
   const type = el.getAttribute('type') || '';
@@ -767,7 +808,7 @@ export function getElementSummary(
   const isProxyMasked = Boolean(proxyFieldKind && MASKED_FIELD_KINDS.has(proxyFieldKind));
   const isForbidden = fieldKind === 'password' || fieldKind === 'cc' || fieldKind === 'otp' || isProxyMasked;
   const selectedOpt = tagName === 'select' ? selectedOptionText(el) : '';
-  const rawVisible = isForbidden && tagName !== 'input' && tagName !== 'textarea'
+  const rawVisible = isForbidden
     ? ''
     : (tagName === 'select' ? selectedOpt : visibleElementText(el));
   const text = rawVisible.trim().replaceAll(/\s+/g, ' ').slice(0, 60);
@@ -827,6 +868,10 @@ export function getElementSummary(
     const remaining = svgIcons.filter((hint) => !hint.split(/[^a-z0-9]+/).filter(Boolean).every((w) => labelWords.has(w)));
     if (remaining.length === 1) extraAttrs += ` icon="${remaining[0]}"`;
     else if (remaining.length > 1) extraAttrs += ` icons="${remaining.join(', ')}"`;
+  }
+  const cleanSection = sectionHeading ? sanitizeSectionHeading(sectionHeading) : '';
+  if (cleanSection && cleanSection.toLowerCase() !== labelText.toLowerCase()) {
+    extraAttrs += ` in="${cleanSection}"`;
   }
   if (proxyKind) {
     extraAttrs += ` ${proxyKind}`;
