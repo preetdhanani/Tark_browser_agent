@@ -1,4 +1,4 @@
-import { isJsonObject, readJsonNumber, readJsonString } from '../../shared/json.ts';
+import { isJsonObject, parseJsonObject, readJsonNumber, readJsonString } from '../../shared/json.ts';
 import type { JsonObject, JsonValue } from '../../shared/json.ts';
 import { Logger } from '../../shared/logger.ts';
 import { GEMINI_EMPTY_TEXT, UnreadableReplyError } from './errors.ts';
@@ -84,11 +84,6 @@ export function anthropicTextOf(blocks: Array<ContentBlock> | undefined): string
     if (block?.type === 'text' && typeof block.text === 'string') out += block.text;
   }
   return out;
-}
-
-function parseJsonObject(raw: string): JsonObject | null {
-  const parsed: unknown = JSON.parse(raw);
-  return isJsonObject(parsed) ? parsed : null;
 }
 
 function parseJsonObjects(raw: string): Array<JsonObject> | null {
@@ -431,6 +426,14 @@ function validAnthropicThinkingBlocks(blocks: Array<AnthropicThinkingBlock>): Ar
   return blocks.filter((b) => (b.type === 'redacted_thinking' ? b.data.length > 0 : b.signature.length > 0));
 }
 
+function anthropicPromptTokens(u: JsonObject): number | undefined {
+  const inTok = readJsonNumber(u, 'input_tokens');
+  const cacheCreate = readJsonNumber(u, 'cache_creation_input_tokens');
+  const cacheRead = readJsonNumber(u, 'cache_read_input_tokens');
+  if (inTok === undefined && cacheCreate === undefined && cacheRead === undefined) return undefined;
+  return (inTok ?? 0) + (cacheCreate ?? 0) + (cacheRead ?? 0);
+}
+
 export async function readAnthropicStream(response: Response, touch?: () => void, onStage?: (stage: StreamStage) => void): Promise<AnthropicStreamResult> {
   let text = '';
   let thinking = '';
@@ -456,9 +459,9 @@ export async function readAnthropicStream(response: Response, touch?: () => void
     if (chunkType === 'message_start') {
       const msg = isJsonObject(chunk.message) ? chunk.message : null;
       const u = msg && isJsonObject(msg.usage) ? msg.usage : null;
-      const inTok = u ? readJsonNumber(u, 'input_tokens') : undefined;
-      if (inTok !== undefined) {
-        inputTokens = inTok;
+      const prompt = u ? anthropicPromptTokens(u) : undefined;
+      if (prompt !== undefined) {
+        inputTokens = prompt;
         hasUsage = true;
       }
       const outTok = u ? readJsonNumber(u, 'output_tokens') : undefined;
@@ -538,9 +541,9 @@ export async function readAnthropicStream(response: Response, touch?: () => void
         outputTokens = outTok;
         hasUsage = true;
       }
-      const inTok = u ? readJsonNumber(u, 'input_tokens') : undefined;
-      if (inTok !== undefined) {
-        inputTokens = inTok;
+      const prompt = u ? anthropicPromptTokens(u) : undefined;
+      if (prompt !== undefined) {
+        inputTokens = prompt;
         hasUsage = true;
       }
     }
@@ -579,7 +582,7 @@ export async function readAnthropicStream(response: Response, touch?: () => void
     const thinkingBlocks = validAnthropicThinkingBlocks(rawThinkingBlocks);
     const dataUsage = isJsonObject(data.usage) ? data.usage : null;
     const usage = dataUsage
-      ? { promptTokens: readJsonNumber(dataUsage, 'input_tokens') ?? 0, outputTokens: readJsonNumber(dataUsage, 'output_tokens') ?? 0 }
+      ? { promptTokens: anthropicPromptTokens(dataUsage) ?? 0, outputTokens: readJsonNumber(dataUsage, 'output_tokens') ?? 0 }
       : undefined;
     const result: AnthropicStreamResult = { text: joinedText, toolCalls, raw };
     if (joinedThinking) result.thinking = joinedThinking;

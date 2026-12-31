@@ -1007,11 +1007,23 @@ export class InputDispatcher {
       if (resolveRes.fieldKind && MASKED_FIELD_KINDS.has(resolveRes.fieldKind)) {
         return { success: false, error: MASKED_TYPE_REFUSAL, via: 'cdp', securityRefusal: true };
       }
-      if (resolveRes.tag === 'select') {
+      const tag = String(resolveRes.tag || '').toLowerCase();
+      if (tag === 'select') {
         return await this.syntheticWithUrlChange(tabId, payload, 'native select element', urlBefore, docId, true);
       }
-      if (resolveRes.tag === 'input' && resolveRes.type && PICKER_INPUT_TYPES.has(resolveRes.type.toLowerCase())) {
+      if (tag === 'input' && resolveRes.type && PICKER_INPUT_TYPES.has(resolveRes.type.toLowerCase())) {
         return await this.syntheticWithUrlChange(tabId, payload, 'native picker input', urlBefore, docId, true);
+      }
+      const role = String(resolveRes.role || '').toLowerCase();
+      const editableTarget = ('contentEditable' in resolveRes && resolveRes.contentEditable === true)
+        || ('editable' in resolveRes && resolveRes.editable === true);
+      const editableRole = role === 'combobox' || role === 'textbox' || role === 'searchbox';
+      if ((tag === 'button' || tag === 'a' || tag === 'summary') && !editableRole && !editableTarget) {
+        return {
+          success: false,
+          error: `Element <${tag}>${resolveRes.text ? ` "${resolveRes.text}"` : ''} is not a text field or dropdown, so nothing was typed.`,
+          via: 'cdp'
+        };
       }
       label = resolveRes.text || null;
       point = resolveRes.point;
@@ -1020,6 +1032,9 @@ export class InputDispatcher {
     const baseline = await this.probeBegin(tabId);
     if (!hasTarget) {
       const focus = baseline?.focus;
+      if (focus?.tag?.toLowerCase() === 'select') {
+        return await this.syntheticWithUrlChange(tabId, payload, 'native select element', urlBefore, docId, true);
+      }
       if (baseline && (!focus || focus.editable === false)) {
         return {
           success: false,

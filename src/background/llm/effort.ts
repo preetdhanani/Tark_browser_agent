@@ -208,13 +208,24 @@ export function rememberRefused(settings: LlmSettings): void {
 
 const REJECTED_VARIANT_RE = /(?:invalid value(?:\s+for\s+[^\n:]+)?|unknown variant|unsupported(?:\s+reasoning_effort)?\s+value)[:\s]*[`'"]([^`'"]+)[`'"]/i;
 
-export function learnValuesFromError(settings: LlmSettings, dialect: EffortDialect, text: string, sentValue: string): boolean {
+function rejectedEffortList(text: string, sentValue: string): Array<string> | null {
+  const list = /\breasoning_effort\s+must be one of:\s*([a-z]+(?:\s*,\s*[a-z]+)+)/i.exec(text)?.[1];
+  if (!list) return null;
+  const values = cleanValues(list.split(/\s*,\s*/));
+  return values.length >= 2 && !values.includes(sentValue.toLowerCase()) ? values : null;
+}
+
+function rejectedVariantList(text: string, sentValue: string): Array<string> | null {
   const variant = REJECTED_VARIANT_RE.exec(text || '')?.[1];
-  if (!variant || variant.toLowerCase() !== String(sentValue).toLowerCase()) return false;
+  if (!variant || variant.toLowerCase() !== sentValue.toLowerCase()) return null;
   const listed = /(?:expected one of|supported values(?:\s+are)?[:]?|must be one of)\s*([^\n"}]+)/i.exec(text || '');
-  if (!listed) return false;
-  const values = cleanValues([...listed[1].matchAll(/[`'"]([a-z_]+)[`'"]/gi)].map((m) => m[1]));
-  if (values.length < 2) return false;
+  if (!listed) return null;
+  return cleanValues([...listed[1].matchAll(/[`'"]([a-z_]+)[`'"]/gi)].map((m) => m[1]));
+}
+
+export function learnValuesFromError(settings: LlmSettings, dialect: EffortDialect, text: string, sentValue: string): boolean {
+  const values = rejectedVariantList(text, sentValue) ?? (dialect === 'openai' ? rejectedEffortList(text, sentValue) : null);
+  if (!values || values.length < 2) return false;
   const key = effortKey(settings);
   const before = discovered.get(key)?.values?.join(',');
   if (before === values.join(',')) return false;
@@ -660,6 +671,7 @@ const EFFORT_REFUSAL_PHRASE = /unsupported|not supported|does not support|unreco
 export function refusedEffortField(status: number | undefined, text: string, sent: JsonObject, raisedTokens = false): boolean {
   if (status !== 400 && status !== 422) return false;
   const body = text || '';
+  if (typeof sent.reasoning_effort === 'string' && rejectedEffortList(body, sent.reasoning_effort)) return true;
   if (EFFORT_REFUSAL_PHRASE.test(body)) {
     for (const field of Object.keys(sent)) {
       if (new RegExp(`(?<![a-z_])${field}(?![a-z_])`, 'i').test(body)) return true;

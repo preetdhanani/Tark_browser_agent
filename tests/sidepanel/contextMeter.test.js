@@ -53,20 +53,25 @@ test('an empty chat is 0% with no arc; a tiny share says "<1%"', () => {
   assert.equal(v.label, 'Context: 0% of 256K used');
   assert.match(ringSvg(v), /class="ctx-ring-arc"[^>]* hidden/, 'no arc is drawn');
   assert.equal(percentText(0.3), '<1%');
-  assert.equal(meterView(null).label, 'Context: 0% of 256K used', 'no state yet is an empty meter');
+  assert.equal(meterView(null).label, 'Context: 0% of 128K used', 'no state yet is an empty meter');
 });
 
 test('the card: model, window and its source, the bar with the numbers, the note, Compact and Settings', () => {
   const html = contextCardHtml(meterView(ctx({ estimated: true }), { model: 'lisa-pro' }));
   assert.match(html, /Context · <span class="ctx-model">lisa-pro<\/span>/);
   assert.match(html, /256K, default/);
-  assert.match(html, /This chat/);
+  assert.match(html, /<span class="ctx-usage-label">This chat · next request<\/span>/, 'a finished chat with use points at the next request');
+  assert.match(contextCardHtml(meterView(ctx({ used: 0, hasEarlierTurn: false }))), /<span class="ctx-usage-label">This chat<\/span>/, 'an empty chat has no qualifier');
+  assert.match(contextCardHtml(meterView(ctx({ live: true }))), /<span class="ctx-usage-label">This chat · live run<\/span>/, 'a live run has its own label');
+  assert.match(html, /256K, default/);
   assert.match(html, /31\.2K of 256K · 12%/);
   assert.match(html, /class="ctx-bar-fill ctx-ok" style="width:11\.9%"/);
   assert.match(html, /aria-valuenow="12"/);
   assert.match(html, /Estimated/);
   assert.ok(html.includes(CHAIN_NOTE));
   assert.match(CHAIN_NOTE, /earlier answers of this chat are sent with each new request/i);
+  assert.match(CHAIN_NOTE, /tables, saved records, and files carry over/i);
+  assert.match(CHAIN_NOTE, /finished runs drop their raw tool trace and screenshots/i);
   assert.match(html, /data-ctx="compact"[^>]*>Compact chat</);
   assert.doesNotMatch(html, /data-ctx="compact" disabled/);
   assert.match(html, /data-ctx="settings"[^>]*>Set the window in Settings</);
@@ -101,6 +106,7 @@ test('Compact is off while a task runs, with no earlier turn, and while compacti
 test('the Settings line says the window, where it comes from, and that it is num_ctx for Ollama', () => {
   assert.match(contextWindowHint({ tokens: 262_144, source: 'default' }, 'lisa'), /^Now 256K \(default\)\. Takes 200000, 200K or 1M\./);
   assert.match(contextWindowHint({ tokens: 32_768, source: 'provider' }, 'ollama'), /Now 32K \(from the provider\)[\s\S]*num_ctx/);
+  assert.match(contextWindowHint(null, 'openrouter'), /128K/);
   assert.doesNotMatch(contextWindowHint(null, 'openrouter'), /num_ctx|Now/);
 });
 
@@ -108,6 +114,9 @@ test('the composer has the ring before the effort button, and Settings has the w
   assert.ok(HTML.indexOf('id="btnContext"') > 0 && HTML.indexOf('id="btnContext"') < HTML.indexOf('id="btnEffort"'), 'the ring comes before the effort');
   assert.match(HTML, /id="contextMenu"[^>]*role="dialog"[^>]*hidden/);
   assert.match(HTML, /id="contextWindowInput"/);
+  assert.match(HTML, /id="btnContext"[^>]*aria-label="Context: 0% of 128K used"/);
+  assert.match(HTML, /id="btnContext"[^>]*title="Context: 0% of 128K used"/);
+  assert.match(HTML, /id="contextWindowInput"[^>]*placeholder="From the provider, or 128K"/);
 });
 
 /** Two runs with a Compact between them; the second is live. */

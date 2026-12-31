@@ -503,3 +503,43 @@ test('shadow root access only applies to HTML elements across namespaces and min
   probe({ tagName: 'DIV', style: {}, shadowRoot: null }, 1, 'minimal element without namespace URI');
   probe({ tagName: 'DIV' }, 0, 'minimal element without style');
 });
+
+test('non-text inputs like checkbox[name=code] and hidden[name=csrf_token] are unmasked in describePoint, maskSensitiveFields, and formHasMaskedField', () => {
+  const checkbox = el('input', {
+    id: 'id_707',
+    type: 'checkbox',
+    attrs: { type: 'checkbox', name: 'code', id: 'id_707' },
+    value: 'bestsellers',
+  });
+  const docCb = fakeDoc({ fields: [checkbox], pointAt: checkbox });
+  assert.equal(maskSensitiveFields(docCb), null, 'checkbox[name=code] is not masked');
+  const cbPoint = describePoint(docCb, 15, 25);
+  assert.equal(cbPoint.fieldKind, undefined);
+  assert.equal(cbPoint.interactive, true);
+
+  const formWithFields = (fields: Array<FakeEl>): FakeEl => Object.assign(el('form'), {
+    querySelectorAll: (selector: string) => (selector === 'input, textarea' ? fields : []),
+  });
+
+  const hiddenCsrf = el('input', { type: 'hidden', attrs: { type: 'hidden', name: 'csrf_token' }, value: 'tok' });
+  const queryInput = el('input', { type: 'text', attrs: { type: 'text', name: 'q' } });
+  const safeForm = formWithFields([hiddenCsrf, queryInput]);
+  const safeBtn = el('button', { textContent: 'Search' });
+  safeBtn.closest = (sel: string) => (sel === 'form' ? safeForm : null);
+  const safePoint = describePoint(fakeDoc({ pointAt: safeBtn }), 15, 25);
+  assert.equal(safePoint.formHasMaskedField, undefined);
+
+  const pwInput = el('input', { type: 'password', attrs: { type: 'password', name: 'password' } });
+  const pwForm = formWithFields([hiddenCsrf, pwInput]);
+  const pwBtn = el('button', { textContent: 'Login' });
+  pwBtn.closest = (sel: string) => (sel === 'form' ? pwForm : null);
+  const pwPoint = describePoint(fakeDoc({ pointAt: pwBtn }), 15, 25);
+  assert.equal(pwPoint.formHasMaskedField, true);
+
+  const ccInput = el('input', { type: 'text', attrs: { name: 'cc-number' } });
+  const ccForm = formWithFields([ccInput]);
+  const ccBtn = el('button', { textContent: 'Pay' });
+  ccBtn.closest = (sel: string) => (sel === 'form' ? ccForm : null);
+  const ccPoint = describePoint(fakeDoc({ pointAt: ccBtn }), 15, 25);
+  assert.equal(ccPoint.formHasMaskedField, true);
+});

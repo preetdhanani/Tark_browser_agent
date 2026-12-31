@@ -1,4 +1,4 @@
-import { LOAD_COMPLETE_MAX_MS, SETTLE_QUIET_MAX_MS } from '../../browser/execute.ts';
+import { LOAD_COMPLETE_MAX_MS, SETTLE_QUIET_MAX_MS, stillLoadingNote } from '../../browser/execute.ts';
 import { MAX_GROUP_TABS } from '../../browser/tabSession.ts';
 import { sourceOf, untrustedTitle, wrapUntrusted } from '../untrusted.ts';
 import { cleanTabText, parseTabId } from './args.ts';
@@ -12,8 +12,9 @@ export const navigate: ToolHandler = async (input, ctx) => {
   const outcome = await ctx.run(tabId, { action: 'navigate', url }, rt);
   if (!outcome.ok) return outcome.result;
   ctx.clearPageCache(tabId);
+  const loadingNote = stillLoadingNote(outcome.exec?.loadTimedOut);
   const out: ToolOutcome = {
-    text: `Navigated to ${url}${reasonSuffix}${ctx.dialogNote(tabId)}${await ctx.arrivedPageText(tabId, rt)}`
+    text: `Navigated to ${url}${reasonSuffix}${loadingNote}${ctx.dialogNote(tabId)}${await ctx.arrivedPageText(tabId, rt)}`
   };
   return await ctx.attachFreshScreenshot(tabId, out, '\nA fresh screenshot of this page is attached.', ctx.backgroundTabNote(tabId));
 };
@@ -44,7 +45,16 @@ export const openTab: ToolHandler = async (input, ctx) => {
     return await ctx.attachFreshScreenshot(opened.tab.id, out, '\nA fresh screenshot of this tab is attached.', ctx.backgroundTabNote(opened.tab.id));
   }
   const newTabId = opened.tab.id;
-  await rt.browser.waitForTabComplete(newTabId, LOAD_COMPLETE_MAX_MS, { requireNonBlankUrl: true, signal: rt.control.stepSignal?.() }).catch(() => undefined);
+  let loadTimedOut = false;
+  try {
+    await rt.browser.waitForTabComplete(newTabId, LOAD_COMPLETE_MAX_MS, {
+      requireNonBlankUrl: true,
+      signal: rt.control.stepSignal?.(),
+      throwOnTimeout: true
+    });
+  } catch {
+    if (!rt.control.stepSignal?.()?.aborted) loadTimedOut = true;
+  }
   await rt.browser.waitDomQuiet(newTabId, 300, SETTLE_QUIET_MAX_MS).catch(() => undefined);
   const liveInfo = await rt.browser.tabInfo(newTabId).catch(() => null);
   const liveUrl = liveInfo?.url || opened.tab.url;
@@ -53,8 +63,9 @@ export const openTab: ToolHandler = async (input, ctx) => {
   const sprawlNote = openCount >= 3
     ? `\nNote: ${openCount} tabs are now open in this Tark group (limit ${MAX_GROUP_TABS}). For repeated items, reuse a temporary tab with navigate or close finished tabs with close_tab.`
     : '';
+  const loadingNote = stillLoadingNote(loadTimedOut);
   const out: ToolOutcome = {
-    text: `Opened new tab [${newTabId}] at ${liveUrl} (main tab [${rt.ownerTabId}] stays open and untouched). Active tab is now [${newTabId}].${reasonSentence}${sprawlNote}${arrived}`
+    text: `Opened new tab [${newTabId}] at ${liveUrl} (main tab [${rt.ownerTabId}] stays open and untouched). Active tab is now [${newTabId}].${loadingNote}${reasonSentence}${sprawlNote}${arrived}`
   };
   return await ctx.attachFreshScreenshot(newTabId, out, '\nA fresh screenshot of this tab is attached.', ctx.backgroundTabNote(newTabId));
 };
@@ -217,8 +228,9 @@ function historyStep(back: boolean): ToolHandler {
     }
     ctx.clearPageCache(tabId);
     const how = back ? 'Went back in history' : 'Went forward in history';
+    const loadingNote = stillLoadingNote(outcome.exec?.loadTimedOut);
     const out: ToolOutcome = {
-      text: `${how}${reasonSuffix}${ctx.dialogNote(tabId)}${await ctx.arrivedPageText(tabId, rt)}`
+      text: `${how}${reasonSuffix}${loadingNote}${ctx.dialogNote(tabId)}${await ctx.arrivedPageText(tabId, rt)}`
     };
     return await ctx.attachFreshScreenshot(tabId, out, '\nA fresh screenshot of this page is attached.', ctx.backgroundTabNote(tabId));
   };

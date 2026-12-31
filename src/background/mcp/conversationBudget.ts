@@ -273,19 +273,20 @@ function dropOldestRounds(
 
 export function shrinkHistoryOnOverflow(history: Array<Message>, tools: Array<ToolDef>, windowTokens?: number): Array<Message> {
   const stripped = trimReasoning(history, 0);
+  const originalTokens = estimatePromptTokens(history);
   const actual = estimatePromptTokens(stripped, tools);
   const baseWindow = typeof windowTokens === 'number' && windowTokens > 0 ? Math.min(windowTokens, actual) : actual;
   const halvedBudget = Math.max(4096, Math.floor(baseWindow / 2));
   const fitted = fitHistoryToBudget(stripped, tools, halvedBudget);
-  if (fitted.history.length < history.length || JSON.stringify(fitted.history).length < JSON.stringify(history).length) {
+  if (estimatePromptTokens(fitted.history) < originalTokens) {
     return fitted.history;
   }
   const dropped = dropOldestRounds(stripped, 1, () => false).history;
-  if (dropped.length < history.length || JSON.stringify(dropped).length < JSON.stringify(history).length) {
+  if (estimatePromptTokens(dropped) < originalTokens) {
     return dropped;
   }
   const trimmed = dropped.map((m, idx) => {
-    if (idx === 0 || m.role === 'system' || typeof m.content !== 'string' || m.content.length <= 400) return m;
+    if (idx === 0 || m.role === 'system' || m.role === 'user' || typeof m.content !== 'string' || m.content.length <= (m.role === 'tool' ? 160 : 400)) return m;
     return { ...m, content: `${m.content.slice(0, Math.floor(m.content.length / 2))}…` };
   });
   return trimmed;
@@ -406,6 +407,7 @@ export interface SystemPromptInput {
   title: string;
   autoApprovePlan: boolean;
   research: boolean;
+  vision?: boolean;
   space: CoordinateSpace;
 }
 
@@ -421,7 +423,7 @@ STARTING CONTEXT (see [Run state] at the end for the current active tab, URL, an
 - Page title: ${p.title ? `\n${untrustedTitle(p.url, p.title)}` : ''}
 
 RULES (MANDATORY):
-1. PLAN FIRST: Inspect the attached opening screenshot and page context first, then call update_plan with a concise plan grounded in what is visible on screen ${p.autoApprovePlan ? '(you may call update_plan alongside your first read_page or action in the same turn) ' : 'before ANY other tool '}for all interactive, multi-step, search/filter, or open-ended tasks.
+1. PLAN FIRST: Inspect ${p.vision === false ? 'the page text and element IDs' : 'the attached opening screenshot and page context'} first, then call update_plan with a concise plan grounded in what is visible on screen ${p.autoApprovePlan ? '(you may call update_plan alongside your first read_page or action in the same turn) ' : 'before ANY other tool '}for all interactive, multi-step, search/filter, or open-ended tasks.
    - Only trivial single-step reads, one direct click, or chat-memory answers from earlier turns may skip planning
    - Complex, open-ended, or multi-step tasks: MUST call update_plan first
 ${p.autoApprovePlan ? '' : '   - MANUAL APPROVAL IS ON: call update_plan before any other tool even for a simple task; the user must approve the plan before you act.'}
@@ -439,6 +441,9 @@ ${p.autoApprovePlan ? '' : '   - MANUAL APPROVAL IS ON: call update_plan before 
 4. READING vs ACTING:
    - If answer is on current page: call read_page, then finish. A long page comes in parts: the
      result says "part i of M"; read the next part with read_page {part: i+1}
+   - For tables, grids, or saved records (save_data): call query_table (source: "page" or
+     "saved") to filter, sort, group, count, sum, or average rows accurately instead of doing
+     mental arithmetic
    - If action needed: call click/type/scroll/open_tab/navigate, then continue
    - When you already have element IDs on the current page, you can chain non-navigating actions in one turn (for example, type into an editor and click Run or Submit together) instead of spending separate turns
    - TABS: When you are working on a page (editor, form, scroll position, results list) and need
@@ -448,8 +453,9 @@ ${p.autoApprovePlan ? '' : '   - MANUAL APPROVAL IS ON: call update_plan before 
      instead of opening a new tab for every item. Use list_tabs and switch_tab to move between tabs
      in your group without reloading them, and close_tab to close temporary tabs when done (unless
      the user asked to keep them open). Never try to close the main tab
-   - open_tab, navigate, and a click or a type that opens a new page, return the start of the page's
-     text with the result. Read it before calling read_page for that page
+   - open_tab, navigate, and a click or a type that opens a new page return a plain-text preview
+     without link URLs. Read it first, and call read_page when you need full text, frames, or
+     link URLs
    - scroll moves the page or the app's main panel and says how far it moved; use default
      single-screen scrolls (pages: 1) when visually scanning items so you do not skip rows, and
      use direction "top", "down"/"up" with pages 2-5, or "bottom" to jump across sections.
@@ -499,13 +505,13 @@ ${p.autoApprovePlan ? '' : '   - MANUAL APPROVAL IS ON: call update_plan before 
    - ${ATTACHED_FILE_RULE}
 
 7. SEEING THE PAGE:
-   - Tark automatically attaches a fresh screenshot when a page opens and whenever an action
+${p.vision === false ? '   - Screenshots are unavailable for this run. Use read_page, find and get_page_elements. Interact using element IDs.' : `   - Tark automatically attaches a fresh screenshot when a page opens and whenever an action
      visibly changes the page; call take_screenshot whenever you want to verify the live screen
      directly (for example: is a control disabled, what opened after a toggle, or is the task done)
    - A screenshot shows the VISIBLE viewport. Scroll first if you need further down the page
    - After a screenshot you may click at a point of it (click {x, y}): ${coords.rule}
    - A coordinate outside that picture, or from an older picture, is refused: take a new one
-   - Prefer element IDs. Use coordinates only for what you can see but cannot find by ID
+   - Prefer element IDs. Use coordinates only for what you can see but cannot find by ID`}
 
 8. PROGRESS:
    - The result of click, type, press_key and scroll ends with an "Observation:" line. Read it
@@ -535,6 +541,10 @@ ${p.research
      page or on the official source, never guess them`}
    - Before you claim that a fix or an action worked, read the result (for example the cell
      output) and quote it in your answer
+   - Before trusting a summary or dashboard widget for totals, counts, or rankings, check
+     whether it omits rows (caps, hidden filters, missing date/status controls, or missing unique
+     identifiers) or conflicts with another view on the page; when it might, inspect the full
+     underlying list instead
    - For "solve" or "fix this error" tasks, finish with the diagnosis and the exact fix
    - Run code, installs or downloads in the user's environment only when the task asks for it
 
@@ -553,7 +563,7 @@ Example 3 - Multi-step (planning required):
   -> update_plan {plan: ["Open the other site in a new tab", "Read what is needed and close the temporary tab", "Return to the main tab and answer"]}
   -> (user approves) -> open_tab (returns the page text) -> close_tab -> finish
 
-Example 4 - Look at the page (visual task):
+${p.vision === false ? '' : `Example 4 - Look at the page (visual task):
   User: "Click the green Download button"
-  -> take_screenshot -> ${coords.example} -> finish`;
+  -> take_screenshot -> ${coords.example} -> finish`}`;
 }

@@ -76,6 +76,53 @@ export const TARK_TOOLS: Array<ToolDef> = [
     }
   },
   {
+    name: 'query_table',
+    description: 'Inspect, filter, group, aggregate (count, sum, avg, min, max), sort, and project rows from HTML tables / ARIA grids on the current page (source="page", default) or records collected with save_data (source="saved"). On multi-table pages, call without table or query options first to list all tables [1..N] with their columns, loaded rows, and pagination hints; then pass table to query a specific one.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        source: { type: 'string', enum: ['page', 'saved'], default: 'page', description: 'Where to read rows from: "page" (default) for DOM tables/grids or "saved" for save_data records.' },
+        table: { type: 'integer', minimum: 1, description: '1-based table index from the table list when source="page" has multiple tables.' },
+        columns: { type: 'array', items: { type: 'string' }, description: 'Optional list of column names to project in the output.' },
+        filter: {
+          type: 'array',
+          description: 'Optional AND-combined row filter conditions.',
+          items: {
+            type: 'object',
+            properties: {
+              column: { type: 'string', description: 'Column header name (case-insensitive).' },
+              op: { type: 'string', enum: ['eq', 'neq', 'contains', 'gt', 'gte', 'lt', 'lte', 'empty', 'not_empty'], description: 'Comparison operator.' },
+              value: { type: 'string', description: 'Comparison value (omit for empty and not_empty).' }
+            },
+            required: ['column', 'op'],
+            additionalProperties: false
+          }
+        },
+        group_by: { type: 'string', description: 'Optional column name to group rows by before aggregating.' },
+        aggregate: {
+          type: 'array',
+          description: 'Optional aggregations computed after filtering.',
+          items: {
+            type: 'object',
+            properties: {
+              op: { type: 'string', enum: ['count', 'sum', 'avg', 'min', 'max'], description: 'Aggregate operation.' },
+              column: { type: 'string', description: 'Column to aggregate (required for sum, avg, min, max; optional for count).' },
+              as: { type: 'string', description: 'Optional output column name.' }
+            },
+            required: ['op'],
+            additionalProperties: false
+          }
+        },
+        sort_by: { type: 'string', description: 'Optional column name to sort output rows by.' },
+        sort_dir: { type: 'string', enum: ['asc', 'desc'], default: 'asc', description: 'Sort direction: "asc" (default) or "desc".' },
+        limit: { type: 'integer', minimum: 1, maximum: 100, default: 25, description: 'Maximum rows to return (clamped 1-100, default 25).' },
+        reason: { type: 'string', description: REASON_TEXT }
+      },
+      required: ['reason'],
+      additionalProperties: false
+    }
+  },
+  {
     name: 'get_page_elements',
     description: 'Get interactive elements (links, buttons, inputs) with numeric IDs [1], [2], [3]... for clicking/typing.',
     inputSchema: { type: 'object', properties: { reason: { type: 'string', description: REASON_TEXT } }, required: ['reason'], additionalProperties: false }
@@ -108,7 +155,7 @@ export const TARK_TOOLS: Array<ToolDef> = [
 
   {
     name: 'click',
-    description: 'Click an element by its ID from get_page_elements or find, or at pixel coordinates read off a take_screenshot picture. Use IDs for links, buttons, checkboxes, tabs. Use coordinates only for a target you read off a screenshot. Set click_count=2 to double-click (inline edit), click_count=3 to triple-click, or button="right" for a context menu.',
+    description: 'Click an element by its ID from get_page_elements or find, or at pixel coordinates read off a take_screenshot picture. Pass either element_id OR x and y, never both. Use IDs for links, buttons, checkboxes, tabs. Use coordinates only for a target you read off a screenshot. Set click_count=2 to double-click (inline edit), click_count=3 to triple-click, or button="right" for a context menu.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -125,7 +172,7 @@ export const TARK_TOOLS: Array<ToolDef> = [
   },
   {
     name: 'hover',
-    description: 'Move the mouse pointer over an element by its ID from get_page_elements or find, or at pixel coordinates read off a take_screenshot picture, without clicking. Use to open hover menus, reveal hover-only buttons, or trigger tooltips.',
+    description: 'Move the mouse pointer over an element by its ID from get_page_elements or find, or at pixel coordinates read off a take_screenshot picture, without clicking. Pass either element_id OR x and y, never both. Use to open hover menus, reveal hover-only buttons, or trigger tooltips.',
     inputSchema: {
       type: 'object',
       properties: {

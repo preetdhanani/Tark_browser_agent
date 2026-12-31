@@ -23,3 +23,8 @@ export function readJsonBoolean(obj: JsonObject, key: string): boolean | undefin
   const value = obj[key];
   return typeof value === 'boolean' ? value : undefined;
 }
+
+export function parseJsonObject(raw: string): JsonObject | null {
+  const parsed: unknown = JSON.parse(raw);
+  return isJsonObject(parsed) ? parsed : null;
+}

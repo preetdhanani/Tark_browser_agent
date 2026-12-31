@@ -8,7 +8,12 @@ export const HAS_LETTER = /\p{L}/u;
 export const PRICE_LIKE = /[€$£¥₹]\s?\d|\d\s?(?:[€$£¥₹]|EUR\b|USD\b|GBP\b|CHF\b|CAD\b|AUD\b|Euro\b)/i;
 export const DELIVERY_LIKE = /\b(?:shipping|shipment\w*|deliver\w*|arriv\w*|versand\w*|liefer\w*|werktag\w*|business days?|working days?|porto)\b/i;
 
-export function collapseRepeatedRunsOnce(text: string): string {
+export interface CollapseOptions {
+  lossy?: boolean;
+}
+
+export function collapseRepeatedRunsOnce(text: string, options: CollapseOptions = {}): string {
+  const lossy = options.lossy !== false;
   const matchLead = text.match(/^\s*/);
   const lead = matchLead ? matchLead[0] : '';
   const words: Array<string> = [];
@@ -19,7 +24,7 @@ export function collapseRepeatedRunsOnce(text: string): string {
   }
   const n = words.length;
   if (n < REPEAT_MIN_RUN) return text;
-  const shapes = words.map((word) => word.replaceAll(/\d+/g, '#'));
+  const shapes = lossy ? words.map((word) => word.replaceAll(/\d+/g, '#')) : words;
 
   const sameShape = (a: number, b: number, size: number) => {
     for (let t = 0; t < size; t++) {
@@ -74,7 +79,7 @@ export function collapseRepeatedRunsOnce(text: string): string {
     let summary: string | null = null;
     if (identical) {
       summary = `${first} (repeated ${count} times)`;
-    } else if (!PRICE_LIKE.test(first) && !DELIVERY_LIKE.test(first)) {
+    } else if (lossy && !PRICE_LIKE.test(first) && !DELIVERY_LIKE.test(first)) {
       summary = `${first} ... ${unitText(end - size, size)} (${count} similar entries)`;
     }
 
@@ -90,10 +95,10 @@ export function collapseRepeatedRunsOnce(text: string): string {
   return out.join('');
 }
 
-export function collapseRepeatedRuns(text: string): string {
+export function collapseRepeatedRuns(text: string, options: CollapseOptions = {}): string {
   let current = text;
   for (let pass = 0; pass < REPEAT_MAX_PASSES; pass++) {
-    const next = collapseRepeatedRunsOnce(current);
+    const next = collapseRepeatedRunsOnce(current, options);
     if (next === current) break;
     current = next;
   }

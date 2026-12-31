@@ -1,4 +1,5 @@
-import { isJsonObject } from '../../shared/json.ts';
+import { isJsonObject, parseJsonObject } from '../../shared/json.ts';
+import type { JsonObject } from '../../shared/json.ts';
 import type { ChatProvider } from './types.ts';
 
 const MISSING_KEY: Partial<Record<ChatProvider | 'agent_router', string>> = {
@@ -89,18 +90,53 @@ export function isRetryableProviderFailure(error: unknown): boolean {
   return kind === 'transient' || kind === 'rate_limit' || kind === 'unknown';
 }
 
+type ProviderIssue = 'screening_unavailable' | 'insufficient_balance';
+
+function responseError(body: string): JsonObject | undefined {
+  try {
+    const data = parseJsonObject(body);
+    if (isJsonObject(data?.error)) return data.error;
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+  }
+  return undefined;
+}
+
+export function providerIssue(status: number, body: string): ProviderIssue | undefined {
+  if (status !== 503 && status !== 403) return undefined;
+  const error = responseError(body);
+  if (!error || typeof error.message !== 'string') return undefined;
+  if (status === 403) return /^insufficient balance\b/i.test(error.message) ? 'insufficient_balance' : undefined;
+  const raw = isJsonObject(error.metadata) ? error.metadata.raw : undefined;
+  const message = error.message === 'Provider returned error' && typeof raw === 'string'
+    ? responseError(raw)?.message
+    : error.message;
+  return message === 'content safety screening is temporarily unavailable' ? 'screening_unavailable' : undefined;
+}
+
 export class ProviderError extends Error {
   readonly status?: number;
   readonly kind: ProviderFailureKind;
   readonly retryAfterMs?: number;
+  readonly issue?: ProviderIssue;
 
-  constructor(message: string, info: Partial<ProviderFailureClass> = {}) {
+  constructor(message: string, info: Partial<ProviderFailureClass> & { issue?: ProviderIssue } = {}) {
     super(message);
     this.name = 'ProviderError';
     this.status = info.status;
     this.kind = info.kind ?? 'unknown';
     this.retryAfterMs = info.retryAfterMs;
+    this.issue = info.issue;
   }
+}
+
+export function providerNotice(error: Error): string | undefined {
+  if (!(error instanceof ProviderError)) return undefined;
+  if (error.issue === 'insufficient_balance') return 'Insufficient balance for this model (403)';
+  if (error.issue === 'screening_unavailable') return 'The provider’s content screening service is unavailable (503)';
+  if (error.status === 429) return 'Provider rate limit reached (429)';
+  if (error.status === 503) return 'The model service is temporarily unavailable (503)';
+  return undefined;
 }
 
 const MIN_SCRUBBED_KEY_LENGTH = 8;

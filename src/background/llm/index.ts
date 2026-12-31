@@ -6,7 +6,7 @@ import { callAnthropicWithTools } from './anthropicTools.ts';
 import { normalizeFinishReason, resolveOpenAiCompletionPolicy } from './completionPolicy.ts';
 import type { NormalizedFinishReason } from './completionPolicy.ts';
 import { withDeadline } from './deadline.ts';
-import { GEMINI_EMPTY_TEXT, ProviderError, assertApiKey, classifyProviderFailure, describeAgentRouterFailure, describeCustomFailure, describeFailure, describeOllamaFailure, retryAfterOf, scrubKey, statusOf, wrapAgentRouterFailure, wrapCustomFailure, wrapFailure } from './errors.ts';
+import { GEMINI_EMPTY_TEXT, ProviderError, assertApiKey, classifyProviderFailure, describeAgentRouterFailure, describeCustomFailure, describeFailure, describeOllamaFailure, providerIssue, retryAfterOf, scrubKey, statusOf, wrapAgentRouterFailure, wrapCustomFailure, wrapFailure } from './errors.ts';
 import { assertSecureCustomTransport, assertSecureEndpointTransport, createCustomProviderCall, createProviderCall, toLangChainMessages, watchFetch } from './factory.ts';
 import type { ProviderCall } from './factory.ts';
 import { callGeminiWithTools } from './geminiTools.ts';
@@ -677,7 +677,7 @@ async function callOpenAICompatibleWithTools(
         : providerId === 'agent_router'
           ? wrapAgentRouterFailure(inner)
           : wrapFailure(chatProvider, inner, context),
-      { status: response.status, kind: classifyProviderFailure(error).kind, retryAfterMs: retryAfterOf(error) }
+      { status: response.status, kind: classifyProviderFailure(error).kind, retryAfterMs: retryAfterOf(error), issue: providerIssue(response.status, rawBody) }
     );
   }
 

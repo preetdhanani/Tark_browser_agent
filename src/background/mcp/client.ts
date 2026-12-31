@@ -1,21 +1,24 @@
-import { SAME_TEXT_NOTE, TarkMCPServer, finishTableOf } from './server.ts';
+import { SAME_PICTURE_NOTE, TarkMCPServer, finishTableOf } from './server.ts';
 import type { ImageContent } from './server.ts';
+import type { ContentBlock } from '../llm/types.ts';
 import { TARK_TOOLS, offeredToolDefs } from './tools.ts';
 import type { ToolDef } from './tools.ts';
 import { coordinateSpaceOf } from '../llm/coordinates.ts';
 import type { CoordinateSpace } from '../llm/coordinates.ts';
-import { DEFAULT_SETTINGS, Storage } from '../../shared/storage.ts';
+import { Storage } from '../../shared/storage.ts';
 import type { Settings } from '../../shared/storage.ts';
 import type { JsonObject } from '../../shared/json.ts';
 import { Logger } from '../../shared/logger.ts';
+import { estimatePromptTokens } from '../../shared/tokens.ts';
 import { createRunTelemetry } from '../runner/runTelemetry.ts';
 import type { RunTelemetry } from '../runner/runTelemetry.ts';
 import { extractReadableAnswer } from '../../shared/answerText.ts';
 import { describeStep } from '../../shared/stepText.ts';
 import { ProgressTracker, REFLECTION_TEXT, STALL_END_TEXT, STALL_FALLBACK_TEXT, STALL_TEXT, stepKey } from './progress.ts';
 import { userAbortReason } from '../llm/deadline.ts';
+import { ProviderError, providerNotice } from '../llm/errors.ts';
 import { visionSupport } from '../llm/vision.ts';
-import { normalizeEffort, routineEffortOf } from '../llm/effort.ts';
+import { normalizeEffort } from '../llm/effort.ts';
 import type { EffortLevel } from '../llm/effort.ts';
 import type { StreamStage, ToolReply } from '../llm/index.ts';
 import { agentResponseEntry, errorEntry, executionResultEntry, elementRowLabel, finishEntry, finishOutcomeOf, mapToolToAction, screenshotResultEntry, summarizeToolResult, userGoalEntry } from './historyEntries.ts';
@@ -26,7 +29,7 @@ import { sourceOf, untrustedTitle, wrapUntrusted } from './untrusted.ts';
 import type { PendingApproval } from '../runner/AgentRunner.ts';
 import type { RunRuntime } from '../runner/runtimeRegistry.ts';
 import type { HistoryEntry, RunStatus } from '../types.ts';
-import { callUsage, capReplayReasoning, fitHistoryToBudget, formatRunState, mergeConsecutiveUserMessages, messageSummary, pictureBlocks, shrinkHistoryOnOverflow, stripPictures, systemPromptText, withRunState } from './conversationBudget.ts';
+import { KEPT_PICTURES, callUsage, capReplayReasoning, carriesPicture, fitHistoryToBudget, formatRunState, mergeConsecutiveUserMessages, messageSummary, pictureBlocks, shrinkHistoryOnOverflow, stripPictures, systemPromptText, trimPictures, withRunState } from './conversationBudget.ts';
 import type { CallUsage, Message, ToolCall } from './conversationBudget.ts';
 import { buildFinishFiles, clickToolFor, isTransientProviderError, loggableArguments, looksLikeContextOverflow, looksLikeImageRejection, normalizeToolName, parseToolArguments, PROVIDER_RETRY_DELAYS_MS, readErrorShape, saveRecords, toolArguments } from './modelTransport.ts';
 import { modelScheduler, schedulerTargetOf } from '../runner/runScheduler.ts';
@@ -128,8 +131,6 @@ export const PLAN_FIRST_TEXT = 'Error: manual approval is on. Call update_plan w
 
 const REASONING_LOG_CHARS = 4000;
 
-const SUBSTANTIAL_READ_CHARS = 600;
-
 const MAX_CONSECUTIVE_EMPTY_RETRIES = 2;
 const MAX_TOTAL_EMPTY_RETRIES = 4;
 
@@ -171,7 +172,7 @@ export class TarkMCPClient {
   private currentPageUrl = '';
   private currentPageTitle = '';
 
-  private sawPicture = false;
+  private resolvedModel?: string;
 
   private systemInstructions = '';
 
@@ -190,10 +191,6 @@ export class TarkMCPClient {
   private modelCalls = 0;
 
   private effort: EffortLevel = 'auto';
-
-  private roundHadFailure = false;
-
-  private roundNeedsFullEffort = false;
 
   private planApprovalResolve: ((approved: boolean) => void) | null = null;
 
@@ -221,6 +218,8 @@ export class TarkMCPClient {
 
   private telemetry: RunTelemetry = createRunTelemetry();
 
+  private blockShotKeys = new WeakMap<ContentBlock, string>();
+
   private get log() {
     return Logger.forSession(String(this.runtime.tabs.ownerTabId));
   }
@@ -232,6 +231,7 @@ export class TarkMCPClient {
     this.runner = runner;
     this.server = new TarkMCPServer();
     this.server.setRuntime(runtime);
+    this.server.setRecordsProvider(() => this.records);
   }
 
   setScreenshotDeps(factory: Parameters<TarkMCPServer['setScreenshotDeps']>[0]) {
@@ -242,6 +242,12 @@ export class TarkMCPClient {
     return this.server.getScreenshot(imageId);
   }
 
+  releaseTranscript(): void {
+    this.messageHistory = [];
+    this.compactedKeys.clear();
+    this.blockShotKeys = new WeakMap<ContentBlock, string>();
+  }
+
   async startTask(userPrompt: string, { startPaused = false, effort = 'auto' }: { startPaused?: boolean; effort?: EffortLevel | string } = {}) {
     if (this.isRunning) return;
     this.isRunning = true;
@@ -249,11 +255,9 @@ export class TarkMCPClient {
     this.turnReady = false;
     this.runAbort = new AbortController();
     this.effort = normalizeEffort(effort);
-    this.roundHadFailure = false;
-    this.roundNeedsFullEffort = false;
     this.messageHistory = [];
+    this.blockShotKeys = new WeakMap<ContentBlock, string>();
     this.step = 0;
-    this.sawPicture = false;
     this.planApproved = false;
     this.modelCalls = 0;
     this.telemetry.reset();
@@ -330,11 +334,6 @@ export class TarkMCPClient {
 
     const chain = chainBlock(this.runner.history, this.runner.contextWindowTokens);
     this.hadEarlierTurn = Boolean(chain);
-    const openingNote = opening
-      ? (chain
-          ? '\n\nOpening screenshot of the current screen is attached. Inspect it before planning or acting on the page.'
-          : '\n\nOpening screenshot of the current screen is attached. Inspect it carefully first before making your plan and choosing your first action.')
-      : '';
     const previewBody = previewText.length > 2000
       ? `${previewText.slice(0, 2000)}\n[preview truncated at 2000 of ${previewText.length} chars - call read_page for the full text]`
       : previewText;
@@ -344,12 +343,11 @@ export class TarkMCPClient {
       { role: 'system', content: this.buildSystemPrompt() },
       {
         role: 'user',
-        content: `${chain ? `${chain}\n\n` : ''}TASK: ${userPrompt}\n\nCURRENT PAGE: ${this.currentPageUrl}${openingTitle}\n\nPage preview:\n${wrappedPreview}${openingNote}`
+        content: `${chain ? `${chain}\n\n` : ''}TASK: ${userPrompt}\n\nCURRENT PAGE: ${this.currentPageUrl}${openingTitle}\n\nOPENING PAGE PREVIEW (partial opening text only - summary/dashboard widgets may omit rows or conflict with full lists; call read_page for full text or query_table to inspect/aggregate tables):\n${wrappedPreview}`
       }
     );
     if (opening) {
-      this.messageHistory.push({ role: 'user', content: pictureBlocks([opening], this.coordinateSpace) });
-      this.sawPicture = true;
+      this.messageHistory.push({ role: 'user', content: this.buildPictureBlocks([opening]) });
     }
 
     if (stopped()) return;
@@ -366,6 +364,7 @@ export class TarkMCPClient {
       title: this.currentPageTitle,
       autoApprovePlan: this.runner.autoApprovePlan,
       research: this.researchEnabled,
+      vision: !this.server.isVisionUnavailable(),
       space: this.coordinateSpace
     });
   }
@@ -396,9 +395,10 @@ export class TarkMCPClient {
           this.messageHistory.push({ role: 'user', content: STALL_END_TEXT });
           this.log.event('agent', 'Agent', 'The run stalled twice: its last round may only finish', { step: this.step, note: STALL_END_TEXT });
         }
-        const response = await this.callProviderWithTools(settings, atLimit, this.effortForRound(settings, atLimit));
+        const response = await this.callProviderWithTools(settings, atLimit, this.effort);
         if (!this.isLive(generation)) return;
 
+        this.resolvedModel = response.resolvedModel;
         let pendingSpaceAfterRound: CoordinateSpace | null = null;
         if (coordinateSpaceOf(settings) === 'pixels' && response.resolvedModel && response.resolvedModel !== String(settings.model || '')) {
           const nextSpace = coordinateSpaceOf({ ...settings, model: response.resolvedModel });
@@ -458,9 +458,6 @@ export class TarkMCPClient {
           if (response.reasoningDetails) assistantMsg.reasoning_details = response.reasoningDetails;
           if (response.thinkingBlocks?.length) assistantMsg.thinkingBlocks = response.thinkingBlocks;
           this.messageHistory.push(assistantMsg);
-          this.roundHadFailure = false;
-          this.roundNeedsFullEffort = false;
-          let needsFull = false;
           const results: Array<Message> = [];
           const pictures: Array<ImageContent> = [];
           let interrupted = false;
@@ -484,15 +481,10 @@ export class TarkMCPClient {
               });
               continue;
             }
-            const outcome = await this.executeToolCall(toolCall, roundReasoning, allowedToolNames);
+            const outcome = await this.executeToolCall(toolCall, roundReasoning, allowedToolNames, pictures);
             if (outcome.consumedReasoning) roundReasoning = '';
             if (outcome.done) return;
             if (!outcome.failed) hadToolSuccess = true;
-            const substantialRead = toolCall.function.name === 'read_page'
-              && !outcome.failed
-              && outcome.content.length >= SUBSTANTIAL_READ_CHARS
-              && !outcome.content.startsWith(SAME_TEXT_NOTE);
-            if (outcome.pageChanged || outcome.reflect || (outcome.stall && outcome.stall > 0) || substantialRead) needsFull = true;
             results.push({ role: 'tool', tool_call_id: toolCall.id, content: outcome.content });
             if (outcome.image) pictures.push(outcome.image);
             if (outcome.interrupted) interrupted = true;
@@ -501,12 +493,12 @@ export class TarkMCPClient {
             if (outcome.stall && outcome.stall > stall) stall = outcome.stall;
           }
           if (hadToolSuccess) this.textNudged = false;
-          this.roundNeedsFullEffort = needsFull;
           if (pendingSpaceAfterRound !== null) {
             this.applyCoordinateSpace(pendingSpaceAfterRound);
           }
+          if (!this.isLive(generation) && (generation !== this.loopGeneration || this.messageHistory.length === 0)) return;
 
-          if (pictures.length > 0) results.push({ role: 'user', content: pictureBlocks(pictures, this.coordinateSpace) });
+          if (pictures.length > 0) results.push({ role: 'user', content: this.buildPictureBlocks(pictures) });
 
           if (stall === 2) {
             this.stalledOut = true;
@@ -518,6 +510,7 @@ export class TarkMCPClient {
             this.log.event('agent', 'Agent', 'Told the model it stalled: its last steps brought no new data and finished no plan step', { step: this.step, note: STALL_TEXT });
           }
           this.messageHistory.push(...results);
+          if (pictures.length > 0) this.messageHistory = trimPictures(this.messageHistory, KEPT_PICTURES);
           if (interrupted) return;
         } else if (trimmedText) {
           this.consecutiveEmpty = 0;
@@ -532,7 +525,6 @@ export class TarkMCPClient {
 
           if (!atLimit && (this.step > 0 || this.hadEarlierTurn) && !this.textNudged) {
             this.textNudged = true;
-            this.roundNeedsFullEffort = true;
             this.messageHistory.push({ role: 'user', content: TEXT_ANSWER_TEXT });
             this.log.event('agent', 'Agent', 'The model answered in text after its steps: asked it to finish with an outcome', { step: this.step, note: TEXT_ANSWER_TEXT });
             continue;
@@ -564,17 +556,12 @@ export class TarkMCPClient {
       if (!this.isLive(generation)) return;
       this.log.error('MCP Client', 'Error in tool loop', error);
       const errMsg = error instanceof Error ? error.message : String(error);
-      await this.onRunError(errMsg);
+      const notice = error instanceof Error ? providerNotice(error) : undefined;
+      const advice = error instanceof ProviderError && error.issue === 'insufficient_balance'
+        ? 'Check your provider balance or select another model.'
+        : 'Try again later or select another model.';
+      await this.onRunError(notice ? `${notice}. ${advice}` : errMsg);
     }
-  }
-
-  private effortForRound(settings: Settings, atLimit: boolean): EffortLevel {
-    const full = this.modelCalls === 0 || atLimit || this.roundHadFailure || this.roundNeedsFullEffort;
-    const adaptive = settings?.effortAdaptive !== undefined
-      ? settings.effortAdaptive === true
-      : DEFAULT_SETTINGS.effortAdaptive === true;
-    if (full || !adaptive) return this.effort;
-    return routineEffortOf(this.effort);
   }
 
   private async callProviderWithTools(settings: Settings, finishOnly = false, effort: EffortLevel = this.effort): Promise<ToolReply> {
@@ -599,7 +586,8 @@ export class TarkMCPClient {
         this.log.warn('MCP Client', `The provider failed (${msg}); retry ${attempt + 1} of ${PROVIDER_RETRY_DELAYS_MS.length} in ${delay / 1000}s`);
         this.telemetry.recordProviderRetry();
         const previousPhase = this.lastPhase;
-        this.setPhase(`Model request failed; retrying (${attempt + 1}/${PROVIDER_RETRY_DELAYS_MS.length}) in ${Math.round(delay / 1000)}s...`);
+        const notice = error instanceof Error ? providerNotice(error) : undefined;
+        this.setPhase(`${notice ?? 'Model request failed'}; retrying (${attempt + 1}/${PROVIDER_RETRY_DELAYS_MS.length}) in ${Math.round(delay / 1000)}s...`);
         await this.runtime.clock.sleep(delay, signal);
         if (signal?.aborted) throw error;
         this.setPhase(previousPhase);
@@ -703,73 +691,67 @@ export class TarkMCPClient {
 
   private async requestModel(settings: Settings, finishOnly: boolean, effort: EffortLevel, onStage?: (stage: StreamStage) => void): Promise<ToolReply> {
     const { callProviderWithTools } = await import('../llm/index.ts');
-    const tools = finishOnly ? TARK_TOOLS.filter((tool) => tool.name === 'finish') : this.offeredTools();
+    let tools = finishOnly ? TARK_TOOLS.filter((tool) => tool.name === 'finish') : this.offeredTools();
     const signal = this.loopAbort?.signal;
 
-    const history = this.withEmptyNudge(this.requestHistory(this.messageHistory, tools));
-    try {
-      const reply = await callProviderWithTools(settings.provider, settings, history, '', {
-        tools,
-        toolChoice: 'auto',
-        signal,
-        effort,
-        onStage
-      });
-      if (this.isRunning) this.runner.noteUsage?.(callUsage(reply, { messages: history, tools }, String(settings.provider || '')));
-      return reply;
-    } catch (error) {
-      const info = readErrorShape(error);
-      const errMsg = error instanceof Error ? error.message : (info.message || String(error));
-      if (!signal?.aborted && this.sawPicture && looksLikeImageRejection(errMsg)) {
-        this.log.info('MCP Client', `The provider refused the picture; retrying this round without it: ${errMsg}`);
-        this.sawPicture = false;
-        this.server.setVisionUnavailable();
-        this.messageHistory = stripPictures(this.messageHistory);
-        const retryTools = finishOnly ? tools : this.offeredTools();
-        const retryHistory = this.withEmptyNudge(this.requestHistory(this.messageHistory, retryTools));
-        const reply = await callProviderWithTools(settings.provider, settings, retryHistory, '', {
-          tools: retryTools,
+    let request = this.requestHistory(this.messageHistory, tools);
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const reply = await callProviderWithTools(settings.provider, settings, request.messages, '', {
+          tools,
           toolChoice: 'auto',
           signal,
           effort,
           onStage
         });
-
-        if (this.isRunning) this.runner.noteUsage?.(callUsage(reply, { messages: retryHistory, tools: retryTools }, String(settings.provider || '')));
+        if (this.isRunning) this.runner.noteUsage?.(callUsage(reply, { messages: request.messages, tools }, String(settings.provider || '')));
         return reply;
-      }
-
-      if (!signal?.aborted && looksLikeContextOverflow(info)) {
-        const halved = shrinkHistoryOnOverflow(this.messageHistory, tools, this.runner.contextWindowTokens);
-        if (halved.length < this.messageHistory.length || JSON.stringify(halved).length < JSON.stringify(this.messageHistory).length) {
-          this.log.warn('MCP Client', `Context window exceeded (${errMsg}); halving conversation history and retrying once.`);
-          this.messageHistory = halved;
-          const retryHistory = this.withEmptyNudge(this.requestHistory(this.messageHistory, tools));
-          const reply = await callProviderWithTools(settings.provider, settings, retryHistory, '', {
-            tools,
-            toolChoice: 'auto',
-            signal,
-            effort,
-            onStage
-          });
-          if (this.isRunning) this.runner.noteUsage?.(callUsage(reply, { messages: retryHistory, tools }, String(settings.provider || '')));
-          return reply;
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        const info = readErrorShape(error);
+        const errMsg = error instanceof Error ? error.message : (info.message || String(error));
+        if (looksLikeContextOverflow(info)) {
+          if (attempt === 0) {
+            const reduced = shrinkHistoryOnOverflow(request.fitted, tools, this.runner.contextWindowTokens);
+            const retry = this.requestHistory(reduced, tools);
+            if (estimatePromptTokens(retry.messages) < estimatePromptTokens(request.messages)) {
+              this.log.warn('MCP Client', `Context window exceeded (${errMsg}). Retrying once with a shorter history.`);
+              this.messageHistory = reduced;
+              request = retry;
+              continue;
+            }
+          }
+          throw new Error(`The request exceeds the model's context window. Shorten the task or choose a model with a larger context window. ${errMsg}`, { cause: error });
         }
-      }
+        if (attempt > 0 || !request.messages.some(carriesPicture)) throw error;
+        const screeningOutage = error instanceof ProviderError && error.issue === 'screening_unavailable';
+        if (!screeningOutage && !looksLikeImageRejection(errMsg)) throw error;
 
-      throw error;
+        this.log.info('MCP Client', 'Retrying with page text only', { reason: errMsg });
+        this.emitLivePhase('Retrying with page text only...');
+        this.server.setVisionUnavailable();
+        this.messageHistory = stripPictures(this.messageHistory);
+        this.messageHistory[0] = { role: 'system', content: this.buildSystemPrompt() };
+        if (!finishOnly) tools = this.offeredTools();
+        request = this.requestHistory(this.messageHistory, tools);
+      }
     }
   }
 
-  private requestHistory(history: Array<Message>, tools: Array<ToolDef>): Array<Message> {
+  private requestHistory(history: Array<Message>, tools: Array<ToolDef>) {
     const fitted = fitHistoryToBudget(history, tools, this.runner.contextWindowTokens);
     this.compactedKeys = fitted.compacted;
-    return mergeConsecutiveUserMessages(withRunState(fitted.history, this.runStateText()));
-  }
-
-  private withEmptyNudge(history: Array<Message>): Array<Message> {
-    if (!this.emptyNudge) return history;
-    return mergeConsecutiveUserMessages([...history, { role: 'user', content: this.emptyNudge }]);
+    const messages = withRunState(fitted.history, this.runStateText());
+    if (this.emptyNudge) messages.push({ role: 'user', content: this.emptyNudge });
+    const merged = mergeConsecutiveUserMessages(messages);
+    const opening = merged.find((message) => message.role === 'user');
+    if (opening && Array.isArray(opening.content) && carriesPicture(opening)) {
+      const text = this.hadEarlierTurn
+        ? 'Opening screenshot of the current screen is attached. Inspect it before planning or acting on the page.'
+        : 'Opening screenshot of the current screen is attached. Inspect it carefully first before making your plan and choosing your first action.';
+      opening.content = [...opening.content, { type: 'text', text }];
+    }
+    return { fitted: fitted.history, messages: merged };
   }
 
   private setPhase(text: string): void {
@@ -824,21 +806,53 @@ export class TarkMCPClient {
     }
   }
 
-  private async executeToolCall(toolCall: ToolCall, reasoning = '', availableTools?: Array<string>): Promise<ToolCallOutcome> {
+  private buildPictureBlocks(pictures: Array<ImageContent>): Array<ContentBlock> {
+    const blocks = pictureBlocks(pictures, this.coordinateSpace);
+    let picIndex = 0;
+    for (const block of blocks) {
+      if (block.type !== 'image_url') continue;
+      const picture = pictures[picIndex++];
+      if (picture?.shotKey) this.blockShotKeys.set(block, picture.shotKey);
+    }
+    return blocks;
+  }
+
+  private hasLiveMatchingPicture(image: ImageContent, pendingPictures: Array<ImageContent>): boolean {
+    const tools = this.atStepLimit ? TARK_TOOLS.filter((tool) => tool.name === 'finish') : this.offeredTools();
+    const pendingMsg: Array<Message> = pendingPictures.length > 0
+      ? [{ role: 'user', content: this.buildPictureBlocks(pendingPictures) }]
+      : [];
+    const fitted = fitHistoryToBudget([...this.messageHistory, ...pendingMsg], tools, this.runner.contextWindowTokens);
+    const targetUrl = `data:${image.mediaType};base64,${image.data}`;
+    for (const msg of fitted.history) {
+      if (!carriesPicture(msg) || !Array.isArray(msg.content)) continue;
+      for (const block of msg.content) {
+        if (block.type !== 'image_url') continue;
+        const blockKey = this.blockShotKeys.get(block);
+        if (image.shotKey && blockKey) {
+          if (blockKey === image.shotKey) return true;
+        } else if (block.image_url.url === targetUrl) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private async executeToolCall(toolCall: ToolCall, reasoning = '', availableTools?: Array<string>, pendingPictures: Array<ImageContent> = []): Promise<ToolCallOutcome> {
     const started = Date.now();
     try {
-      return await this.executeToolCallInner(toolCall, reasoning, availableTools, started);
+      return await this.executeToolCallInner(toolCall, reasoning, availableTools, started, pendingPictures);
     } finally {
       this.telemetry.recordStepLatency(Date.now() - started);
     }
   }
 
-  private async executeToolCallInner(toolCall: ToolCall, reasoning: string, availableTools: Array<string> | undefined, started: number): Promise<ToolCallOutcome> {
+  private async executeToolCallInner(toolCall: ToolCall, reasoning: string, availableTools: Array<string> | undefined, started: number, pendingPictures: Array<ImageContent>): Promise<ToolCallOutcome> {
     const name = toolCall.function.name;
     this.step += 1;
     const parsedArgs = parseToolArguments(toolCall.function.arguments);
     if (!parsedArgs.ok) {
-      this.roundHadFailure = true;
       const errText = `Error: invalid JSON arguments for ${name} (${parsedArgs.error}). Call ${name} again with valid JSON.`;
       this.log.event('tool', 'Agent', `${name} - failed: ${errText.slice(0, 160)}`, {
         step: this.step,
@@ -862,7 +876,6 @@ export class TarkMCPClient {
       picture?: { width: number; height: number; mediaType: string };
     }
     const logStep = (ok: boolean, text: string, extra?: StepLogExtra) => {
-      if (!ok) this.roundHadFailure = true;
       const meta: JsonObject = {
         step: this.step,
         tool: name,
@@ -925,7 +938,12 @@ export class TarkMCPClient {
     const action = mapToolToAction(name, args);
     const consumedReasoning = Boolean(action && reasoning);
     if (action) {
-      this.runner.recordEntry(agentResponseEntry(this.step, String(args.reason || ''), action, JSON.stringify(toolCall), reasoning));
+      const entry = agentResponseEntry(this.step, String(args.reason || ''), action, JSON.stringify(toolCall), reasoning);
+      if (entry.type === 'agent_response') {
+        if (this.resolvedModel) entry.resolvedModel = this.resolvedModel;
+        if (toolCall.id) entry.callId = toolCall.id;
+      }
+      this.runner.recordEntry(entry);
     }
     const livePhase = phasePreview(String(args.reason || reasoning || sentence));
     if (livePhase) this.setPhase(livePhase);
@@ -958,7 +976,17 @@ export class TarkMCPClient {
 
     if (!this.isRunning) return { done: false, interrupted: true, consumedReasoning, content: result.text || NOT_RUN_TEXT, image: result.image };
 
-    const resultText = result.text || '';
+    let resultText = result.text || '';
+    let attachedImage = result.image;
+    if (
+      name === 'take_screenshot'
+      && attachedImage
+      && resultText.startsWith(SAME_PICTURE_NOTE)
+      && this.hasLiveMatchingPicture(attachedImage, pendingPictures)
+    ) {
+      attachedImage = undefined;
+      resultText = `${SAME_PICTURE_NOTE} Already visible in the screenshot above, so it was not re-attached.${resultText.slice(SAME_PICTURE_NOTE.length)}`;
+    }
     const ok = !result.isError;
     const afterTabId = this.runtime.tabs.activeTabId ?? this.runtime.tabs.ownerTabId;
     const afterInfo = afterTabId ? await this.runtime.browser.tabInfo(afterTabId).catch(() => null) : null;
@@ -979,13 +1007,17 @@ export class TarkMCPClient {
     } else {
 
       const label = preElementLabel ? elementRowLabel(preElementLabel) : (result.label || '');
-      this.runner.recordEntry(executionResultEntry(this.step, ok, summarizeToolResult(resultText), undefined, label || undefined));
+      const row = executionResultEntry(this.step, ok, summarizeToolResult(resultText), undefined, label || undefined);
+      if (result.image && row.type === 'execution_result') {
+        const { imageId, imageWidth, imageHeight } = result.image;
+        Object.assign(row, { imageId, imageWidth, imageHeight });
+      }
+      this.runner.recordEntry(row);
     }
-    if (result.image) this.sawPicture = true;
 
     if (resultText.startsWith('TASK_COMPLETE:')) {
       await this.onTaskComplete(resultText.slice('TASK_COMPLETE:'.length).trim(), table, result.outcome, files);
-      return { done: true, consumedReasoning, content: resultText, image: result.image, table };
+      return { done: true, consumedReasoning, content: resultText, image: attachedImage, table };
     }
 
     this.runner.noteRunData?.({ records: this.records, pageUrl });
@@ -1000,7 +1032,7 @@ export class TarkMCPClient {
     }
     const content = guard.hint ? `${resultText}\n${guard.hint}` : resultText;
     const pageChanged = name !== 'save_data' && (afterTabId !== tabId || (Boolean(pageUrl) && Boolean(urlBefore) && pageUrl !== urlBefore));
-    return { done: false, failed: !ok, pageChanged, reflect: guard.reflect, stall: guard.stall, consumedReasoning, content, image: result.image, table: result.table };
+    return { done: false, failed: !ok, pageChanged, reflect: guard.reflect, stall: guard.stall, consumedReasoning, content, image: attachedImage, table: result.table };
   }
 
   private saveData(args: JsonObject): ToolResult {

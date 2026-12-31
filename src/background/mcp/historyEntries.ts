@@ -16,12 +16,20 @@ export function mapToolToAction(name: string, args: JsonObject | null): JsonObje
       if (a.element_id !== undefined && a.element_id !== null) out.element_id = a.element_id;
       return out;
     }
+    case 'query_table': {
+      const out: JsonObject = { action: 'query_table' };
+      if (a.source === 'saved' || a.source === 'page') out.source = a.source;
+      if (typeof a.table === 'number' && Number.isInteger(a.table) && a.table >= 1) out.table = a.table;
+      if (typeof a.group_by === 'string' && a.group_by.trim()) out.group_by = a.group_by;
+      return out;
+    }
     case 'get_page_elements':
       return { action: 'get_page_elements' };
     case 'find':
       return { action: 'find_elements', query: a.query };
     case 'click': {
-      const out: JsonObject = a.x !== undefined && a.y !== undefined
+      const hasCoords = a.x !== undefined && a.x !== null && a.y !== undefined && a.y !== null;
+      const out: JsonObject = hasCoords
         ? { action: 'click', x: a.x, y: a.y }
         : { action: 'click', element_id: a.element_id };
       if (a.button === 'right') out.button = 'right';
@@ -29,7 +37,7 @@ export function mapToolToAction(name: string, args: JsonObject | null): JsonObje
       return out;
     }
     case 'hover':
-      return a.x !== undefined && a.y !== undefined
+      return a.x !== undefined && a.x !== null && a.y !== undefined && a.y !== null
         ? { action: 'hover', x: a.x, y: a.y }
         : { action: 'hover', element_id: a.element_id };
     case 'take_screenshot':
@@ -46,9 +54,10 @@ export function mapToolToAction(name: string, args: JsonObject | null): JsonObje
         ? { action: 'press_key', key: a.key, modifiers: a.modifiers }
         : { action: 'press_key', key: a.key };
     case 'scroll': {
+      const hasCoords = a.x !== undefined && a.x !== null && a.y !== undefined && a.y !== null;
       const out: JsonObject = a.element_id !== undefined && a.element_id !== null
         ? { action: 'scroll', direction: a.direction, element_id: a.element_id }
-        : a.x !== undefined && a.y !== undefined
+        : hasCoords
           ? { action: 'scroll', direction: a.direction, x: a.x, y: a.y }
           : { action: 'scroll', direction: a.direction };
       if ((a.direction === 'up' || a.direction === 'down') && typeof a.pages === 'number' && Number.isInteger(a.pages) && a.pages > 1) {

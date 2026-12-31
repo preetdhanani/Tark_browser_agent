@@ -52,6 +52,7 @@ export interface ExecResult {
   securityRefusal?: boolean;
   stale?: boolean;
   obscuredBy?: string;
+  loadTimedOut?: boolean;
 }
 
 export interface BrowserPort {

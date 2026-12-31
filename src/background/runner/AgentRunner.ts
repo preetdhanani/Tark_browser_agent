@@ -1,6 +1,8 @@
+import { read } from '../../shared/archive/database.ts';
 
 
-import { Storage } from '../../shared/storage.ts';
+import { ArchiveWriter, pictureData } from './archiveWriter.ts';
+import { Storage, archive } from '../../shared/storage.ts';
 import type { SavedSession } from '../../shared/storage.ts';
 import { isJsonObject } from '../../shared/json.ts';
 import type { JsonObject, JsonValue } from '../../shared/json.ts';
@@ -111,6 +113,7 @@ export interface AgentRunnerState {
   effortProfile: EffortProfile | null;
   runStats: RunStats | null;
   chatId: string;
+  archiveWarning?: string;
   context: ContextState;
   paused?: boolean;
   resumed?: boolean;
@@ -183,6 +186,15 @@ export class AgentRunner {
   private runPageUrl = '';
 
   private chatSaver = new ChatSaver();
+  private archiveMode: 'legacy' | 'private' | 'local' = typeof indexedDB === 'undefined' ? 'legacy' : 'private';
+  private archiveWarning?: string;
+  private writer = new ArchiveWriter((id, message) => {
+    this.log.warn('AgentRunner', message);
+    if (this.chatId !== id) return;
+    this.archiveWarning = message;
+    this.stateVersion++;
+    this.onStateChangeCb?.(this.getState());
+  });
 
   public tarkGroupIds = new Map<number, number>();
   public sessionTabs = new Set<number>();
@@ -250,8 +262,14 @@ export class AgentRunner {
   }
 
 
-  getScreenshot(imageId: string): Promise<{ data: string; mediaType: string } | null> {
-    return this.mcpClient ? this.mcpClient.getScreenshot(imageId) : Promise.resolve(null);
+  async getScreenshot(imageId: string): Promise<{ data: string; mediaType: string } | null> {
+    const id = this.chatId;
+    const live = await this.mcpClient?.getScreenshot(imageId);
+    if (live) return live;
+    if (this.archiveMode !== 'local') return null;
+    await this.writer.pending;
+    const blob = await Storage.getPicture(id, imageId);
+    return blob && id === this.chatId ? pictureData(blob) : null;
   }
 
   set activeTabId(tabId: number | null) {
@@ -593,9 +611,10 @@ export class AgentRunner {
 
   recordEntry(entry: HistoryEntry): void {
     this.dirty = true;
+    if (entry.type === 'user_goal' && this.runModel) Object.assign(entry, this.runModel);
     this.history.push(entry);
     this.stepCount = stepCountOf(this.history);
-    this.notifyStateChange();
+    this.notifyStateChange(undefined, entry);
   }
 
 
@@ -952,6 +971,7 @@ export class AgentRunner {
     if (this.status !== 'running' && this.status !== 'paused') return false;
     this.runtime.control.abortStep('user_stop');
     this.mcpClient?.stop();
+    this.mcpClient?.releaseTranscript?.();
     this.releasePendingConfirms();
     this.dirty = true;
 
@@ -991,7 +1011,7 @@ export class AgentRunner {
     this.snapshots.discard();
     this.meta = new SessionRunnerMeta(next);
     this.snapshots = new RunSnapshotStore(next);
-    this.snapshots.save(this.runSnapshot(), true);
+    if (this.archiveMode !== 'private') this.snapshots.save(this.runSnapshot(), true);
     void this.persistState();
     AgentRunner.dropStoredState(previous);
   }
@@ -1007,6 +1027,7 @@ export class AgentRunner {
     this.dirty = true;
 
     this.chatGeneration += 1;
+    this.archiveWarning = undefined;
     this.lastCall = null;
     this.peakCallTokens = 0;
     this.runStats = null;
@@ -1053,6 +1074,7 @@ export class AgentRunner {
       effortProfile: this.effortProfile,
       runStats: this.runStats,
       chatId: this.chatId,
+      archiveWarning: this.archiveWarning,
       context: this.contextState()
     };
   }
@@ -1068,13 +1090,18 @@ export class AgentRunner {
     await this.restorePromise;
     const busy = () => this.status === 'running' || this.status === 'paused' || this.taskClaimed || this.compacting;
     if (busy()) return { success: false, error: 'Stop the task before you open another chat.' };
+    if (this.archiveMode === 'private') return { success: false, error: 'History is unavailable in private tabs.' };
+    await this.writer.pending;
+    const generation = this.chatGeneration;
     const saved = await Storage.getChat(String(chatId || ''));
+    if (this.disposed || generation !== this.chatGeneration) return { success: false, error: 'The current chat changed while opening history.' };
     if (!saved || !Array.isArray(saved.history)) return { success: false, error: 'That chat is no longer saved.' };
     if (busy()) return { success: false, error: 'Stop the task before you open another chat.' };
 
 
     this.releasePendingConfirms();
     this.chatGeneration += 1;
+    this.archiveWarning = undefined;
     this.mcpClient = null;
     this.pendingApproval = null;
     this.pendingConfirm = null;
@@ -1105,7 +1132,7 @@ export class AgentRunner {
     this.runModel = saved.model || saved.provider ? { provider: saved.provider || '', model: saved.model || '' } : null;
     this.runRecords = [];
     this.runPageUrl = '';
-    this.history = fitSnapshot({ ...this.runSnapshot(), history }).history;
+    this.history = history;
     this.planSteps = planSteps;
     this.currentTask = saved.task || '';
     this.currentPhase = '';
@@ -1334,13 +1361,18 @@ export class AgentRunner {
     return groupIdForWindow(this.groupContext(), windowId);
   }
 
-  private notifyStateChange(extra?: StateChangePatch) {
+  private notifyStateChange(extra?: StateChangePatch, entry?: HistoryEntry) {
     this.stateVersion++;
     const resting = this.status !== 'running' || this.pendingApproval !== null;
-    this.snapshots.save(this.runSnapshot(), resting);
+    if (this.archiveMode !== 'private') this.snapshots.save(this.runSnapshot(), resting);
 
 
-    this.chatSaver.save(() => this.savedChat(), resting);
+    if (this.archiveMode === 'legacy') this.chatSaver.save(() => this.savedChat(), resting);
+    if (this.archiveMode === 'local' && (entry || resting)) {
+      const chat = this.savedChat();
+      const imageId = entry && 'imageId' in entry ? entry.imageId : undefined;
+      if (chat) this.writer.enqueue(chat, imageId, imageId ? this.mcpClient?.getScreenshot(imageId) : undefined);
+    }
     if (this.onStateChangeCb) {
       this.onStateChangeCb({ ...this.getState(), ...extra });
     }
@@ -1351,6 +1383,7 @@ export class AgentRunner {
       status: this.status,
       task: this.currentTask,
       history: this.history,
+      historyCount: this.history.length,
       planSteps: this.planSteps,
       stepCount: this.stepCount,
       pauseReason: this.pauseReason,
@@ -1371,14 +1404,15 @@ export class AgentRunner {
   private savedChat(): SavedSession | null {
     if (!this.history.some((row) => row.type === 'user_goal')) return null;
     const live = this.status === 'running' || this.status === 'paused';
-    const fitted = fitSnapshot({ ...this.runSnapshot(), records: [] }, CHAT_MAX_CHARS);
+    const history = this.archiveMode === 'local' ? this.history.slice()
+      : fitSnapshot({ ...this.runSnapshot(), records: [] }, CHAT_MAX_CHARS).history;
     const session: SavedSession = {
       id: this.chatId,
       task: this.chatTitle || this.currentTask,
       timestamp: new Date().toLocaleString(),
       model: this.runModel?.model || '',
       provider: this.runModel?.provider || '',
-      history: fitted.history,
+      history,
       planSteps: this.planSteps,
       status: this.status,
       savedAt: Date.now(),
@@ -1446,8 +1480,31 @@ export class AgentRunner {
 
 
     try {
+      if (typeof indexedDB !== 'undefined') {
+        const tab = await getTab(this.ownerTabId);
+        if (tab?.incognito !== false) return;
+        this.archiveMode = 'local';
+      }
       const kept = await this.snapshots.read();
       if (kept) {
+        if (kept.chatId && this.archiveMode === 'local') {
+          const db = await archive();
+          if (await read(db.transaction('metadata').objectStore('metadata').get(['deleted', kept.chatId]))) {
+            await this.snapshots.clear();
+            return;
+          }
+          const saved = await Storage.getChat(kept.chatId);
+          if (saved?.history) {
+            const full = saved.history.filter(isHistoryEntry);
+            const missing = (kept.historyCount ?? kept.history.length) - full.length;
+            if (missing <= 0) {
+              kept.history = full;
+              if (saved.status === 'idle' || saved.status === 'error' || saved.status === 'stopped') kept.status = saved.status;
+            } else if (missing <= kept.history.length) {
+              kept.history = full.concat(kept.history.slice(-missing));
+            }
+          }
+        }
         const run = restoredRun(kept);
         this.status = run.status;
         this.currentTask = run.task || '';
@@ -1468,11 +1525,14 @@ export class AgentRunner {
           this.log.info('AgentRunner', `[RUN_RESTORED] The worker restarted during the run on tab [${this.ownerTabId}]; its steps are kept and the run is marked interrupted.`);
           this.snapshots.save(this.runSnapshot(), true);
 
-          this.chatSaver.save(() => this.savedChat(), true);
+          if (this.archiveMode === 'legacy') this.chatSaver.save(() => this.savedChat(), true);
+          const chat = this.savedChat();
+          if (chat && this.archiveMode === 'local') this.writer.enqueue(chat);
         }
       }
     } catch (error) {
-      this.log.debug('AgentRunner', 'Snapshot restore skipped', error);
+      this.archiveWarning = 'Could not restore the last chat. ' + String(error);
+      this.log.warn('AgentRunner', this.archiveWarning);
     }
     try {
       const saved = await this.meta.read();

@@ -80,6 +80,9 @@ export const MASKS_CHANGED_MESSAGE =
 export const WRONG_SHAPE_MESSAGE =
   'Error: the page was captured at an unexpected shape, so a coordinate in the picture would not line up with the page. Take a new screenshot.';
 
+export const VIEWPORT_RESIZED_MESSAGE =
+  'Error: the viewport resized while taking the screenshot. Take a new screenshot.';
+
 async function askContentScript(
   tabId: number,
   message: JsonObject,
@@ -339,6 +342,16 @@ export async function captureScreenshot(tabId: number, deps: ScreenshotDeps): Pr
 
     checkAborted();
     if (deps.page.verifyUi && (await deps.page.verifyUi(tabId)) !== true) throw new ScreenshotError(MASKS_CHANGED_MESSAGE);
+
+    const settledProbe = await deps.page.probe(tabId);
+    checkAborted();
+    if (
+      settledProbe.width !== probe.width
+      || settledProbe.height !== probe.height
+      || settledProbe.devicePixelRatio !== probe.devicePixelRatio
+    ) {
+      throw new ScreenshotError(VIEWPORT_RESIZED_MESSAGE);
+    }
 
     return {
       base64: shot.base64,

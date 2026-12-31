@@ -8,6 +8,8 @@ import { collectLinks, linksBlock } from './pageLinks.ts';
 import type { PageLink } from './pageLinks.ts';
 import { computeFieldKind, MASKED_FIELD_KINDS } from './perception.ts';
 import { REDACTED_MARKER } from './screenshotPrivacy.ts';
+import { executeTableQuery } from './tableExtract.ts';
+import type { TableActionResultData } from './tableExtract.ts';
 import { isJsonObject } from '../shared/json.ts';
 import type { JsonObject, JsonValue } from '../shared/json.ts';
 
@@ -50,7 +52,7 @@ export interface ExecuteActionResult {
   submitted?: boolean;
   message?: string;
   error?: string;
-  result?: ReadPageResultData | ScrollActionResult | FindResultData;
+  result?: ReadPageResultData | ScrollActionResult | FindResultData | TableActionResultData;
 }
 
 export interface ActionPayload {
@@ -74,6 +76,15 @@ export interface ActionPayload {
   quietMs?: JsonValue;
   delta?: JsonValue;
   to?: JsonValue;
+  source?: JsonValue;
+  table?: JsonValue;
+  columns?: JsonValue;
+  filter?: JsonValue;
+  group_by?: JsonValue;
+  aggregate?: JsonValue;
+  sort_by?: JsonValue;
+  sort_dir?: JsonValue;
+  limit?: JsonValue;
 }
 
 export interface ActionExecutionContext {
@@ -371,9 +382,17 @@ export function doType(
   context: ActionExecutionContext,
   mode: 'replace' | 'append' | 'insert' = 'replace'
 ): TypeResult {
-  const el = context.resolveElement(elementId);
+  const doc = context.doc || (typeof document !== 'undefined' ? document : null);
+  const focused = elementId === '' ? doc?.activeElement ?? null : null;
+  const focusedSelect = focused && (focused.tagName || '').toUpperCase() === 'SELECT' ? focused : null;
+  const el = elementId === '' ? focusedSelect : context.resolveElement(elementId);
   if (!el) {
-    return { success: false, error: `Element [${elementId}] no longer resolvable in DOM.` };
+    return {
+      success: false,
+      error: elementId === ''
+        ? 'No focused dropdown in DOM to type into.'
+        : `Element [${elementId}] no longer resolvable in DOM.`
+    };
   }
   const masked = maskedRefusalFor(el);
   if (masked) {
@@ -452,11 +471,12 @@ export function doType(
 
   const typeLabel = context.describeElement(el);
   const len = String(text).length;
+  const targetDesc = elementId === '' ? 'the focused dropdown' : `element [${elementId}]`;
   return {
     success: true,
     label: typeLabel,
     submitted: !!submit,
-    message: `Typed ${len} ${len === 1 ? 'character' : 'characters'} into element [${elementId}]${typeLabel ? ` ("${typeLabel}")` : ''}`
+    message: `Typed ${len} ${len === 1 ? 'character' : 'characters'} into ${targetDesc}${typeLabel ? ` ("${typeLabel}")` : ''}`
   };
 }
 
@@ -570,6 +590,8 @@ export async function execute(
         result: { pageText: part.text, links: linkLines, note: part.note, part: part.number, parts: part.count, hidesLines: source.hidesLines },
       };
     }
+    case 'query_table':
+      return executeTableQuery(actionPayload, doc, win);
     case 'find_element': {
       const query = typeof actionPayload.query === 'string' ? actionPayload.query.trim() : '';
       if (!query) {

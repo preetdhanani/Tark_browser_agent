@@ -60,6 +60,15 @@ export function resolveElementWithStatus(
       error: `Document navigated (expected ${expectedDocId}, got ${currentDocId}).`
     };
   }
+  const numericId = Number(id);
+  const entry = Number.isFinite(numericId) ? map.get(numericId) : undefined;
+  if (!entry) {
+    return {
+      success: false,
+      stale: true,
+      error: `Element [${id}] is not in the current element list. Call get_page_elements or find to get valid element IDs.`
+    };
+  }
   const el = getElementFromMap(map, id, doc);
   if (!el) {
     return {

@@ -47,16 +47,19 @@ export function sensitiveActionDecision(input: {
   return {};
 }
 
-export function coordinateClickRefusal(args: JsonObject): string | null {
+export function coordinateClickRefusal(args: JsonObject, tool: 'click' | 'hover' = 'click'): string | null {
   const hasX = args?.x !== undefined && args?.x !== null;
   const hasY = args?.y !== undefined && args?.y !== null;
   const hasId = args?.element_id !== undefined && args?.element_id !== null;
+  if (hasId && (hasX || hasY)) {
+    return `Error: ${tool} accepts either element_id OR x and y, never both. Pass only element_id (from get_page_elements or find), or only x and y (from take_screenshot).`;
+  }
   if (hasId) return null;
   if (hasX && hasY) return null;
   if (hasX || hasY) {
-    return 'Error: a coordinate click needs both x and y. Give both, or use element_id from get_page_elements or find.';
+    return `Error: a coordinate ${tool} needs both x and y. Give both, or use element_id from get_page_elements or find.`;
   }
-  return 'Error: click needs either an element_id from get_page_elements or find, or both x and y read off a take_screenshot picture.';
+  return `Error: ${tool} needs either an element_id from get_page_elements or find, or both x and y read off a take_screenshot picture.`;
 }
 
 export function botCheckRefusal(elementId: JsonValue | undefined, label: string): string {

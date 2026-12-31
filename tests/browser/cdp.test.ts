@@ -330,3 +330,37 @@ test('CDPManager: detach logs unexpected errors and ignores benign detach errors
   await cdp.detach(101);
   assert.equal(warns.length, 1);
 });
+
+test('CDPManager: waitForYellowBarSettle waits for multi-step shrink to stabilize and settles after background tab attach', async () => {
+  let step = 0;
+  const heights = [800, 780, 764, 764, 764];
+  const fc = fakeChrome({
+    debugger: {
+      commands: {
+        'Emulation.setFocusEmulationEnabled': {},
+        'Page.enable': {}
+      }
+    },
+    tabs: {
+      list: [
+        { id: 101, url: 'https://example.com', windowId: 1, active: false },
+        { id: 102, url: 'https://example.com/2', windowId: 1, active: true }
+      ]
+    },
+    scripting: {
+      executeScript: () => {
+        const val = heights[Math.min(step, heights.length - 1)];
+        step += 1;
+        return [{ result: val }];
+      }
+    }
+  });
+  (globalThis as any).chrome = fc.chrome;
+
+  const manager = new CDPManager({ clockSleep: async () => {} });
+  await manager.attach(101);
+  assert.equal(step, 0, 'background tab skips yellow bar settle');
+
+  await manager.attach(102);
+  assert.ok(step >= 4, `active tab must still run yellow bar settle and wait until height stabilizes (reads: ${step})`);
+});

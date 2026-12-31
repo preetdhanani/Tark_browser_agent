@@ -1,3 +1,4 @@
+import { isJsonObject } from '../shared/json.ts';
 
 import { isGeminiStreamCut } from './boot/rejections.ts';
 import { lastRuntimeError, isValidWebTab, isDisposableTab } from './browser/tabs.ts';
@@ -9,7 +10,7 @@ import type { EffortLevel } from './llm/effort.ts';
 import type { LlmSettings } from './llm/types.ts';
 import { getEffectiveContextWindow, DEFAULT_CONTEXT_WINDOW } from './llm/models.ts';
 import { timeoutMsOf } from './llm/settings.ts';
-import { BUILTIN_PROVIDER_IDS } from '../shared/storage.ts';
+import { archive, BUILTIN_PROVIDER_IDS, Storage } from '../shared/storage.ts';
 import { Logger } from '../shared/logger.ts';
 import { BUILD_STAMP } from '../shared/build.ts';
 import { cdp } from './browser/cdp.ts';
@@ -95,6 +96,38 @@ interface PendingChildTab {
 }
 
 const sessions = new Map<number, BackgroundSession>();
+const chatOperations = new Set<string>();
+
+if (typeof chrome !== 'undefined') {
+  chrome.runtime?.onInstalled?.addListener(() => {
+    void (async () => {
+      try {
+        await archive();
+      } catch (error) {
+        Logger.error('Background', 'Could not open history', error);
+      }
+    })();
+  });
+}
+
+async function deleteChat(id: string): Promise<void> {
+  const all = [...new Set(sessions.values())];
+  await Promise.all(all.map(s => s.engine.restorePromise));
+  const owner = all.find(s => s.engine.chatId === id)?.engine;
+  if (owner && !owner.claimForTask().success) throw new Error('Stop the task before deleting this chat.');
+  try {
+    await Storage.deleteSession(id);
+    if (owner?.chatId === id) owner.clearHistory();
+    const snapshots = await chrome.storage.session.get(null);
+    const keys = Object.keys(snapshots).filter(key => key.startsWith('sf:run:') && isJsonObject(snapshots[key]) && snapshots[key].chatId === id);
+    if (keys.length) await chrome.storage.session.remove(keys);
+    const channel = new BroadcastChannel('tark-history');
+    channel.postMessage(id);
+    channel.close();
+  } finally {
+    owner?.releaseTaskClaim();
+  }
+}
 const pendingChildTabs = new Map<number, PendingChildTab>();
 
 function settlePendingChild(tabId: number, result: number | null): void {
@@ -742,6 +775,7 @@ function routeMessage(
     'CLEAR_HISTORY',
     'GET_SCREENSHOT',
     'COMPACT_CHAT',
+    'DELETE_CHAT',
     'LOAD_CHAT'
   ]);
 
@@ -865,14 +899,33 @@ function routeMessage(
       return true;
     }
 
-    if (action === 'LOAD_CHAT') {
+    if (action === 'LOAD_CHAT' || action === 'DELETE_CHAT') {
       const chatId = String(payload?.sessionId || '');
+      if (!chatId || chatOperations.has(chatId)) {
+        sendResponse({ success: false, error: 'Chat unavailable or busy. Try again.' });
+        return true;
+      }
+      if (action === 'DELETE_CHAT') {
+        chatOperations.add(chatId);
+        void (async () => {
+          try {
+            await deleteChat(chatId);
+            sendResponse({ success: true });
+          } catch (error) {
+            sendResponse({ success: false, error: errorText(error) });
+          } finally {
+            chatOperations.delete(chatId);
+          }
+        })();
+        return true;
+      }
       const holder = [...new Set(sessions.values())].find((other) => other !== session && other.engine.chatId === chatId && other.engine.history.length > 0);
       if (holder) {
         sendResponse({ success: false, error: 'This chat is open in another tab. Start a new chat there first, or keep working on it in that tab.' });
         return true;
       }
-      runner.loadChat(chatId).then(sendResponse, (error: unknown) => sendResponse({ success: false, error: errorText(error) }));
+      chatOperations.add(chatId);
+      runner.loadChat(chatId).finally(() => chatOperations.delete(chatId)).then(sendResponse, (error: unknown) => sendResponse({ success: false, error: errorText(error) }));
       return true;
     }
   }

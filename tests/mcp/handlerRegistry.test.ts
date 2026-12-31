@@ -83,6 +83,7 @@ function stubContext(): ToolHandlerContext {
     handlePendingChildTab: notCalled,
     observed: notCalled,
     pagePreview: notCalled,
+    savedRecords: notCalled,
   };
 }
 

@@ -27,7 +27,9 @@ const HERE = 'https://frame.work/de/en';
 test('a same-site link gives its path and query, a link to this page gives nothing', () => {
   assert.equal(computeHrefPath('/de/en/laptop16', HERE), '/de/en/laptop16');
   assert.equal(computeHrefPath('https://frame.work/de/en/products/x?sku=1#top', HERE), '/de/en/products/x?sku=1');
-  assert.equal(computeHrefPath('#main', HERE), undefined, 'an anchor on this page');
+  assert.equal(computeHrefPath('#main', HERE), '#main', 'a named anchor on this page');
+  assert.equal(computeHrefPath('/de/en#panel', HERE), '#panel', 'a same-page path with a named anchor');
+  assert.equal(computeHrefPath('#', HERE), undefined, 'a bare hash on this page');
   assert.equal(computeHrefPath('/de/en', HERE), undefined, 'the page itself');
   assert.equal(computeHrefPath('', HERE), undefined);
   assert.equal(computeHrefPath(`/${'a'.repeat(200)}`, HERE)!.length, HREF_PATH_LIMIT, 'a long path is cut');
@@ -63,6 +65,7 @@ test('a click on a same-site link that left the tab where it was says so, with t
   const note = linkNotOpenedNote('[33] a "Configure now" (href="/de/en/laptop16") [off-screen]');
   assert.match(note, /did not open its page \(\/de\/en\/laptop16\)/);
   assert.match(note, /cookie or consent banner/);
+  assert.equal(linkNotOpenedNote('[12] a "Details" (href="#section")'), '', 'an in-page hash anchor does not warn that a new page did not open');
   assert.equal(linkNotOpenedNote('[6] button[button] "Warenkorb (0)"'), '', 'a button is not a link: nothing to say');
   assert.equal(linkNotOpenedNote('[7] a "Docs" (domain="docs.example.com")'), '', 'an off-site link has no path');
   assert.equal(linkNotOpenedNote(''), '');

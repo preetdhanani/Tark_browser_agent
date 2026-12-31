@@ -465,3 +465,96 @@ test('press_key select_all reporting selection changed counts as progress withou
   assert.equal(r2.hint, null);
   assert.equal(t.stepsSinceProgress, 0);
 });
+
+test('large >=300-char dropdown/drawer toggle loop with "The view changed a lot:" triggers Hint (toggle loop), preserves visitedScrolls once active, and NOW ON: clears recentMutatingByTab', () => {
+  const t = new ProgressTracker();
+  const ctx = { url: 'https://shop.test/catalog', tabId: 1 };
+  const largePayload = 'Category A Category B Category C '.repeat(12).trim();
+  assert.ok(largePayload.length >= 300);
+
+  const openRes = `Clicked element [8]: open menu\nObservation: focus moved to "button"; text in view changed (+"${largePayload}"); scroll unchanged; url unchanged\nThe view changed a lot: a fresh screenshot of it is attached.`;
+  const closeRes = `Clicked element [8]: close menu\nObservation: focus still on "button"; text in view changed (-"${largePayload}"); scroll unchanged; url unchanged\nThe view changed a lot: a fresh screenshot of it is attached.`;
+
+  const c1 = t.record('click', { element_id: 8, reason: 'open drawer' }, openRes, ctx);
+  assert.equal(c1.hint, null);
+  assert.equal(t.stepsSinceProgress, 0);
+
+  const c2 = t.record('click', { element_id: 8, reason: 'close drawer' }, closeRes, ctx);
+  assert.equal(c2.hint, null);
+  assert.equal(t.stepsSinceProgress, 0);
+
+  // Record visited scroll positions before toggle loop triggers
+  t.record('scroll', { direction: 'down', pages: 2 }, 'Scrolled the page down 1200px, now at 1200 of 10000px.', ctx);
+  t.record('scroll', { direction: 'down', pages: 2 }, 'Scrolled the page down 1200px, now at 2400 of 10000px.', ctx);
+
+  const c3 = t.record('click', { element_id: 8, reason: 'open drawer again' }, openRes, ctx);
+  assert.match(c3.hint || '', /Hint \(toggle loop\)/);
+  assert.equal(t.stepsSinceProgress, 1);
+
+  const c4 = t.record('click', { element_id: 8, reason: 'close drawer again' }, closeRes, ctx);
+  assert.match(c4.hint || '', /Hint \(toggle loop\)/);
+  assert.equal(t.stepsSinceProgress, 2);
+
+  // visitedScrolls must be preserved once isToggleLoop is true
+  const rev1 = t.record('scroll', { direction: 'up', pages: 1 }, 'Scrolled the page up 600px, now at 1800 of 10000px.', ctx);
+  assert.equal(rev1.hint, null);
+  const rev2 = t.record('scroll', { direction: 'up', pages: 1 }, 'Scrolled the page up 600px, now at 1200 of 10000px.', ctx);
+  assert.match(rev2.hint || '', /Hint \(repeated scroll\)/);
+
+  // NOW ON: click clears recentMutatingByTab even before ctx.url changes
+  const navT = new ProgressTracker();
+  navT.record('click', { element_id: 8, reason: 'open menu' }, openRes, ctx);
+  const navRes = 'Clicked element [8]: navigate\nObservation: url changed\nNOW ON: https://shop.test/next';
+  const nav = navT.record('click', { element_id: 8, reason: 'follow link' }, navRes, ctx);
+  assert.equal(nav.hint, null);
+  assert.equal(navT.stepsSinceProgress, 0);
+
+  const postNavOpen = navT.record('click', { element_id: 8, reason: 'reopen after nav' }, openRes, ctx);
+  assert.equal(postNavOpen.hint, null);
+  assert.equal(navT.stepsSinceProgress, 0);
+});
+
+test('non-regression: pagination Next, Load more, and 3-slide carousel with "The view changed a lot:" keep hint null and stepsSinceProgress 0', () => {
+  const ctx = { url: 'https://list.test/items', tabId: 1 };
+
+  // 1. Pagination Next (+"Row 11..." -"Row 1..." + "The view changed a lot:") clears visitedScrolls
+  const pag = new ProgressTracker();
+  pag.record('scroll', { direction: 'down', pages: 2 }, 'Scrolled the page down 1200px, now at 1200 of 5000px.', ctx);
+  pag.record('scroll', { direction: 'down', pages: 2 }, 'Scrolled the page down 1200px, now at 2400 of 5000px.', ctx);
+  for (let page = 1; page <= 4; page++) {
+    const nextRow = page * 10 + 1;
+    const prevRow = (page - 1) * 10 + 1;
+    const res = `Clicked element [20]: next page\nObservation: text in view changed (+"Row ${nextRow}..." -"Row ${prevRow}..."); scroll unchanged; url unchanged\nThe view changed a lot: a fresh screenshot of it is attached.`;
+    const note = pag.record('click', { element_id: 20 }, res, ctx);
+    assert.equal(note.hint, null);
+    assert.equal(pag.stepsSinceProgress, 0);
+  }
+  const postPagScroll = pag.record('scroll', { direction: 'down', pages: 2 }, 'Scrolled the page down 1200px, now at 1200 of 5000px.', ctx);
+  assert.equal(postPagScroll.hint, null);
+  assert.equal(pag.stepsSinceProgress, 0);
+
+  // 2. Load more (+"Item 11..." + "The view changed a lot:")
+  const loadMore = new ProgressTracker();
+  for (let batch = 1; batch <= 4; batch++) {
+    const itemNum = batch * 10 + 1;
+    const res = `Clicked element [21]: load more\nObservation: text in view changed (+"Item ${itemNum}..."); scroll unchanged; url unchanged\nThe view changed a lot: a fresh screenshot of it is attached.`;
+    const note = loadMore.record('click', { element_id: 21 }, res, ctx);
+    assert.equal(note.hint, null);
+    assert.equal(loadMore.stepsSinceProgress, 0);
+  }
+
+  // 3. 3-slide carousel (S1->S2->S3->S1 + "The view changed a lot:")
+  const carousel = new ProgressTracker();
+  const transitions = [
+    ['S1', 'S2'],
+    ['S2', 'S3'],
+    ['S3', 'S1'],
+    ['S1', 'S2'],
+  ];
+  for (const [fromSlide, toSlide] of transitions) {
+    const res = `Clicked element [22]: next slide\nObservation: text in view changed (+"${toSlide}" -"${fromSlide}"); scroll unchanged; url unchanged\nThe view changed a lot: a fresh screenshot of it is attached.`;
+    const note = carousel.record('click', { element_id: 22 }, res, ctx);
+    assert.equal(note.hint, null);
+    assert.equal(carousel.stepsSinceProgress, 0);
+  }
+});

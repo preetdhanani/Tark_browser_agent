@@ -1,3 +1,6 @@
+import { openArchive, read, write } from './archive/database.ts';
+import { save, load, recent, remove } from './archive/chats.ts';
+import type { Attachment } from './archive/chats.ts';
 import { DEFAULT_NVIDIA_LLM_TIMEOUT_MS, endpointHostOf, endpointOriginOf, insecureHttpKeyError, isLoopbackHost } from '../background/llm/settings.ts';
 import { isJsonObject } from './json.ts';
 import type { JsonObject, JsonValue } from './json.ts';
@@ -47,7 +50,7 @@ export const BUILTIN_PROVIDER_IDS: ReadonlyArray<string> = ['openrouter', 'agent
 
 export const MAX_CUSTOM_PROVIDERS = 20;
 
-export const DEFAULT_CONTEXT_WINDOW = 128_000;
+export { DEFAULT_CONTEXT_WINDOW } from './tokens.ts';
 
 export interface Settings {
   provider: string;
@@ -67,7 +70,6 @@ export interface Settings {
   theme: string;
   systemInstructions: string;
   effortDefault?: 'auto' | 'off' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
-  effortAdaptive?: boolean;
   autoApprove?: boolean;
   modelTier?: 'auto' | 'small' | 'large';
   screenshots: boolean;
@@ -98,6 +100,7 @@ export function normalizeResearch(raw: unknown): ResearchSettings {
 export const screenshotsAlwaysOn = true;
 
 export interface SavedSession {
+  bytes?: number;
   id: string;
   task?: string;
   timestamp?: string;
@@ -170,7 +173,7 @@ function isSavedSessionSummary(value: unknown): value is SavedSessionSummary {
   return isJsonObject(value) && typeof value.id === 'string' && hasValidSessionFields(value);
 }
 
-function isSavedSession(value: unknown): value is SavedSession {
+function isSavedSession(value: LocalStorageItems[string]): value is SavedSession {
   return isJsonObject(value)
     && typeof value.id === 'string'
     && hasValidSessionFields(value)
@@ -213,6 +216,60 @@ function localRemove(keys: Array<string>): Promise<void> {
       resolve();
     });
   });
+}
+
+let migration: Promise<void> | undefined;
+async function migrateChats(db: IDBDatabase): Promise<void> {
+  const marker = 'local-v1';
+  if (await read(db.transaction('metadata').objectStore('metadata').get(marker))) return;
+  const area = localArea();
+  if (!area) throw new Error('Chrome local storage unavailable.');
+  const source = await localGet([CHAT_INDEX_KEY, LEGACY_SESSIONS_KEY]);
+  const index = source['sf:chats'];
+  const ids = (Array.isArray(index) ? index : []).filter(isSavedSessionSummary).map(s => chatKey(s.id));
+  const keys = area.getKeys ? (await area.getKeys()).filter(key => key.startsWith('sf:chat:')) : ids;
+  const legacy = source.saved_sessions;
+  const chats = new Map<string, SavedSession>();
+  const collect = (chat: LocalStorageItems[string], key?: string) => {
+    if (isSavedSession(chat) && chat.id && (!key || chatKey(chat.id) === key)
+      && chat.history?.every(row => isJsonObject(row) && typeof row.type === 'string')) {
+      if (key || !chats.has(chat.id)) chats.set(chat.id, chat);
+    } else {
+      console.warn('Tark left an unreadable chat in Chrome local storage.');
+    }
+  };
+  if (Array.isArray(legacy)) for (const chat of legacy) collect(chat);
+  for (const key of new Set([...ids, ...keys])) collect((await localGet([key]))[key], key);
+  let order = chats.size;
+  for (const chat of chats.values()) {
+    await save(db, { ...chat, savedAt: chat.savedAt ?? order-- }, undefined, true);
+    const copy = await load(db, chat.id);
+    if (!copy && !await read(db.transaction('metadata').objectStore('metadata').get(['deleted', chat.id]))) {
+      throw new Error('Could not verify local chat migration.');
+    }
+  }
+  await write(db, async tx => { tx.objectStore('metadata').put(true, marker); });
+}
+
+export async function archive(): Promise<IDBDatabase> {
+  const db = await openArchive();
+  const ready = migration ??= migrateChats(db);
+  try {
+    await ready;
+  } catch (error) {
+    if (migration === ready) migration = undefined;
+    throw error;
+  }
+  return db;
+}
+
+async function removeLegacyChat(id: string): Promise<void> {
+  const source = await localGet([CHAT_INDEX_KEY, LEGACY_SESSIONS_KEY]);
+  const updated: LocalStorageItems = {};
+  if (Array.isArray(source.saved_sessions)) updated.saved_sessions = source.saved_sessions.filter(s => s?.id !== id);
+  if (Array.isArray(source['sf:chats'])) updated['sf:chats'] = source['sf:chats'].filter(s => s?.id !== id);
+  if (Object.keys(updated).length) await localSet(updated);
+  await localRemove([chatKey(id)]);
 }
 
 async function chatIndex(): Promise<Array<SavedSessionSummary>> {
@@ -307,7 +364,6 @@ export const DEFAULT_SETTINGS: Settings = {
   theme: 'system',
   systemInstructions: 'You are Tark, an autonomous web browsing AI agent. Your goal is to help the user complete tasks on the web efficiently and accurately.',
   effortDefault: 'medium',
-  effortAdaptive: true,
   autoApprove: true,
   modelTier: 'auto',
   screenshots: true,
@@ -513,6 +569,7 @@ async function readSettingsUnlocked(): Promise<Settings> {
   Reflect.deleteProperty(settings, 'showElementBadges');
   Reflect.deleteProperty(settings, 'allowExecuteJs');
   Reflect.deleteProperty(settings, 'allowInsecureHttp');
+  Reflect.deleteProperty(settings, 'effortAdaptive');
   return settings;
 }
 
@@ -682,19 +739,33 @@ export const Storage = {
     return next;
   },
 
-  async getSessions(): Promise<Array<SavedSessionSummary>> {
+  async getSessions(limit = Infinity): Promise<Array<SavedSessionSummary>> {
+    if (typeof indexedDB !== 'undefined') return recent(await archive(), limit);
     return serialized(() => chatIndex());
   },
 
   async getChat(id: string): Promise<SavedSession | null> {
     if (!id) return null;
+    if (typeof indexedDB !== 'undefined') {
+      const chat = await load(await archive(), id);
+      if (chat && !isSavedSession(chat)) throw new Error('Invalid saved chat.');
+      return chat;
+    }
     await serialized(() => chatIndex());
     const res = await localGet([chatKey(id)]);
     const chat = res[chatKey(id)];
     return isSavedSession(chat) && chat.id === id ? chat : null;
   },
 
-  async saveChat(chat: SavedSession): Promise<void> {
+  async getPicture(id: string, imageId: string): Promise<Blob | null> {
+    const blob = await read<unknown>((await archive()).transaction('images').objectStore('images').get([id, imageId]));
+    if (blob === undefined) return null;
+    if (!(blob instanceof Blob)) throw new Error('Invalid saved screenshot.');
+    return blob;
+  },
+
+  async saveChat(chat: SavedSession, picture?: Attachment): Promise<void> {
+    if (typeof indexedDB !== 'undefined') return save(await archive(), chat, picture);
     if (!chat || typeof chat.id !== 'string' || !chat.id) return;
     await serialized(async () => {
       const index = await chatIndex();
@@ -709,6 +780,12 @@ export const Storage = {
 
   async deleteSession(sessionId: string): Promise<Array<SavedSessionSummary>> {
     return serialized(async () => {
+      if (typeof indexedDB !== 'undefined') {
+        const db = await archive();
+        await remove(db, sessionId);
+        await removeLegacyChat(sessionId);
+        return recent(db, MAX_SAVED_CHATS);
+      }
       const index = await chatIndex();
       const updated = index.filter((s) => s.id !== sessionId);
       await localSet({ [CHAT_INDEX_KEY]: updated });

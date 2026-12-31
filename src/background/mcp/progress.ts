@@ -28,7 +28,7 @@ export const REFLECTION_THRESHOLD = 4;
 export const REPEAT_AT = 2;
 export const COORDINATE_GRID = 24;
 
-const READ_TOOLS = new Set(['read_page', 'get_page_elements', 'find', 'take_screenshot', 'web_search', 'fetch_url', 'list_tabs']);
+const READ_TOOLS = new Set(['read_page', 'query_table', 'get_page_elements', 'find', 'take_screenshot', 'web_search', 'fetch_url', 'list_tabs']);
 
 const TAB_TOOLS = new Set(['open_tab', 'switch_tab', 'close_tab']);
 
@@ -104,6 +104,8 @@ export function repeatHint(tool: string, times: number): string {
     case 'get_page_elements':
     case 'find':
       return `${head} You got the same text again. Read another part with read_page {part}, read one element with element_id, or search the page with find.`;
+    case 'query_table':
+      return `${head} You got the same table result again. Adjust filter, group_by, columns, or table index, or use read_page instead.`;
     case 'web_search':
       return `${head} Search with other words, or read one of the results with fetch_url.`;
     case 'fetch_url':
@@ -267,6 +269,9 @@ export class ProgressTracker {
     if (tool === 'read_page' && normalizedElementId(args.element_id) === undefined) {
       return place(`${tabScope}page ${ctx.url || ''} part ${Number(args.part) || 1}`);
     }
+    if (tool === 'query_table' && verdict === 'progress' && !/^No data tables or grids found/.test(text)) {
+      return place(`${tabScope}table ${ctx.url || ''} ${stepKey(tool, args)}`);
+    }
     if (tool === 'get_page_elements' && verdict === 'progress' && Boolean(text.trim()) && text.trim() !== '(no interactive elements found)') {
       return place(`${tabScope}elements ${ctx.url || ''}`);
     }
@@ -403,8 +408,9 @@ export class ProgressTracker {
     } else if (!READ_TOOLS.has(tool) && !TAB_TOOLS.has(tool) && tool !== 'wait' && verdict === 'progress' && !/^(?:Error|Refused):/.test(text)) {
       const acted = this.actedKeysByTab.get(tabScope) ?? new Set<string>();
       const majorViewChange = /(^|\n)(The view changed a lot:|NOW ON:)/.test(text);
+      const navigatedView = /(^|\n)NOW ON:/.test(text);
       const isDismissKey = tool === 'press_key' && /^(?:escape|esc|tab)$/i.test(String(args?.key ?? '').trim());
-      if (majorViewChange) {
+      if (navigatedView) {
         this.recentMutatingByTab.delete(tabScope);
       } else {
         const obs = observationClause(text);

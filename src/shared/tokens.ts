@@ -55,10 +55,12 @@ export function parseTokenCount(text: string): number | null {
   return Number.isFinite(value) && value > 0 ? value : null;
 }
 
+export const DEFAULT_CONTEXT_WINDOW = 128_000;
+
 export function formatTokens(n: number): string {
   const v = Math.max(0, Math.round(Number(n) || 0));
-  if (v >= 1024 && v % 1_048_576 === 0) return `${v / 1_048_576}M`;
-  if (v >= 1024 && v % 1024 === 0 && v < 1_048_576) return `${v / 1024}K`;
+  if (v >= 1_048_576 && v % 1_048_576 === 0) return `${v / 1_048_576}M`;
+  if (v >= 1024 && v % 1024 === 0 && v % 1000 !== 0 && v < 1_048_576) return `${v / 1024}K`;
   if (v >= 1_000_000) return `${trimmed(v / 1_000_000)}M`;
   if (v >= 1000) return `${trimmed(v / 1000)}K`;
   return String(v);

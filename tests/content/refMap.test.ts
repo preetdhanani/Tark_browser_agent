@@ -53,7 +53,10 @@ test('an id that is not in the map does not resolve', () => {
   const map: ElementMap = new Map();
   const result = resolveElementWithStatus(map, 3, 'doc-1', 'doc-1', fakeDoc());
   assert.equal(result.success, false);
+  assert.equal(result.stale, true);
   assert.match(result.error || '', /Element \[3\]/);
+  assert.match(result.error || '', /not in the current element list/);
+  assert.doesNotMatch(result.error || '', /no longer attached/);
 });
 
 test('an element that was removed from the page does not resolve, and says so', () => {

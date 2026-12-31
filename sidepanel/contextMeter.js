@@ -1,6 +1,6 @@
 
 
-import { formatTokens } from '../src/shared/tokens.ts';
+import { DEFAULT_CONTEXT_WINDOW, formatTokens } from '../src/shared/tokens.ts';
 
 
 export const WINDOW_SOURCE_TEXT = {
@@ -11,7 +11,7 @@ export const WINDOW_SOURCE_TEXT = {
 };
 
 
-export const CHAIN_NOTE = 'Earlier answers of this chat are sent with each new request.';
+export const CHAIN_NOTE = 'Earlier answers of this chat are sent with each new request. Tables, saved records, and files carry over; finished runs drop their raw tool trace and screenshots.';
 
 
 export const WARN_AT = 70;
@@ -46,7 +46,7 @@ export function levelOf(pct) {
 
 export function meterView(context, { busy = false, model = '', pending = false } = {}) {
   const c = context || {};
-  const windowTokens = Number(c.window) > 0 ? Number(c.window) : 262_144;
+  const windowTokens = Number(c.window) > 0 ? Number(c.window) : DEFAULT_CONTEXT_WINDOW;
   const used = Math.max(0, Number(c.used) || 0);
   const pct = percentOf(used, windowTokens);
   const level = levelOf(pct);
@@ -106,6 +106,7 @@ function esc(value) {
 
 export function contextCardHtml(view) {
   const width = view.pct > 0 ? Math.max(view.pct, 1.5) : 0;
+  const usageLabel = view.live ? 'This chat · live run' : view.used > 0 ? 'This chat · next request' : 'This chat';
   const summarized = view.summarizedTurns > 0
     ? ` ${view.summarizedTurns} earlier turn${view.summarizedTurns === 1 ? ' is' : 's are'} sent as a summary.`
     : '';
@@ -122,7 +123,7 @@ export function contextCardHtml(view) {
     </div>
     <div class="ctx-usage">
       <div class="ctx-usage-row">
-        <span class="ctx-usage-label">This chat</span>
+        <span class="ctx-usage-label">${usageLabel}</span>
         <span class="ctx-usage-value">${esc(view.usedText)} of ${esc(view.windowText)} · ${esc(view.pctText)}</span>
       </div>
       <div class="ctx-bar" role="progressbar" aria-label="Context used by this chat" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(view.pct)}">
@@ -145,6 +146,6 @@ export function contextWindowHint(window, provider) {
     : '';
   const fallback = provider === 'ollama'
     ? 'Empty uses what Ollama reports for the model. For Ollama this number is also num_ctx, the window Ollama is started with.'
-    : "Empty uses the provider's number, else 256K.";
+    : `Empty uses the provider's number, else ${formatTokens(DEFAULT_CONTEXT_WINDOW)}.`;
   return `${now}Takes 200000, 200K or 1M. ${fallback}`;
 }

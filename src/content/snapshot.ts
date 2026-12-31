@@ -144,13 +144,25 @@ function hasControl(label: Element): label is HTMLLabelElement {
   return (label.tagName || '').toLowerCase() === 'label' && 'control' in label;
 }
 
-function labeledControl(label: Element, doc: Scope): Element | null {
+function lookupById(node: Scope | Node | null | undefined, id: string): Element | null {
+  if (!node || !('getElementById' in node) || typeof node.getElementById !== 'function') return null;
+  return node.getElementById(id);
+}
+
+export function labeledControl(label: Element, doc?: Scope | null): Element | null {
+  if (!label || (label.tagName || '').toLowerCase() !== 'label') return null;
   const control = hasControl(label) ? label.control : null;
   if (control && control.nodeType === 1) return control;
-  const forId = label.getAttribute('for');
-  if (forId && typeof doc.getElementById === 'function') {
-    const byFor = doc.getElementById(forId);
-    if (byFor) return byFor;
+  const forId = typeof label.getAttribute === 'function' ? label.getAttribute('for') : null;
+  if (forId) {
+    const byDoc = lookupById(doc, forId);
+    if (byDoc) return byDoc;
+    const root = typeof label.getRootNode === 'function' ? label.getRootNode() : null;
+    const byRoot = lookupById(root, forId);
+    if (byRoot) return byRoot;
+    const ownerDoc = label.ownerDocument || (typeof document !== 'undefined' ? document : null);
+    const byOwner = lookupById(ownerDoc, forId);
+    if (byOwner) return byOwner;
   }
   if (typeof label.querySelector === 'function') {
     try {

@@ -2,10 +2,10 @@ import { takeSnapshot } from '../browser/snapshot.ts';
 import { TOP_FRAME, chromeFramePort } from '../browser/frames.ts';
 import type { FramePort } from '../browser/frames.ts';
 import { raceTimeout } from '../timing.ts';
-import { executeAction, LOAD_COMPLETE_MAX_MS, SETTLE_QUIET_MAX_MS, tabGoneText } from '../browser/execute.ts';
+import { executeAction, LOAD_COMPLETE_MAX_MS, SETTLE_QUIET_MAX_MS, stillLoadingNote, tabGoneText } from '../browser/execute.ts';
 import { describeRestrictedUrl } from '../browser/tabs.ts';
 import { cdp } from '../browser/cdp.ts';
-import { captureScreenshot, ScreenshotError, chromePagePort } from '../browser/screenshot.ts';
+import { captureScreenshot, ScreenshotError, VIEWPORT_RESIZED_MESSAGE, chromePagePort } from '../browser/screenshot.ts';
 import type { ScreenshotDeps } from '../browser/screenshot.ts';
 import { makeFrame } from '../browser/screenshotFrame.ts';
 import type { CoordinateFrame } from '../browser/screenshotFrame.ts';
@@ -173,7 +173,7 @@ export class TarkMCPServer {
   private visionUnavailable = false;
   private screenshotDeps: ((tabId: number) => ScreenshotDeps) | null = null;
   private framePort: FramePort = chromeFramePort();
-  private mintedImages = 0;
+
   private images = new Map<string, { data: string; mediaType: string; tabId: number }>();
   private pinnedImageId: string | null = null;
   private researchFetch: typeof fetch | null = null;
@@ -183,6 +183,8 @@ export class TarkMCPServer {
   private lastShotKey = new Map<number, string>();
   private lastObservedTextHash = new Map<number, string>();
   private docIds = new Map<number, string>();
+  private staleDocIds = new Map<number, string>();
+  private recordsProvider: (() => Array<JsonObject>) | null = null;
 
   setRuntime(runtime: RunRuntime) {
     this.runtime = runtime;
@@ -194,6 +196,10 @@ export class TarkMCPServer {
 
   setScreenshotDeps(factory: ((tabId: number) => ScreenshotDeps) | null) {
     this.screenshotDeps = factory;
+  }
+
+  setRecordsProvider(provider: (() => Array<JsonObject>) | null) {
+    this.recordsProvider = provider;
   }
 
   frameFor(tabId: number): CoordinateFrame | null {
@@ -248,7 +254,7 @@ export class TarkMCPServer {
       Logger[level]('MCP Server', `The security gate could not read the risk facts of element [${String(elementId)}] (${why}), so it judged the action on the element line alone.`);
     try {
       const payload: JsonObject = { element_id: elementId };
-      const docId = this.docIds.get(tabId);
+      const docId = this.docIds.get(tabId) ?? this.staleDocIds.get(tabId);
       if (docId) payload.docId = docId;
       const response = await new Promise<ElementSecurityResponse | null>((resolve) => {
         const timer = setTimeout(() => resolve(null), 3000);
@@ -419,6 +425,7 @@ export class TarkMCPServer {
       tabInScope: (tabId, rt) => this.tabInScope(tabId, rt),
       elementLines: this.elementLines,
       docIds: this.docIds,
+      staleDocIds: this.staleDocIds,
       lastTyped: this.lastTyped,
       lastTextHash: this.lastTextHash,
       focusSecurity: (tabId) => this.focusSecurity(tabId),
@@ -435,6 +442,7 @@ export class TarkMCPServer {
       handlePendingChildTab: (tabId, rt, message) => this.handlePendingChildTab(tabId, rt, message),
       observed: (tabId, text, exec, attachScreenshot) => this.observed(tabId, text, exec, attachScreenshot),
       pagePreview: (targetTabId, signal) => this.pagePreview(targetTabId, signal),
+      savedRecords: () => (this.recordsProvider ? this.recordsProvider() : []),
     };
     return ctx;
   }
@@ -460,12 +468,19 @@ export class TarkMCPServer {
 
   private clearPageCache(tabId: number): void {
     this.elementLines.delete(tabId);
+    const prevDocId = this.docIds.get(tabId);
     this.docIds.delete(tabId);
+    if (prevDocId) {
+      this.staleDocIds.set(tabId, prevDocId);
+    } else if (!this.staleDocIds.has(tabId)) {
+      this.staleDocIds.set(tabId, 'navigated');
+    }
     this.frames.delete(tabId);
   }
 
   private dropTabState(tabId: number): void {
     this.clearPageCache(tabId);
+    this.staleDocIds.delete(tabId);
     this.lastTyped.delete(tabId);
     this.lastTextHash.delete(tabId);
     this.lastShotKey.delete(tabId);
@@ -487,7 +502,16 @@ export class TarkMCPServer {
       child.cancel?.();
       return null;
     }
-    await rt.browser.waitForTabComplete(childTabId, LOAD_COMPLETE_MAX_MS, { requireNonBlankUrl: true, signal: rt.control.stepSignal?.() }).catch(() => undefined);
+    let loadTimedOut = false;
+    try {
+      await rt.browser.waitForTabComplete(childTabId, LOAD_COMPLETE_MAX_MS, {
+        requireNonBlankUrl: true,
+        signal: rt.control.stepSignal?.(),
+        throwOnTimeout: true
+      });
+    } catch {
+      if (!rt.control.stepSignal?.()?.aborted) loadTimedOut = true;
+    }
     await rt.browser.waitDomQuiet(childTabId, 300, SETTLE_QUIET_MAX_MS).catch(() => undefined);
     const childInfo = await rt.browser.tabInfo(childTabId).catch(() => null);
     if (!childInfo || !(await this.tabInScope(childTabId, rt))) {
@@ -503,8 +527,9 @@ export class TarkMCPServer {
     const sprawlNote = openCount >= 3
       ? `\nNote: ${openCount} tabs are now open in this Tark group. Close finished temporary tabs with close_tab, or reuse one temporary tab with navigate.`
       : '';
+    const loadingNote = stillLoadingNote(loadTimedOut);
     const out: ToolOutcome = {
-      text: `${message}\nOpened new tab [${childTabId}] (${url}) and switched active tab to [${childTabId}] (previous tab [${tabId}] is still open).\nTitle:\n${title}${arrived}${dialogs}${sprawlNote}\n${OBSERVATION_PREFIX} switched to new tab [${childTabId}] (${url})`
+      text: `${message}${loadingNote}\nOpened new tab [${childTabId}] (${url}) and switched active tab to [${childTabId}] (previous tab [${tabId}] is still open).\nTitle:\n${title}${arrived}${dialogs}${sprawlNote}\n${OBSERVATION_PREFIX} switched to new tab [${childTabId}] (${url})`
     };
     return await this.attachFreshScreenshot(childTabId, out, '\nA fresh screenshot of this tab is attached.', this.backgroundTabNote(childTabId));
   }
@@ -520,12 +545,13 @@ export class TarkMCPServer {
   ): Promise<ToolOutcome> {
     const childOut = await this.handlePendingChildTab(tabId, rt, message);
     if (childOut) return childOut;
+    const loadingNote = stillLoadingNote(exec?.loadTimedOut);
     if (exec?.effect === 'url_changed') {
       this.clearPageCache(tabId);
       const arrived = await this.arrivedPageText(tabId, rt);
-      return await this.observed(tabId, `${message}${arrived}`, exec, true, forceScreenshot);
+      return await this.observed(tabId, `${message}${loadingNote}${arrived}`, exec, true, forceScreenshot);
     }
-    return await this.observed(tabId, `${message}${noNavNote}`, exec, attachScreenshot, forceScreenshot);
+    return await this.observed(tabId, `${message}${loadingNote}${noNavNote}`, exec, attachScreenshot, forceScreenshot);
   }
 
   private async research(name: string, args: JsonObject): Promise<ToolOutcome> {
@@ -607,6 +633,31 @@ export class TarkMCPServer {
     ]);
   }
 
+  private async waitForViewportSettle(tabId: number, signal?: AbortSignal): Promise<void> {
+    const clock = this.runtime?.clock;
+    if (!clock) return;
+    let prev: { width: number; height: number; devicePixelRatio: number };
+    try {
+      prev = await this.screenshotDepsFor(tabId, signal).page.probe(tabId);
+    } catch {
+      return;
+    }
+    for (let attempt = 0; attempt < 5; attempt++) {
+      if (signal?.aborted) return;
+      await clock.sleep(80, signal).catch(() => undefined);
+      if (signal?.aborted) return;
+      try {
+        const next = await this.screenshotDepsFor(tabId, signal).page.probe(tabId);
+        if (next.width === prev.width && next.height === prev.height && next.devicePixelRatio === prev.devicePixelRatio) {
+          return;
+        }
+        prev = next;
+      } catch {
+        return;
+      }
+    }
+  }
+
   private async takeScreenshot(tabId: number, signal?: AbortSignal): Promise<ToolOutcome> {
     if (this.visionUnavailable) {
       return {
@@ -615,7 +666,17 @@ export class TarkMCPServer {
       };
     }
     try {
-      const shot = await captureScreenshot(tabId, this.screenshotDepsFor(tabId, signal));
+      let shot;
+      try {
+        shot = await captureScreenshot(tabId, this.screenshotDepsFor(tabId, signal));
+      } catch (error) {
+        if (error instanceof ScreenshotError && error.message === VIEWPORT_RESIZED_MESSAGE && !signal?.aborted) {
+          await this.waitForViewportSettle(tabId, signal);
+          shot = await captureScreenshot(tabId, this.screenshotDepsFor(tabId, signal));
+        } else {
+          throw error;
+        }
+      }
       const rt = this.runtime;
       const tabInfo = rt ? await rt.browser.tabInfo(tabId) : null;
       const tempFrame = makeFrame(
@@ -635,8 +696,7 @@ export class TarkMCPServer {
       const samePicture = shotKey !== null && this.lastShotKey.get(tabId) === shotKey;
       if (shotKey) this.lastShotKey.set(tabId, shotKey);
       else this.lastShotKey.delete(tabId);
-      this.mintedImages += 1;
-      const imageId = `shot-${Date.now().toString(36)}-${this.mintedImages}`;
+      const imageId = `shot-${crypto.randomUUID()}`;
       this.images.set(imageId, { data: shot.base64, mediaType: shot.mediaType, tabId });
       this.pruneImages();
       const how = this.coordinateSpace === 'per-mille'
@@ -652,6 +712,7 @@ export class TarkMCPServer {
         tabId,
       };
       if (tempFrame.url) image.url = tempFrame.url;
+      if (shotKey) image.shotKey = shotKey;
       return {
         text: `${samePicture ? `${SAME_PICTURE_NOTE} ` : ''}Captured the visible page (${shot.imageWidth}x${shot.imageHeight}, ${shot.mediaType}). ${how}`,
         image,
@@ -687,6 +748,7 @@ export class TarkMCPServer {
       if (backgroundNote) result.text += backgroundNote;
       return result;
     }
+    await this.waitForViewportSettle(tabId);
     const shot = await this.takeScreenshot(tabId);
     if (shot.image && !shot.isError && (forceScreenshot || !shot.text.startsWith(SAME_PICTURE_NOTE))) {
       result.image = shot.image;
@@ -742,7 +804,7 @@ export class TarkMCPServer {
       });
       const safeTitle = untrustedTitle(snapshot.url || '', snapshot.title || 'Untitled');
       const head = `\n\nNOW ON: ${snapshot.url || ''}\nTitle:\n${safeTitle}`;
-      return `${head}\nPAGE TEXT (no need to call read_page for the start of this page):\n${wrapUntrusted(sourceOf(snapshot.url || ''), snapshot.pageText || '(page has no text)')}`;
+      return `${head}\nPAGE TEXT PREVIEW (plain text start only; call read_page for full text, frames, and link URLs, or get_page_elements/find for clickable IDs):\n${wrapUntrusted(sourceOf(snapshot.url || ''), snapshot.pageText || '(page has no text)')}`;
     } catch {
       return '';
     }
@@ -754,7 +816,9 @@ export class TarkMCPServer {
     rt: RunRuntime
   ): Promise<RunActionOutcome> {
     const settings = await Promise.resolve(rt.settings?.()).catch(() => null);
-    const docId = this.docIds.get(tabId);
+    const activeDocId = this.docIds.get(tabId);
+    const staleDocId = activeDocId ? undefined : this.staleDocIds.get(tabId);
+    const docId = activeDocId ?? staleDocId;
     const outcome: ExecResult = await executeAction(tabId, action, {
       runRuntime: rt,
       docId,
@@ -763,7 +827,10 @@ export class TarkMCPServer {
       frames: this.framePort
     });
     if (outcome.success) return { ok: true, result: { text: '' }, exec: outcome };
-    const why = outcome.error || outcome.message || 'the action did not go through';
+    const rawWhy = outcome.error || outcome.message || 'the action did not go through';
+    const why = staleDocId && action.element_id !== undefined && action.element_id !== null && !/Document navigated/i.test(rawWhy)
+      ? `Document navigated; element [${String(action.element_id)}] is from before navigation. Call get_page_elements or find on the current page.`
+      : rawWhy;
     Logger.info('MCP Server', `Tool action "${String(action.action)}" failed: ${why}`);
     const hint = /is covered by/i.test(why) && this.lastTyped.has(tabId)
       ? ' You just typed into a field: to submit it, call type again with submit=true (it presses Enter) instead of clicking.'

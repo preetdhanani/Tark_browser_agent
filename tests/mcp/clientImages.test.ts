@@ -25,6 +25,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { KEPT_PICTURES, TarkMCPClient, TRIMMED_PICTURE_TEXT, UNSEEN_PICTURE_TEXT, carriesPicture, looksLikeImageRejection, pictureBlocks, stripPictures, trimPictures } from '../../src/background/mcp/client.ts';
+import { SAME_PICTURE_NOTE } from '../../src/background/mcp/server.ts';
 import type { Message } from '../../src/background/mcp/client.ts';
 import type { RunRecorder } from '../../src/background/mcp/client.ts';
 import { cdp } from '../../src/background/browser/cdp.ts';
@@ -82,11 +83,12 @@ function twoToolCalls(first: { name: string; args?: JsonObject }, second: { name
   };
 }
 
-function makeRecorder() {
+function makeRecorder(contextWindowTokens?: number) {
   const history: Array<HistoryEntry> = [];
   const planSteps: Array<{ text: string; status: string }> = [];
   const statuses: Array<{ status: RunStatus; pauseReason?: string | null }> = [];
   const recorder: RunRecorder = {
+    contextWindowTokens,
     history,
     planSteps,
     autoApprovePlan: true,
@@ -135,6 +137,24 @@ function makeRuntime(): RunRuntime {
 }
 
 /** A capture path that answers with a picture of the given size, and nothing from Chrome. */
+function changingCapture(width = 1280, height = 720): (tabId: number) => ScreenshotDeps {
+  let seq = 0;
+  return () => ({
+    isTabInScope: async () => true,
+    sendCommand: async () => ({ data: jpeg(width, height) }),
+    page: {
+      tabUrl: async () => PAGE_URL,
+      probe: async () => ({ width, height, devicePixelRatio: 1, scrollX: 0, scrollY: 0, scale: 1 }),
+      signature: async () => {
+        seq += 1;
+        return { interactiveHash: 'a', textHash: `b-${seq}` };
+      },
+      hideUi: async () => true,
+      showUi: async () => {}
+    }
+  });
+}
+
 function fakeCapture(width = 1280, height = 720): (tabId: number) => ScreenshotDeps {
   return () => ({
     isTabInScope: async () => true,
@@ -158,6 +178,7 @@ function withClient(
     capture?: (tabId: number) => ScreenshotDeps;
     capabilities?: Array<string>;
     screenshots?: string;
+    contextWindowTokens?: number;
   }
 ) {
   clearVisionCache();
@@ -219,7 +240,7 @@ function withClient(
     }
     // The marker a test uses for "the provider refused this request".
     if (reply.__httpError) {
-      return new Response(JSON.stringify({ error: { message: reply.message } }), {
+      return new Response(JSON.stringify({ error: { message: reply.message, metadata: reply.metadata } }), {
         status: reply.status ?? 400,
         headers: { 'content-type': 'application/json' }
       });
@@ -229,14 +250,18 @@ function withClient(
   t.after(() => { globalThis.fetch = realFetch; });
 
   const runtime = makeRuntime();
-  const rec = makeRecorder();
+  const rec = makeRecorder(options.contextWindowTokens);
   const client = new TarkMCPClient(runtime, rec.recorder);
   client.setScreenshotDeps(options.capture ?? fakeCapture());
-  return { fc, site, client, rec, requests };
+  return { fc, site, client, rec, requests, runtime };
 }
 
 /** The messages of one request, as the provider received them. */
 const messagesOf = (request: { body: any }): Array<any> => request.body?.messages ?? [];
+
+function messageHistoryOf(client: TarkMCPClient): Array<Message> {
+  return (client as any).messageHistory;
+}
 
 // ---------------------------------------------------------------------------------------------
 // The message shape
@@ -244,6 +269,7 @@ const messagesOf = (request: { body: any }): Array<any> => request.body?.message
 
 test('the picture is in a user message after the tool block, never in the tool message', async (t) => {
   const { client, requests } = withClient(t, {
+    capture: changingCapture(),
     replies: [toolCall('take_screenshot'), toolCall('finish', { outcome: 'done', answer: 'It is there.' })]
   });
   await client.startTask('Look at the page');
@@ -269,6 +295,7 @@ test('with two tool calls in one round the block stays contiguous: assistant, to
   // This is the round that breaks an interleaved design. OpenAI-compatible servers validate that
   // the tool messages match the assistant's tool_calls array as one block.
   const { client, requests } = withClient(t, {
+    capture: changingCapture(),
     replies: [
       twoToolCalls({ name: 'take_screenshot' }, { name: 'read_page' }),
       toolCall('finish', { outcome: 'done', answer: 'done' })
@@ -285,6 +312,7 @@ test('with two tool calls in one round the block stays contiguous: assistant, to
 
 test('two pictures in one round travel in one user message, each with its own label', async (t) => {
   const { client, requests } = withClient(t, {
+    capture: changingCapture(),
     replies: [
       twoToolCalls({ name: 'take_screenshot' }, { name: 'take_screenshot' }),
       toolCall('finish', { outcome: 'done', answer: 'done' })
@@ -432,6 +460,144 @@ test('only an image error is read as a refusal, not every provider failure', () 
 // ---------------------------------------------------------------------------------------------
 // The provider refuses the picture
 // ---------------------------------------------------------------------------------------------
+
+test('a context overflow never resends a request that already lost its opening picture during fitting', async (t) => {
+  const { client, requests, rec } = withClient(t, {
+    contextWindowTokens: 8192,
+    replies: [
+      { __httpError: true, status: 400, message: 'maximum context length exceeded' },
+      toolCall('finish', { outcome: 'done', answer: 'unexpected retry' })
+    ]
+  });
+  await client.startTask('Look');
+
+  assert.equal(messagesOf(requests[0]).some(carriesPicture), false);
+  assert.equal(requests.length, 1, 'fitting already removed the only picture');
+  const failure = rec.history.find((entry) => entry.type === 'error');
+  assert.ok(failure);
+  assert.match(String(failure.content), /maximum context length exceeded/);
+  assert.match(String(failure.content), /larger context window/i);
+});
+
+test('a second context overflow ends the run with actionable guidance', async (t) => {
+  const { client, requests, rec } = withClient(t, {
+    contextWindowTokens: 128_000,
+    replies: [
+      { __httpError: true, status: 400, message: 'context length exceeded' },
+      { __httpError: true, status: 400, message: 'prompt is too long' }
+    ]
+  });
+  await client.startTask('Look');
+
+  assert.equal(requests.length, 2);
+  const failure = rec.history.find((entry) => entry.type === 'error');
+  assert.ok(failure);
+  assert.match(String(failure.content), /prompt is too long/);
+  assert.match(String(failure.content), /larger context window/i);
+});
+
+for (const contextWindowTokens of [128_000, 256_000, 1_000_000]) {
+  test(`a ${contextWindowTokens}-token window retries a context overflow once with a smaller request`, async (t) => {
+    const { client, requests, rec } = withClient(t, {
+      contextWindowTokens,
+      replies: [
+        { __httpError: true, status: 400, message: 'maximum context length exceeded' },
+        toolCall('finish', { outcome: 'done', answer: 'done' })
+      ]
+    });
+    await client.startTask('Look');
+
+    assert.equal(requests.length, 2);
+    assert.ok(messagesOf(requests[0]).some(carriesPicture));
+    assert.equal(messagesOf(requests[1]).some(carriesPicture), false);
+    assert.ok(JSON.stringify(requests[1].body).length < JSON.stringify(requests[0].body).length);
+    assert.ok(rec.history.some((entry) => entry.type === 'finish'));
+  });
+}
+
+const screeningOutage = 'content safety screening is temporarily unavailable';
+const routedOutage = JSON.stringify({ error: { message: screeningOutage } });
+
+for (const provider of ['nvidia', 'openrouter']) {
+  test(`${provider} image screening outage retries with page text and stays text-only for this run`, async (t) => {
+    const failure = provider === 'nvidia' ? { message: screeningOutage } : {
+      message: 'Provider returned error', metadata: { raw: routedOutage, previous_errors: [{ code: 429 }] }
+    };
+    const { client, requests, rec } = withClient(t, {
+      provider,
+      replies: [
+        { __httpError: true, status: 503, ...failure },
+        toolCall('get_page_elements'),
+        toolCall('finish', { outcome: 'done', answer: 'Items' })
+      ]
+    });
+    await client.startTask('Read the title');
+    assert.equal(requests.length, 3);
+    assert.ok(messagesOf(requests[0]).some(carriesPicture));
+    for (const request of requests.slice(1)) {
+      assert.equal(request.url, requests[0].url);
+      assert.equal(messagesOf(request).some(carriesPicture), false);
+      assert.match(JSON.stringify(request.body.messages), /Read the title/);
+      assert.match(JSON.stringify(request.body.messages), /Item 42/);
+      assert.doesNotMatch(JSON.stringify(request.body.messages), /Opening screenshot of the current screen is attached/);
+      assert.doesNotMatch(JSON.stringify(request.body.tools), /"name":"take_screenshot"/);
+    }
+    assert.ok(rec.history.some((entry) => entry.type === 'finish'));
+    assert.ok(rec.history.some((entry) => entry.type === 'user_goal' && entry.imageId));
+  });
+}
+
+test('a different 503 with an old screening outage keeps vision on retry', async (t) => {
+  const { client, requests } = withClient(t, {
+    replies: [
+      { __httpError: true, status: 503, message: 'Provider returned error', metadata: { raw: 'busy', previous_errors: [{ raw: routedOutage }] } },
+      toolCall('finish', { outcome: 'done', answer: 'OK' })
+    ]
+  });
+  await client.startTask('Read the title');
+  assert.equal(requests.length, 2);
+  assert.ok(messagesOf(requests[1]).some(carriesPicture));
+});
+
+test('a 503 on an already text-only request uses the normal retry budget', async (t) => {
+  const { client, requests, rec } = withClient(t, {
+    contextWindowTokens: 8192,
+    replies: Array.from({ length: 6 }, () => ({ __httpError: true, status: 503, message: screeningOutage }))
+  });
+  await client.startTask('Read the title');
+  assert.equal(requests.length, 5);
+  assert.ok(requests.every((request) => !messagesOf(request).some(carriesPicture)));
+  const failure = rec.history.find((entry) => entry.type === 'error');
+  assert.ok(failure);
+  assert.match(failure.content, /screening.*503/i);
+  assert.doesNotMatch(failure.content, /connection error|\{/i);
+});
+
+test('a screening refusal is never retried without the image', async (t) => {
+  const { client, requests } = withClient(t, {
+    replies: [{ __httpError: true, status: 403, message: 'Content rejected by safety screening', metadata: { raw: routedOutage } }]
+  });
+  await client.startTask('Read the title');
+  assert.equal(requests.length, 1);
+});
+
+test('the panel distinguishes a rate limit and insufficient balance from a network failure', async (t) => {
+  const { client, requests, rec, runtime } = withClient(t, {
+    replies: [
+      { __httpError: true, status: 429, message: 'Too many requests. Please try again later.' },
+      { __httpError: true, status: 403, message: 'Insufficient balance. (request id: abc)' }
+    ]
+  });
+  const phases: Array<string> = [];
+  runtime.emit.setPhase = (text) => { phases.push(text); };
+  await client.startTask('Read the title');
+  assert.equal(requests.length, 2);
+  assert.ok(phases.some((text) => /rate limit.*429.*retry/i.test(text)));
+  const failure = rec.history.find((entry) => entry.type === 'error');
+  assert.ok(failure);
+  assert.match(failure.content, /insufficient balance.*403/i);
+  assert.doesNotMatch(failure.content, /connection error|request id/i);
+});
 
 test('a provider that refuses the picture does not end the run: the round is retried without it', async (t) => {
   const { client, requests, rec } = withClient(t, {
@@ -589,4 +755,197 @@ test('beginTurn attaches the opening screenshot to user_goal without bytes, pins
     ? firstUser.content.filter((b: any) => b.type === 'text').map((b: any) => b.text).join('\n')
     : String(firstUser.content);
   assert.match(firstUserText, /Opening screenshot of the current screen is attached/);
+});
+
+test('a multi-round screenshot run keeps at most KEPT_PICTURES picture messages in the transcript', async (t) => {
+  const { client, requests, rec } = withClient(t, {
+    capture: changingCapture(),
+    replies: [
+      toolCall('take_screenshot', {}, 's1'),
+      toolCall('take_screenshot', {}, 's2'),
+      toolCall('take_screenshot', {}, 's3'),
+      toolCall('take_screenshot', {}, 's4'),
+      toolCall('finish', { outcome: 'done', answer: 'done' })
+    ]
+  });
+  const fetchBefore = globalThis.fetch;
+  let maxPictures = 0;
+  const seen: Array<number> = [];
+  globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const count = messageHistoryOf(client).filter(carriesPicture).length;
+    seen.push(count);
+    maxPictures = Math.max(maxPictures, count);
+    return fetchBefore(input, init);
+  };
+  await client.startTask('Look four times');
+  assert.ok(rec.history.filter((r) => r.type === 'execution_result' && r.imageId).length >= 4, 'four screenshots were taken');
+  assert.ok(seen.length >= 5, 'the transcript was observed through the run');
+  assert.ok(maxPictures <= KEPT_PICTURES, `at most ${KEPT_PICTURES} picture messages are kept (saw ${maxPictures})`);
+  assert.ok(messageHistoryOf(client).filter(carriesPicture).length <= KEPT_PICTURES);
+  assert.equal(requests.length, 5);
+});
+
+test('releaseTranscript empties the transcript but keeps stored screenshots for getScreenshot', async (t) => {
+  const { client, rec } = withClient(t, {
+    replies: [toolCall('take_screenshot', {}, 's1'), toolCall('finish', { outcome: 'done', answer: 'done' })]
+  });
+  await client.startTask('Look at the page');
+  let openingId = '';
+  const shotIds: Array<string> = [];
+  for (const row of rec.history) {
+    if (row.type === 'user_goal' && row.imageId) openingId = row.imageId;
+    if (row.type === 'execution_result' && row.imageId) shotIds.push(row.imageId);
+  }
+  assert.ok(openingId, 'the opening screenshot has an id');
+  assert.ok(shotIds.length >= 1, 'the tool screenshot has an id');
+  assert.ok(messageHistoryOf(client).length > 0, 'the run built a transcript');
+  client.releaseTranscript();
+  assert.equal(messageHistoryOf(client).length, 0, 'the transcript is empty');
+  assert.ok(await client.getScreenshot(openingId), 'the opening screenshot still resolves');
+  assert.ok(await client.getScreenshot(shotIds.at(-1) || ''), 'the recent screenshot still resolves');
+});
+
+test('a stop during an in-flight tool call does not repopulate the released transcript', async (t) => {
+  const base = fakeCapture()(101);
+  let captures = 0;
+  let markThirdStarted: () => void = () => {};
+  const thirdStarted = new Promise<void>((resolve) => { markThirdStarted = resolve; });
+  let releaseThird: () => void = () => {};
+  const gate = new Promise<void>((resolve) => { releaseThird = resolve; });
+  const capture = () => ({
+    ...base,
+    sendCommand: async () => {
+      captures += 1;
+      if (captures === 3) {
+        markThirdStarted();
+        await gate;
+      }
+      return { data: jpeg(1280, 720) };
+    }
+  });
+  const { client } = withClient(t, {
+    capture,
+    replies: [
+      twoToolCalls({ name: 'take_screenshot' }, { name: 'take_screenshot' }),
+      toolCall('finish', { outcome: 'done', answer: 'done' })
+    ]
+  });
+  const running = client.startTask('Look twice');
+  await thirdStarted;
+  assert.ok(messageHistoryOf(client).length > 0, 'the round is in flight with its transcript');
+  client.stop();
+  client.releaseTranscript();
+  assert.equal(messageHistoryOf(client).length, 0, 'the stop released the transcript');
+  releaseThird();
+  await running;
+  assert.equal(messageHistoryOf(client).length, 0, 'the interrupted round did not repopulate the transcript');
+});
+
+test('consecutive identical take_screenshot calls keep the live image without re-attaching or evicting an earlier distinct screenshot', async (t) => {
+  let phase: 'a' | 'b' = 'a';
+  let bCalls = 0;
+  const bytesA = jpeg(1280, 720);
+  const bytesB1 = jpeg(1024, 768);
+  const bytesB2 = jpeg(1024, 769);
+  const capture = (): ScreenshotDeps => ({
+    isTabInScope: async () => true,
+    sendCommand: async (_tabId, method) => {
+      if (phase === 'a') return { data: bytesA };
+      if (method === 'Page.captureScreenshot') bCalls += 1;
+      return { data: bCalls === 2 ? bytesB2 : bytesB1 };
+    },
+    page: {
+      tabUrl: async () => PAGE_URL,
+      probe: async () => (phase === 'a'
+        ? { width: 1280, height: 720, devicePixelRatio: 1, scrollX: 0, scrollY: 0, scale: 1 }
+        : { width: 1024, height: 768, devicePixelRatio: 1, scrollX: 0, scrollY: 0, scale: 1 }),
+      signature: async () => ({ interactiveHash: 'a', textHash: phase }),
+      hideUi: async () => true,
+      showUi: async () => {}
+    }
+  });
+
+  let callIndex = 0;
+  const { client, requests, rec } = withClient(t, {
+    capture,
+    replies: [
+      toolCall('take_screenshot', {}, 's1'),
+      toolCall('take_screenshot', {}, 's2'),
+      toolCall('take_screenshot', {}, 's3'),
+      toolCall('finish', { outcome: 'done', answer: 'done' })
+    ]
+  });
+  const fetchBefore = globalThis.fetch;
+  globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const res = await fetchBefore(input, init);
+    callIndex += 1;
+    if (callIndex === 1) phase = 'b';
+    return res;
+  };
+
+  await client.startTask('Compare two views without duplicating the second');
+
+  const finalMessages = messagesOf(requests.at(-1)!);
+  const toolMessages = finalMessages.filter((m) => m.role === 'tool');
+  assert.equal(toolMessages.length, 3);
+  assert.ok(String(toolMessages[1].content).startsWith(SAME_PICTURE_NOTE), 'second identical screenshot keeps SAME_PICTURE_NOTE prefix');
+  assert.ok(String(toolMessages[2].content).startsWith(SAME_PICTURE_NOTE), 'third identical screenshot keeps SAME_PICTURE_NOTE prefix');
+  assert.match(String(toolMessages[1].content), /not re-attached/i);
+  assert.match(String(toolMessages[2].content), /not re-attached/i);
+
+  const pictureMessages = finalMessages.filter(carriesPicture);
+  assert.equal(pictureMessages.length, KEPT_PICTURES, 'only the two distinct screenshots remain attached');
+  const imageUrls = pictureMessages.flatMap((m) =>
+    Array.isArray(m.content)
+      ? m.content.filter((b: any) => b.type === 'image_url').map((b: any) => String(b.image_url.url))
+      : []
+  );
+  assert.deepEqual(imageUrls, [
+    `data:image/jpeg;base64,${bytesA}`,
+    `data:image/jpeg;base64,${bytesB1}`
+  ], 'earlier distinct screenshot A is not evicted and B is not duplicated');
+  assert.ok(rec.history.filter((r) => r.type === 'execution_result' && r.imageId).length >= 3);
+});
+
+test('take_screenshot on an unchanged page re-attaches the image after the prior copy was evicted', async (t) => {
+  const { client, requests } = withClient(t, {
+    contextWindowTokens: 128_000,
+    replies: [
+      toolCall('read_page', {}, 'r1'),
+      { __httpError: true, status: 400, message: 'maximum context length exceeded' },
+      toolCall('take_screenshot', {}, 's1'),
+      toolCall('finish', { outcome: 'done', answer: 'done' })
+    ]
+  });
+  await client.startTask('Recover screenshot after overflow eviction');
+
+  assert.equal(requests.length, 4);
+  assert.equal(messagesOf(requests[2]).some(carriesPicture), false, 'overflow shrink evicted the opening picture');
+  assert.equal(messagesOf(requests[3]).some(carriesPicture), true, 'take_screenshot re-attached the picture even though the page did not change');
+});
+
+test('take_screenshot on an unchanged page re-attaches after stripPictures or trimPictures eviction', async (t) => {
+  const { client, requests } = withClient(t, {
+    replies: [
+      toolCall('take_screenshot', {}, 's1'),
+      toolCall('finish', { outcome: 'done', answer: 'done' })
+    ]
+  });
+  const fetchBefore = globalThis.fetch;
+  let count = 0;
+  globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const res = await fetchBefore(input, init);
+    count += 1;
+    if (count === 1) {
+      const history = messageHistoryOf(client);
+      const stripped = stripPictures(history);
+      history.splice(0, history.length, ...stripped);
+    }
+    return res;
+  };
+  await client.startTask('Re-attach after stripPictures');
+
+  assert.equal(requests.length, 2);
+  const lastRound = messagesOf(requests[1]).slice(messagesOf(requests[1]).map((m) => m.role).lastIndexOf('assistant'));
+  assert.equal(lastRound.some(carriesPicture), true, 'stripped screenshot is re-attached on take_screenshot');
 });

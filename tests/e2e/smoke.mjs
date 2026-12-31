@@ -79,6 +79,7 @@ import { startOllamaProxy } from './lib/ollamaProxy.mjs';
 import { PLACEHOLDER_KEY, startKeyProxy } from './lib/keyProxy.mjs';
 import { DEFAULT_PROVIDER, REAL_PROVIDER_NAMES, providerSettings, proxiedBaseUrl, resolveProvider } from './lib/providers.mjs';
 import { missingManifestFiles, prepareExtensionCopy } from './lib/extensionCopy.mjs';
+import { captureChat, verifyReopenedChat } from './lib/archive.mjs';
 import { lastTurn, pageReadSteps, runFacts, resumeRequestProblems, stopPointReached, TASKS } from '../mcp/tasks.mjs';
 import { aggregate, aggregateLines, callsForReport, expectedFinishOutcome, runVerdict } from './lib/metrics.mjs';
 
@@ -447,8 +448,7 @@ async function closeBrowser(browser) {
   if (proc && proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
 }
 
-async function launch(puppeteer, extensionDir) {
-  const profileDir = makeTempDir('tark-e2e-');
+async function launch(puppeteer, extensionDir, profileDir = makeTempDir('tark-e2e-')) {
   const browser = await puppeteer.launch({
     executablePath: CHROMIUM,
     headless: !!args.headless,
@@ -474,7 +474,7 @@ async function launch(puppeteer, extensionDir) {
     ]
   });
   browserProcess = browser.process();
-  onCleanup(() => closeBrowser(browser));
+  onCleanup(() => browser.connected && closeBrowser(browser));
 
   // Errors from the worker and from the driver page. A worker that restarts is watched again.
   const workerErrors = [];
@@ -507,7 +507,7 @@ async function launch(puppeteer, extensionDir) {
   driver.on('pageerror', (err) => workerErrors.push(`driver page: ${err}`));
   driver.on('console', (msg) => { if (msg.type() === 'error') workerErrors.push(`driver page console.error: ${oneLine(msg.text(), 300)}`); });
   await driver.goto(`chrome-extension://${extensionId}/driver.html`);
-  return { browser, driver, extensionId, workerErrors, worker, workerStarts, panel: newPanelSink() };
+  return { browser, driver, profileDir, extensionId, workerErrors, worker, workerStarts, panel: newPanelSink(), archives: [] };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2156,9 +2156,21 @@ async function runTask(ctx, fixtures, llm, name, attempt = 1) {
     throw new Error(`the side panel for the Stop click is not Chrome's real panel (${livePanel.reason})`);
   }
   let driven;
+  const checkArchive = name === 'web-cookie-accept';
+  const archiveProblems = [];
+  if (checkArchive) await ctx.driver.evaluate(() => chrome.storage.local.set({ 'sf:savePictures': true }));
   try {
     driven = await driveTask(ctx, llm, runTaskDef, tabId, hosts, { name: shotName, dir: shotDir, list: screenshots }, livePanel ? { panel: livePanel, stopAfterSteps } : {});
+    if (checkArchive) {
+      try {
+        const expected = await captureChat(ctx.driver, tabId, driven.state);
+        ctx.archives.push({ expected, shotDir, shotName, screenshots, url, problems: archiveProblems });
+      } catch (error) {
+        archiveProblems.push(`live chat screenshots: ${error.message}`);
+      }
+    }
   } finally {
+    if (checkArchive) await ctx.driver.evaluate(() => chrome.storage.local.remove('sf:savePictures'));
     if (livePanel) {
       ctx.panel.pageErrors.push(...livePanel.errors());
       await livePanel.close();
@@ -2252,6 +2264,7 @@ async function runTask(ctx, fixtures, llm, name, attempt = 1) {
     answerCorrect: answer ? !!task.check(facts) : false,
     notes: answer && task.warn ? task.warn(facts) : [],
     expectProblems: [...stopProblems, ...followProblems, ...cardProblems, ...badgeProblems, ...restartProblems, ...logProblems, ...effortProblems, ...pageProblems, ...(followUp ? followUp.problems : [])],
+    archiveProblems,
     follow: run.follow,
     followUp: followUp ? {
       prompt: followUp.prompt,
@@ -2384,6 +2397,7 @@ function judge(ctx, reports, gate) {
     // A run the harness stopped is already reported above, with its reason.
     if (verdict && !(!r.outcome && r.stopped)) failures.push(`${label}: ${verdict}`);
     for (const p of r.expectProblems) failures.push(`${r.task}: ${p}`);
+    for (const p of r.archiveProblems) failures.push(`${r.task}: ${p}`);
     for (const p of r.holdProblems) failures.push(`${r.task}: ${p}`);
     for (const p of r.probes) {
       const where = p.url.replace(/^https?:\/\/[^/]+/, '');
@@ -2556,6 +2570,26 @@ async function main() {
     }
     gate = await checkSidePanel(ctx);
     ctx.brand = await checkBrandMark(ctx);
+    if (ctx.archives.length) {
+      await ctx.browser.close();
+      const restarted = await launch(puppeteer, copy.dir, ctx.profileDir);
+      if (restarted.extensionId !== ctx.extensionId) throw new Error('Extension ID changed during Chromium restart');
+      restarted.panel = ctx.panel;
+      restarted.panelSurfaces = ctx.panelSurfaces;
+      for (const archive of ctx.archives) {
+        const page = await restarted.browser.newPage();
+        try {
+          await page.goto(archive.url);
+          const tabId = await tabIdFor(restarted.driver, archive.url);
+          await verifyReopenedChat(restarted, tabId, archive, panelSurface);
+        } catch (error) {
+          archive.problems.push(`chat after Chromium restart: ${error.message}`);
+        } finally {
+          await page.close();
+        }
+      }
+      ctx.workerErrors.push(...restarted.workerErrors);
+    }
   }
 
   console.log('\n=== summary ===');

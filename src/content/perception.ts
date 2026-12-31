@@ -1,5 +1,6 @@
 
 import { MASKED_FIELD_KINDS } from '../shared/maskedFields.ts';
+import { labeledControl } from './snapshot.ts';
 
 export interface ElementLocator {
   index: number;
@@ -69,12 +70,28 @@ export function computeRole(el: Element, tagName: string, type: string): string 
 const CC_TOKEN_RE = /(?:^|[^a-z0-9])cc[-_ ]?(?:number|num|no|csc|cvv|cvc|exp|expiry|expiration|name|given|family|type)/i;
 const CC_FIELD_RE = /(?:^|[^a-z0-9])(?:cvv|cvc|csc|kreditkarte|kreditkarten|cardnumber|cardnum|cardholder)(?:[^a-z0-9]|$)/i;
 const CC_WORD_RE = /(?:credit|debit|payment|bank)[-_ ]?card|card[-_ ]?(?:no|num|number|exp|expiry|expiration|month|year|cvv|cvc|csc|security|verification|code|pin|pan|holder|owner|digits|last4|brand|type)|(?:^|\s)card(?:\s|$)/i;
-const OTP_EXPLICIT_RE = /otp|2fa|twofa|mfa|(?:^|[^a-z0-9])tan(?:[^a-z0-9]|$)|one[-_ ]?time|verification|authenticator|passcode|(?:verification|verify|confirm(?:ation)?|security|auth|login|signin|sms|mobile|phone|pass)[-_ ]?code|(?:csrf|auth|access|session|bearer|refresh|api)[-_ ]?tokens?|(?:^|[^a-z0-9])tokens?(?:[^a-z0-9]|$)/i;
-const OTP_HOLDER_RE = /otp|2fa|twofa|mfa|(?:^|[^a-z0-9])tan(?:[^a-z0-9]|$)|one[-_ ]?time|verification|authenticator|passcode|(?:verification|verify|confirm(?:ation)?|security|auth|login|signin|sms|mobile|phone|pass)[-_ ]?code|(?:\d+|four|six|eight)[-_ ]?digit[-_ ]?code|(?:csrf|auth|access|session|bearer|refresh|api)[-_ ]?tokens?/i;
-const BENIGN_CODE_RE = /(?:postal|zip|post|area|country|currency|sort|qr|bar|promo|coupon|voucher|discount|source|src|editor|lang|language|programming|course|class|product|item|sku|order|tracking|airport|station|branch|bank|swift|bic|iban|color|colour|hex|error|status|http|invite|referral)[-_ ]?code|code[-_ ]?(?:editor|input|box|area|block|snippet|lang|language)/i;
-const SECRET_TOKEN_RE = /(?:csrf|auth|access|session|bearer|refresh|api)[-_ ]?tokens?/i;
+const OTP_EXPLICIT_RE = /otp|totp|hotp|2fa|twofa|mfa|(?:^|[^a-z0-9])tan(?:[^a-z0-9]|$)|one[-_ ]?time|verification|authenticator|passcode|(?:\d+|four|six|eight)[-_ ]?digit[-_ ]?code|code[-_ .]?(?:verification|verify|challenge|auth)|(?:verification|verify|confirm(?:ation)?|reset|recovery|backup|secret|access|activation|unlock|challenge|two[-_ ]?(?:factor|step)|2[-_ ]?step|multi[-_ ]?factor|single[-_ ]?use|temp(?:orary)?|security|auth|login|signin|sms|email|phone|mobile|device|user|pair(?:ing)?|pass|pin)[-_ .]?code|(?:csrf|auth|access|session|bearer|refresh|api)[-_ .]?tokens?|(?:^|[^a-z0-9])tokens?(?:[^a-z0-9]|$)/i;
+const OTP_HOLDER_RE = /otp|totp|hotp|2fa|twofa|mfa|(?:^|[^a-z0-9])tan(?:[^a-z0-9]|$)|one[-_ ]?time|verification|authenticator|passcode|(?:\d+|four|six|eight)[-_ ]?digit[-_ ]?code|code[-_ .]?(?:verification|verify|challenge|auth)|(?:verification|verify|confirm(?:ation)?|reset|recovery|backup|secret|access|activation|unlock|challenge|two[-_ ]?(?:factor|step)|2[-_ ]?step|multi[-_ ]?factor|single[-_ ]?use|temp(?:orary)?|security|auth|login|signin|sms|email|phone|mobile|device|user|pair(?:ing)?|pass|pin)[-_ .]?code|(?:csrf|auth|access|session|bearer|refresh|api)[-_ .]?tokens?/i;
+const STANDALONE_CODE_RE = /(?:^|[^a-z0-9])code(?:[^a-z0-9]|$)/i;
+const CODE_OCCURRENCE_RE = /(?:^|[^a-z0-9])(code)(?=$|[^a-z0-9])/gi;
+const CODE_CONTENT_SUFFIX_RE = /^[-_ ]?(?:editor|block|snippet|lang|language)(?:[^a-z0-9]|$)/i;
+const GENERIC_CODE_PREFIXES = new Set([
+  'enter', 'reenter', 'your', 'the', 'my', 'a', 'an', 'this', 'that', 'our', 'its', 'some', 'any',
+  'input', 'inp', 'insert', 'type', 'provide', 'paste', 'please', 'pls', 'new', 'old',
+  'valid', 'invalid', 'correct', 'right', 'wrong', 'send', 'sent', 'receive', 'received',
+  'get', 'obtain', 'request', 'fill', 'submit', 'give', 'add', 'put', 'set', 'use', 'using',
+  'with', 'for', 'of', 'in', 'on', 'to', 'from', 'here', 'now', 'next',
+  'field', 'fld', 'txt', 'text', 'box', 'form', 'modal', 'dialog', 'popup', 'panel',
+  'ctrl', 'control', 'elem', 'element', 'num', 'number', 'no', 'val', 'value',
+  'str', 'string', 'data', 'info', 'code', 'entry', 'label', 'placeholder', 'title',
+  'confirm', 'verify', 'check', 'secret', 'private', 'public', 'step', 'digit', 'digits',
+  'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten',
+  'single', 'unique', 'random', 'generated', 'numeric', 'alphanumeric', 'first', 'second', 'last', 'final',
+]);
+const SECRET_TOKEN_RE = /(?:csrf|auth|access|session|bearer|refresh|api)[-_ .]?tokens?/i;
 
 const NON_INPUT_HOLDER_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton']);
+const NON_TEXT_INPUT_TYPES = new Set(['button', 'submit', 'reset', 'checkbox', 'radio', 'file', 'image', 'range', 'color', 'hidden']);
 
 function isNonInputTextHolder(el: Element, tagName: string): boolean {
   if (tagName === 'input' || tagName === 'textarea') return false;
@@ -88,11 +105,29 @@ function isNonInputTextHolder(el: Element, tagName: string): boolean {
   return NON_INPUT_HOLDER_ROLES.has(role);
 }
 
-function fieldLabelEvidence(el: Element): string {
-  const parts: Array<string> = [];
+function isPieceQualifiedCode(piece: string): boolean {
+  CODE_OCCURRENCE_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = CODE_OCCURRENCE_RE.exec(piece)) !== null) {
+    const codeStart = match.index + match[0].length - match[1].length;
+    const codeEnd = codeStart + match[1].length;
+    if (CODE_CONTENT_SUFFIX_RE.test(piece.slice(codeEnd))) continue;
+    const prefixMatch = /([a-z0-9]+)[-_ .]+$/i.exec(piece.slice(0, codeStart));
+    if (!prefixMatch) return false;
+    const rawPrefix = prefixMatch[1].toLowerCase();
+    const basePrefix = rawPrefix.replace(/\d+$/, '');
+    if (basePrefix.length < 2 || GENERIC_CODE_PREFIXES.has(rawPrefix) || GENERIC_CODE_PREFIXES.has(basePrefix)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function fieldLabelEvidence(el: Element) {
+  const pieces: Array<string> = [];
   const push = (v: string | null | undefined) => {
-    const s = typeof v === 'string' ? v.trim().replaceAll(/\s+/g, ' ') : '';
-    if (s) parts.push(s);
+    const s = typeof v === 'string' ? v.trim().replaceAll(/\s+/g, ' ').toLowerCase() : '';
+    if (s) pieces.push(s);
   };
   if (typeof el.getAttribute === 'function') {
     push(el.getAttribute('name'));
@@ -111,8 +146,9 @@ function fieldLabelEvidence(el: Element): string {
   } else {
     push(el.id);
   }
-  const assoc = associatedLabelText(el);
-  if (assoc) push(assoc);
+  if (hasLabelsProp(el)) {
+    for (const lbl of Array.from(el.labels)) push(lbl.textContent);
+  }
   const id = el.id || (typeof el.getAttribute === 'function' ? el.getAttribute('id') || '' : '');
   const doc = el.ownerDocument || (typeof document !== 'undefined' ? document : null);
   if (id && doc && typeof doc.querySelector === 'function') {
@@ -134,19 +170,20 @@ function fieldLabelEvidence(el: Element): string {
     }
     if (parentLabel) push(parentLabel.textContent);
   }
-  return parts.join(' ').toLowerCase();
+  return { pieces, combined: pieces.join(' ') };
 }
 
 export function computeFieldKind(el: Element, tagName: string, type: string): string | undefined {
   const isNativeField = tagName === 'input' || tagName === 'textarea';
   const isHolder = !isNativeField && isNonInputTextHolder(el, tagName);
   if (!isNativeField && !isHolder) return undefined;
-  const lowerType = (type || '').toLowerCase();
-  const combined = fieldLabelEvidence(el);
+  const lowerType = (type || (tagName === 'input' ? elementTypeAttr(el) : '')).toLowerCase();
+  if (tagName === 'input' && NON_TEXT_INPUT_TYPES.has(lowerType)) return undefined;
+  const { pieces, combined } = fieldLabelEvidence(el);
 
   if (lowerType === 'password' || combined.includes('password') || combined.includes('passwort')) return 'password';
   if (isHolder) {
-    if (/(?:e-?mail|mail)[-_ ]?(?:code|otp|token)/i.test(combined)) return 'otp';
+    if (/(?:e-?mail|mail)[-_ .]?(?:code|otp|token)/i.test(combined)) return 'otp';
     if (CC_TOKEN_RE.test(combined) || CC_FIELD_RE.test(combined) || CC_WORD_RE.test(combined)) return 'cc';
     if (OTP_HOLDER_RE.test(combined)) return 'otp';
     return undefined;
@@ -156,11 +193,11 @@ export function computeFieldKind(el: Element, tagName: string, type: string): st
     if (/address|street|city|zip|postal|postcode|plz|strasse|(?:^|[^a-z0-9])(?:wohn|geburts|arbeits)?orts?(?:[^a-z0-9]|$)/i.test(combined)) return 'address';
     return 'text';
   }
-  if (/(?:e-?mail|mail)[-_ ]?(?:code|otp|token)/i.test(combined)) return 'otp';
+  if (/(?:e-?mail|mail)[-_ .]?(?:code|otp|token)/i.test(combined)) return 'otp';
   if (lowerType === 'email' || combined.includes('email') || combined.includes('e-mail')) return 'email';
   if (CC_TOKEN_RE.test(combined) || CC_FIELD_RE.test(combined) || CC_WORD_RE.test(combined) || (lowerType === 'tel' && combined.includes('cc'))) return 'cc';
   if (OTP_EXPLICIT_RE.test(combined)) return 'otp';
-  if (!BENIGN_CODE_RE.test(combined) && /(?:^|[^a-z0-9])code(?:[^a-z0-9]|$)/i.test(combined)) return 'otp';
+  if (pieces.some((piece) => STANDALONE_CODE_RE.test(piece) && !isPieceQualifiedCode(piece))) return 'otp';
   if (lowerType === 'search' || /search|suche|query/i.test(combined)) return 'search';
   if (/address|street|city|zip|postal|postcode|plz|strasse|(?:^|[^a-z0-9])(?:wohn|geburts|arbeits)?orts?(?:[^a-z0-9]|$)/i.test(combined)) return 'address';
   return 'text';
@@ -430,12 +467,73 @@ export function siblingLabelText(el: Element, tagName: string, type: string): st
   return '';
 }
 
+function elementTypeAttr(el: Element): string {
+  const attrType = typeof el.getAttribute === 'function' ? el.getAttribute('type') : null;
+  if (attrType) return attrType.toLowerCase();
+  if ('type' in el && typeof el.type === 'string') return el.type.toLowerCase();
+  return '';
+}
+
+export function isControlChecked(el: Element): boolean {
+  const tag = (el.tagName || '').toLowerCase();
+  const type = elementTypeAttr(el);
+  if (tag === 'input' && (type === 'checkbox' || type === 'radio')) {
+    if ('checked' in el && typeof el.checked === 'boolean') return el.checked;
+    return typeof el.getAttribute === 'function' && el.getAttribute('checked') !== null;
+  }
+  return typeof el.getAttribute === 'function' && el.getAttribute('aria-checked') === 'true';
+}
+
+export function isControlDisabled(el: Element): boolean {
+  if ('disabled' in el && typeof el.disabled === 'boolean') {
+    if (el.disabled) return true;
+  } else if (typeof el.getAttribute === 'function' && el.getAttribute('disabled') !== null) {
+    return true;
+  }
+  return typeof el.getAttribute === 'function' && el.getAttribute('aria-disabled') === 'true';
+}
+
+export function proxyCheckableKind(proxy: Element | null): string {
+  if (!proxy) return '';
+  const pTag = (proxy.tagName || '').toLowerCase();
+  const pType = elementTypeAttr(proxy);
+  if (pTag === 'input') {
+    if (pType === 'checkbox' || pType === 'radio') return pType;
+    if (pType === 'hidden') return '';
+  }
+  const ariaChecked = typeof proxy.getAttribute === 'function' ? proxy.getAttribute('aria-checked') : null;
+  if (ariaChecked !== null) {
+    const pRole = typeof proxy.getAttribute === 'function' ? (proxy.getAttribute('role') || '').toLowerCase() : '';
+    if (pRole === 'radio' || pRole === 'checkbox' || pRole === 'switch' || pRole === 'menuitemcheckbox' || pRole === 'menuitemradio') {
+      return pRole;
+    }
+    return 'checkbox';
+  }
+  return '';
+}
+
 export function selectedOptionText(el: Element): string {
-  if (!isSelectEl(el)) return '';
-  const options = el.options;
-  const idx = el.selectedIndex;
-  if (!options || typeof idx !== 'number' || idx < 0 || idx >= options.length) return '';
-  return clean(options[idx]?.textContent).slice(0, 60);
+  if ((el.tagName || '').toUpperCase() !== 'SELECT') return '';
+  const kind = computeFieldKind(el, 'select', '');
+  if (kind && MASKED_FIELD_KINDS.has(kind)) return '';
+  if (isSelectEl(el)) {
+    const options = el.options;
+    const idx = el.selectedIndex;
+    if (!options || typeof idx !== 'number' || idx < 0 || idx >= options.length) return '';
+    return clean(options[idx]?.textContent).slice(0, 60);
+  }
+  if (typeof el.querySelectorAll === 'function') {
+    const options = Array.from(el.querySelectorAll('option'));
+    if (options.length === 0) return '';
+    const selected = options.find((opt) =>
+      ('selected' in opt && opt.selected === true)
+      || (typeof opt.getAttribute === 'function' && opt.getAttribute('selected') !== null)
+    );
+    const fallback = typeof el.getAttribute === 'function' && el.getAttribute('multiple') === null ? options[0] : undefined;
+    const chosen = selected ?? fallback;
+    return chosen ? clean(chosen.textContent).slice(0, 60) : '';
+  }
+  return '';
 }
 
 export function computeAccessibleName(el: Element, tagName: string, type: string, text: string): string {
@@ -538,7 +636,9 @@ export function computeHrefPath(href: string, currentHref: string): string | und
     const url = new URL(href, currentHref);
     const here = new URL(currentHref);
     const path = url.pathname + url.search;
-    if (path === here.pathname + here.search) return undefined;
+    if (path === here.pathname + here.search) {
+      return url.hash ? url.hash.slice(0, HREF_PATH_LIMIT) : undefined;
+    }
     return path.slice(0, HREF_PATH_LIMIT);
   } catch {
     return undefined;
@@ -548,6 +648,11 @@ export function computeHrefPath(href: string, currentHref: string): string | und
 export interface ElementSummaryResult {
   summary: FormattedElement;
   info: ElementInfoRecord;
+}
+
+function isInternalAriaToken(value: string): boolean {
+  if (!value || /\s/.test(value)) return false;
+  return /^[a-z][a-z0-9]*(?:[-_:](?:[A-Z0-9]{4,}|[a-z0-9]*\d[a-z0-9]*))+$/.test(value);
 }
 
 export function getElementSummary(
@@ -560,8 +665,25 @@ export function getElementSummary(
   const type = el.getAttribute('type') || '';
   const placeholder = el.getAttribute('placeholder') || '';
   const ariaLabel = el.getAttribute('aria-label') || '';
+  const cleanAria = clean(ariaLabel);
+  const ariaDescribedBy = clean(el.getAttribute('aria-describedby'));
+  const assocLabel = associatedLabelText(el).slice(0, 60);
+  const ariaIsInternal = Boolean(
+    cleanAria && (
+      (ariaDescribedBy && ariaDescribedBy.split(/\s+/).includes(cleanAria))
+      || isInternalAriaToken(cleanAria)
+    )
+  );
+  const preferAssoc = Boolean(assocLabel && assocLabel.toLowerCase() !== cleanAria.toLowerCase() && ariaIsInternal);
+  const effectiveAriaLabel = preferAssoc ? assocLabel : ariaLabel;
   const fieldKind = computeFieldKind(el, tagName, type);
-  const isForbidden = fieldKind === 'password' || fieldKind === 'cc' || fieldKind === 'otp';
+  const proxy = tagName === 'label' ? labeledControl(el) : null;
+  const proxyKind = proxyCheckableKind(proxy);
+  const proxyTag = proxy ? (proxy.tagName || '').toLowerCase() : '';
+  const proxyType = proxy ? elementTypeAttr(proxy) : '';
+  const proxyFieldKind = proxy ? computeFieldKind(proxy, proxyTag, proxyType) : undefined;
+  const isProxyMasked = Boolean(proxyFieldKind && MASKED_FIELD_KINDS.has(proxyFieldKind));
+  const isForbidden = fieldKind === 'password' || fieldKind === 'cc' || fieldKind === 'otp' || isProxyMasked;
   const selectedOpt = tagName === 'select' ? selectedOptionText(el) : '';
   const rawVisible = isForbidden && tagName !== 'input' && tagName !== 'textarea'
     ? ''
@@ -569,10 +691,11 @@ export function getElementSummary(
   const text = rawVisible.trim().replaceAll(/\s+/g, ' ').slice(0, 60);
 
   const role = computeRole(el, tagName, type);
-  const disabled = Boolean(('disabled' in el && el.disabled === true) || el.getAttribute('aria-disabled') === 'true');
-  const checked = (tagName === 'input' && (type === 'checkbox' || type === 'radio'))
-    ? Boolean('checked' in el && el.checked === true)
-    : (el.getAttribute('aria-checked') === 'true');
+  const disabled = isControlDisabled(el) || Boolean(proxyKind && proxy && isControlDisabled(proxy));
+  const checked = isControlChecked(el) || Boolean(proxyKind && proxy && isControlChecked(proxy));
+  const proxyForId = proxyKind
+    ? clean(el.getAttribute('for')) || (proxy ? clean(proxy.id || (typeof proxy.getAttribute === 'function' ? proxy.getAttribute('id') : '')) : '')
+    : '';
   const expandedAttr = el.getAttribute('aria-expanded');
   const expanded = expandedAttr === null ? undefined : expandedAttr === 'true';
   const selected = el.getAttribute('aria-selected') === 'true';
@@ -598,17 +721,16 @@ export function getElementSummary(
     inViewport = true;
   }
 
-  const labelText = text || ariaLabel || placeholder || 'element';
-  const assocLabel = !ariaLabel ? associatedLabelText(el).slice(0, 60) : '';
+  const labelText = text || effectiveAriaLabel || placeholder || 'element';
   const titleAttr = clean(el.getAttribute('title'));
   const imgAlts = childImgAltTexts(el);
   const svgIcons = childSvgIconHints(el, win);
-  const svgAsFallback = !ariaLabel && !assocLabel && !text && !placeholder && !titleAttr && imgAlts.length === 0 && svgIcons.length > 0;
-  const fallbackLabel = !ariaLabel && !text && !placeholder
+  const svgAsFallback = !effectiveAriaLabel && !assocLabel && !text && !placeholder && !titleAttr && imgAlts.length === 0 && svgIcons.length > 0;
+  const fallbackLabel = !effectiveAriaLabel && !text && !placeholder
     ? (titleAttr || clean(imgAlts.join(' ')) || (svgAsFallback ? svgIcons.join(' ') : '')).slice(0, 60)
     : '';
   const siblingLabel = siblingLabelText(el, tagName, type);
-  const resolvedLabelAttr = ariaLabel
+  const resolvedLabelAttr = effectiveAriaLabel
     || (assocLabel && assocLabel.toLowerCase() !== labelText.toLowerCase() ? assocLabel : '')
     || fallbackLabel;
 
@@ -623,6 +745,10 @@ export function getElementSummary(
     const remaining = svgIcons.filter((hint) => !hint.split(/[^a-z0-9]+/).filter(Boolean).every((w) => labelWords.has(w)));
     if (remaining.length === 1) extraAttrs += ` icon="${remaining[0]}"`;
     else if (remaining.length > 1) extraAttrs += ` icons="${remaining.join(', ')}"`;
+  }
+  if (proxyKind) {
+    extraAttrs += ` ${proxyKind}`;
+    if (proxyForId) extraAttrs += ` for="${stripControlCharsAndQuotes(proxyForId)}"`;
   }
   if (disabled) extraAttrs += ' disabled';
   if (checked) extraAttrs += ' checked';

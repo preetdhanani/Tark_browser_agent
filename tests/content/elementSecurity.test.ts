@@ -258,3 +258,38 @@ test('CONTRACT-TARGETGONE: a verify without an element_id is not marked targetGo
   assert.equal(res.withinTarget, true);
   assert.equal(res.targetGone, undefined);
 });
+
+test('non-text inputs with sensitive-looking names stay unmasked in ELEMENT_SECURITY and formHasMaskedField', async () => {
+  const rowCheckbox = inputEl({ type: 'checkbox', id: 'id_707', attrs: { type: 'checkbox', name: 'code', id: 'id_707' }, value: 'bestsellers' });
+  rowCheckbox.getBoundingClientRect = () => ({ left: 10, top: 10, width: 16, height: 16, right: 26, bottom: 26 });
+  const csrfHidden = inputEl({ type: 'hidden', attrs: { type: 'hidden', name: 'csrf_token' }, value: 'tok123' });
+  const searchInput = inputEl({ type: 'text', attrs: { type: 'text', name: 'q' } });
+  const safeForm = formEl({ attrs: { action: '/search' }, fields: [csrfHidden, searchInput] });
+  const safeSubmit = buttonEl({ text: 'Go', form: safeForm });
+
+  const pwInput = inputEl({ type: 'password', attrs: { type: 'password', name: 'pwd' } });
+  const pwForm = formEl({ attrs: { action: '/login' }, fields: [csrfHidden, pwInput] });
+  const pwSubmit = buttonEl({ text: 'Sign in', form: pwForm });
+
+  const ccInput = inputEl({ type: 'text', attrs: { name: 'cc-number' } });
+  const ccForm = formEl({ attrs: { action: '/pay' }, fields: [ccInput] });
+  const ccSubmit = buttonEl({ text: 'Pay', form: ccForm });
+
+  const fixture = setup(
+    new Map([[1, rowCheckbox], [2, safeSubmit], [3, pwSubmit], [4, ccSubmit]]),
+    { elementFromPoint: () => rowCheckbox },
+  );
+
+  const cbSec = await fixture.dispatch('ELEMENT_SECURITY', { element_id: 1 });
+  assert.equal(cbSec.success, true);
+  assert.equal(cbSec.fieldKind, undefined);
+
+  const cbVerify = await fixture.dispatch('VERIFY_CLICK_POINT', { x: 18, y: 18, element_id: 1 });
+  assert.equal(cbVerify.success, true);
+  assert.equal(cbVerify.fieldKind, undefined);
+  assert.equal(cbVerify.withinTarget, true);
+
+  assert.equal((await fixture.dispatch('ELEMENT_SECURITY', { element_id: 2 })).formHasMaskedField, false);
+  assert.equal((await fixture.dispatch('ELEMENT_SECURITY', { element_id: 3 })).formHasMaskedField, true);
+  assert.equal((await fixture.dispatch('ELEMENT_SECURITY', { element_id: 4 })).formHasMaskedField, true);
+});

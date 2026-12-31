@@ -187,3 +187,9 @@ test('press_key and a type without an element id map to panel actions; a row lab
   assert.equal(elementRowLabel('[3] button[button] "In den Warenkorb"'), 'In den Warenkorb');
   assert.equal(elementRowLabel(''), '');
 });
+
+test('mapToolToAction ignores null x/y so element_id actions stay consistent', () => {
+  assert.deepEqual(mapToolToAction('click', { element_id: 5, x: null, y: null }), { action: 'click', element_id: 5 });
+  assert.deepEqual(mapToolToAction('hover', { element_id: 5, x: null, y: null }), { action: 'hover', element_id: 5 });
+  assert.deepEqual(mapToolToAction('scroll', { direction: 'down', element_id: 5, x: null, y: null }), { action: 'scroll', direction: 'down', element_id: 5 });
+});

@@ -189,11 +189,11 @@ export type OrchestratorOutcome =
   | { kind: 'aborted'; node: 'plan' | 'reflect' };
 
 export type HistoryEntry =
-  | { type: 'user_goal'; turn: number; prompt: string; timestamp: string; isNewRun: true;
+  | { type: 'user_goal'; provider?: string; model?: string; turn: number; prompt: string; timestamp: string; isNewRun: true;
       imageId?: string; imageWidth?: number; imageHeight?: number }
   | { type: 'step_start'; step: number; url: string; pageTitle: string; elementCount: number;
       siteId?: string; mode?: PolicyMode }
-  | { type: 'agent_response'; step: number; thought: string; action: JsonObject | null;
+  | { type: 'agent_response'; resolvedModel?: string; callId?: string; step: number; thought: string; action: JsonObject | null;
       rawResponse: string; mode?: PolicyMode; reasoning?: string }
   | { type: 'execution_result'; step: number; success: boolean; message?: string; error?: string;
       label?: string; submitted?: boolean; resultData?: JsonValue;

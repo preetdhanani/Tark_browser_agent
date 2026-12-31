@@ -1,6 +1,7 @@
 import { wrapUntrusted } from './untrusted.ts';
 import { estimateTextTokens } from '../../shared/tokens.ts';
-import type { JsonObject } from '../../shared/json.ts';
+import { isJsonObject } from '../../shared/json.ts';
+import type { JsonObject, JsonValue } from '../../shared/json.ts';
 import type { HistoryEntry } from '../types.ts';
 
 export const CHAIN_RESUME_RULE = 'If the user asks to resume or continue, carry on the last unfinished task from where it stopped; do not start it over.';
@@ -16,6 +17,9 @@ export const CHAIN_ANSWER_CHARS = 4000;
 
 export const CHAIN_FILE_CHARS = 4000;
 
+export const CHAIN_TABLE_CHARS = 4000;
+export const CHAIN_RECORDS_CHARS = 4000;
+
 export const CHAIN_WINDOW_SHARE = 0.25;
 
 export function answerBudgetFor(turnCount: number, windowTokens?: number): number {
@@ -25,12 +29,19 @@ export function answerBudgetFor(turnCount: number, windowTokens?: number): numbe
 
 export type ChainOutcome = 'done' | 'partly done' | 'failed' | 'stopped';
 
+export interface ChainTable {
+  columns: Array<string>;
+  rows: Array<Array<string>>;
+}
+
 export interface ChainTurn {
   turn: number;
   goal: string;
   outcome: ChainOutcome;
   answer: string;
   files: Array<{ name: string; content: string }>;
+  table?: ChainTable;
+  records?: Array<JsonObject>;
   resume?: ResumePoint;
 }
 
@@ -72,6 +83,49 @@ function fieldsOf(records: Array<JsonObject>): Array<string> {
   return fields;
 }
 
+function cleanCell(cell: string): string {
+  return String(cell ?? '').replaceAll(/\s+/g, ' ').trim().replaceAll('|', String.raw`\|`);
+}
+
+export function formatChainTable(table: ChainTable, maxChars = CHAIN_TABLE_CHARS): string {
+  const header = table.columns.map(cleanCell).join(' | ');
+  if (header.length > maxChars) return cut(header, maxChars);
+  const rows = table.rows.map((row) => row.map(cleanCell).join(' | '));
+  const lines: Array<string> = header || rows.length === 0 ? [header] : [];
+  let used = lines.length ? header.length : 0;
+  for (let i = 0; i < rows.length; i++) {
+    const remaining = rows.length - i - 1;
+    const note = remaining > 0 ? `\n... (${remaining} more rows)` : '';
+    const sep = lines.length ? 1 : 0;
+    if (used + sep + rows[i].length + note.length > maxChars) {
+      lines.push(`... (${rows.length - i} more rows)`);
+      break;
+    }
+    lines.push(rows[i]);
+    used += sep + rows[i].length;
+  }
+  return cut(lines.join('\n'), maxChars);
+}
+
+export function formatChainRecords(records: Array<JsonObject>, maxChars = CHAIN_RECORDS_CHARS): string {
+  const header = `Saved records (${records.length}; fields: ${fieldsOf(records).join(', ')}):`;
+  if (header.length > maxChars) return cut(header, maxChars);
+  const lines: Array<string> = [header];
+  let used = header.length;
+  for (let i = 0; i < records.length; i++) {
+    const line = JSON.stringify(records[i]);
+    const remaining = records.length - i - 1;
+    const note = remaining > 0 ? `\n... (${remaining} more records)` : '';
+    if (used + 1 + line.length + note.length > maxChars) {
+      lines.push(`... (${records.length - i} more records)`);
+      break;
+    }
+    lines.push(line);
+    used += 1 + line.length;
+  }
+  return cut(lines.join('\n'), maxChars);
+}
+
 function stepLine(action: JsonObject, result: HistoryEntry | null): string {
   const { action: name, ...args } = action || {};
   const shown = Object.entries(args).filter(([k, v]) => v !== undefined && v !== null && v !== '' && k !== 'reason');
@@ -111,6 +165,16 @@ interface TurnEnd {
   outcome: ChainOutcome;
   answer: string;
   files: Array<{ name: string; content: string }>;
+  table?: ChainTable;
+  records?: Array<JsonObject>;
+}
+
+function readTable(raw: JsonValue | undefined): ChainTable | undefined {
+  if (!isJsonObject(raw) || !Array.isArray(raw.columns) || !Array.isArray(raw.rows)) return undefined;
+  const columns = raw.columns.map((c) => String(c ?? ''));
+  const rows = raw.rows.filter(Array.isArray).map((r) => r.map((cell) => String(cell ?? '')));
+  if (columns.length === 0 && rows.length === 0) return undefined;
+  return { columns, rows };
 }
 
 function endOf(rows: Array<HistoryEntry>): TurnEnd {
@@ -118,11 +182,19 @@ function endOf(rows: Array<HistoryEntry>): TurnEnd {
   if (final && final.type === 'finish') {
     const outcome: ChainOutcome = final.outcome === 'partial' ? 'partly done' : final.outcome === 'blocked' ? 'failed' : 'done';
     const files = (final.files || []).filter((f) => f && typeof f.name === 'string').map((f) => ({ name: f.name, content: String(f.content ?? '') }));
-    return { outcome, answer: String(final.answer || ''), files };
+    const end: TurnEnd = { outcome, answer: String(final.answer || ''), files };
+    const table = readTable(final.table);
+    if (table) end.table = table;
+    const records = Array.isArray(final.records) ? final.records.filter((r) => isJsonObject(r)) : [];
+    if (records.length > 0) end.records = records;
+    return end;
   }
   if (final && final.type === 'partial_result') {
     const stopped = final.reason === 'stopped' || final.reason === 'interrupted' || final.reason === 'closed';
-    return { outcome: stopped ? 'stopped' : 'partly done', answer: String(final.answer || ''), files: [] };
+    const end: TurnEnd = { outcome: stopped ? 'stopped' : 'partly done', answer: String(final.answer || ''), files: [] };
+    const table = readTable(final.table);
+    if (table) end.table = table;
+    return end;
   }
   const error = [...rows].reverse().find((r) => r.type === 'error');
   if (error && error.type === 'error') return { outcome: 'failed', answer: `The run ended with an error: ${error.content}`, files: [] };
@@ -180,6 +252,8 @@ export function resumeText(r: ResumePoint): string {
 export function turnText(t: ChainTurn, answerChars = CHAIN_ANSWER_CHARS): string {
   const parts: Array<string> = [];
   if (t.answer.trim()) parts.push(`Answer: ${cut(t.answer, answerChars)}`);
+  if (t.table) parts.push(`Table:\n${formatChainTable(t.table)}`);
+  if (t.records?.length && !t.resume) parts.push(formatChainRecords(t.records));
   for (const f of t.files) parts.push(`File ${f.name}:\n${cut(f.content, CHAIN_FILE_CHARS)}`);
   if (t.resume) parts.push(resumeText(t.resume));
   const said = parts.length ? `\n${wrapUntrusted(CHAIN_SOURCE, parts.join('\n\n'))}` : '\n(no answer)';

@@ -1272,3 +1272,199 @@ test('describePointOnPage times out when tab never answers, and handlePendingChi
   assert.equal(outcome, null);
   assert.equal(cancelled, true);
 });
+
+test('Fix 1: click, hover, and scroll reject mixed element_id and coordinates', async (t) => {
+  const { server, fc, site } = withPage(t);
+  await server.callTool('get_page_elements', {});
+  server.setScreenshotDeps(screenshotStub({ width: 1280, height: 720 }));
+  await server.callTool('take_screenshot', {});
+
+  const beforeCalls = fc.callsTo('debugger.sendCommand').length + site.actions.length;
+
+  const mixedClick = await server.callTool('click', { element_id: 1, x: 100, y: 100 });
+  assert.equal(mixedClick.isError, true);
+  assert.match(textOf(mixedClick), /either element_id OR x and y, never both/i);
+
+  const partialMixedClick = await server.callTool('click', { element_id: 1, x: 100 });
+  assert.equal(partialMixedClick.isError, true);
+  assert.match(textOf(partialMixedClick), /either element_id OR x and y, never both/i);
+
+  const mixedHover = await server.callTool('hover', { element_id: 1, x: 100, y: 100 });
+  assert.equal(mixedHover.isError, true);
+  assert.match(textOf(mixedHover), /either element_id OR x and y, never both/i);
+
+  const mixedScroll = await server.callTool('scroll', { direction: 'down', element_id: 1, x: 100, y: 100 });
+  assert.equal(mixedScroll.isError, true);
+  assert.match(textOf(mixedScroll), /either element_id OR x and y, never both/i);
+
+  assert.equal(fc.callsTo('debugger.sendCommand').length + site.actions.length, beforeCalls, 'no mixed action reached the page');
+});
+
+test('Fix 2a: navigate, click, and open_tab surface still-loading state when waitForTabComplete times out', async (t) => {
+  const { server, runtime, fc } = withPage(t);
+  let status = 'complete';
+  runtime.browser.tabInfo = async (id: number) => {
+    const tab = fc.tabs.get(id);
+    if (!tab) return null;
+    return { url: tab.url ?? '', title: tab.title ?? '', windowId: tab.windowId, groupId: tab.groupId ?? -1, status, active: true };
+  };
+  runtime.browser.navigate = async (id: number, url: string) => {
+    status = 'loading';
+    await fc.chrome.tabs.update(id, { url });
+  };
+  runtime.browser.waitForTabComplete = async () => {
+    throw new Error('Tab load timeout');
+  };
+
+  const navRes = await server.callTool('navigate', { url: DETAIL_URL });
+  assert.equal(navRes.isError, undefined, navRes.text);
+  assert.match(textOf(navRes), /still loading after 10s/);
+
+  // Click causing load timeout (via watchLoadStart / status loading)
+  status = 'loading';
+  await server.callTool('get_page_elements', {});
+  const clickRes = await server.callTool('click', { element_id: 1 });
+  assert.equal(clickRes.isError, undefined, clickRes.text);
+  assert.match(textOf(clickRes), /still loading after 10s/);
+
+  // open_tab timing out
+  runtime.browser.openTab = async (url: string) => {
+    fc.tabs.add({ id: 202, url, title: 'Slow', windowId: 1 });
+    return { ok: true, tab: { id: 202, url, title: 'Slow', isActive: true, isMain: false }, openCount: 2 };
+  };
+  const openRes = await server.callTool('open_tab', { url: DETAIL_URL });
+  assert.equal(openRes.isError, undefined, openRes.text);
+  assert.match(textOf(openRes), /still loading after 10s/);
+});
+
+test('Fix 2b: post-navigation attachFreshScreenshot settles viewport before saving frame so coordinate click does not see window resized', async (t) => {
+  const { server, runtime } = withPage(t);
+  realisticLoads(runtime);
+  let probeCalls = 0;
+  server.setScreenshotDeps(() => ({
+    isTabInScope: async () => true,
+    sendCommand: async (_tabId, method, params) => {
+      if (method === 'Page.captureScreenshot') {
+        const w = (params as any).clip?.width ?? 1280;
+        const h = (params as any).clip?.height ?? 764;
+        return { data: jpegBase64(w, h) };
+      }
+      return {};
+    },
+    page: {
+      tabUrl: async () => DETAIL_URL,
+      probe: async () => {
+        probeCalls += 1;
+        // First probe right after navigation sees pre-resize height 800; subsequent reads settle at 764.
+        const height = probeCalls === 1 ? 800 : 764;
+        return { width: 1280, height, devicePixelRatio: 1, scrollX: 0, scrollY: 0, scale: 1 };
+      },
+      signature: async () => ({ interactiveHash: 'ih-next', textHash: 'th-next', layoutHash: 'lh-next' }),
+      hideUi: async () => true,
+      showUi: async () => {}
+    }
+  }));
+
+  const navRes = await server.callTool('navigate', { url: DETAIL_URL });
+  assert.equal(navRes.isError, undefined, navRes.text);
+  assert.ok(navRes.image, 'navigate attached a screenshot');
+  assert.equal(server.frameFor(101)?.viewportHeight, 764, 'saved frame must reflect settled post-resize viewport');
+
+  const clickRes = await server.callTool('click', { x: 100, y: 100 });
+  assert.equal(clickRes.isError, undefined, clickRes.text);
+});
+
+test('Fix 3: reusing a stale element_id after navigation reports Document navigated and clears on fresh snapshot', async (t) => {
+  let currentDocId = 'doc-A';
+  let currentUrl = PAGE_URL;
+  const fc = fakeChrome({
+    tabs: { list: [{ id: 101, url: PAGE_URL, title: 'Page A', windowId: 1 }] },
+    tabGroups: true,
+    debugger: { commands: { 'Emulation.setFocusEmulationEnabled': {}, 'Input.dispatchMouseEvent': {} } },
+    scripting: { executeScript: [{ result: 800 }] },
+    dom: {
+      101: {
+        GET_DOM_SNAPSHOT: () => ({
+          success: true,
+          docId: currentDocId,
+          data: {
+            url: currentUrl,
+            title: currentDocId === 'doc-A' ? 'Page A' : 'Page B',
+            pageText: currentDocId === 'doc-A' ? 'Page A text' : 'Page B text',
+            elementsText: currentDocId === 'doc-A' ? '[1] a "Go to B"' : '[1] button "On Page B"',
+            refs: [1],
+            elementInfo: {},
+          }
+        }),
+        ELEMENT_SECURITY: (msg: any) => {
+          if (msg.payload?.docId && msg.payload.docId !== currentDocId) {
+            return { success: false, stale: true, error: `Document navigated (expected ${msg.payload.docId}, got ${currentDocId}).` };
+          }
+          return { success: true, tag: 'button' };
+        },
+        RESOLVE_ELEMENT_POINT: (msg: any) => {
+          if (msg.payload?.docId && msg.payload.docId !== currentDocId) {
+            return { success: false, stale: true, error: `Document navigated (expected ${msg.payload.docId}, got ${currentDocId}).` };
+          }
+          if (currentDocId === 'doc-B' && !msg.payload?.docId) {
+            return { success: false, stale: true, error: `Element [${msg.payload?.element_id}] is no longer attached to the document.` };
+          }
+          return { success: true, point: { x: 20, y: 20 }, tag: 'button', text: 'On Page B' };
+        },
+        VERIFY_CLICK_POINT: () => ({ success: true, what: 'button "On Page B"', withinTarget: true }),
+        SHOW_CLICK_ANIMATION: () => ({ success: true }),
+        EFFECT_PROBE_BEGIN: () => ({ success: true, baseline: { url: currentUrl, focus: null } }),
+        EFFECT_PROBE_END: () => ({ success: true, effect: 'dom_changed' }),
+      }
+    }
+  });
+  const restore = fc.install();
+  t.after(async () => { await cdp.detachAll(); restore(); });
+
+  const rt = makeRuntime(101);
+  rt.browser.navigate = async (id: number, url: string) => {
+    currentUrl = url;
+    currentDocId = 'doc-B';
+    await fc.chrome.tabs.update(id, { url });
+  };
+  const server = new TarkMCPServer();
+  server.setRuntime(rt);
+
+  await server.callTool('get_page_elements', {});
+  await server.callTool('navigate', { url: DETAIL_URL });
+
+  const staleClick = await server.callTool('click', { element_id: 1 });
+  assert.equal(staleClick.isError, true);
+  assert.match(textOf(staleClick), /Document navigated/);
+  assert.doesNotMatch(textOf(staleClick), /no longer attached/);
+
+  // Fresh get_page_elements updates docId and clears stale marker so clicking new element works
+  await server.callTool('get_page_elements', {});
+  const freshClick = await server.callTool('click', { element_id: 1 });
+  assert.equal(freshClick.isError, undefined, freshClick.text);
+});
+
+test('Bug 4a: navigate and open_tab arrival output labels text as a preview and points to read_page for link URLs', async (t) => {
+  const { server, runtime, site, fc } = withPage(t);
+  realisticLoads(runtime);
+
+  const navRes = await server.callTool('navigate', { url: DETAIL_URL });
+  assert.equal(navRes.isError, undefined, navRes.text);
+  assert.doesNotMatch(navRes.text, /no need to call read_page/i);
+  assert.match(navRes.text, /PAGE TEXT PREVIEW/);
+  assert.match(navRes.text, /read_page/i);
+  assert.match(navRes.text, /link URLs/i);
+  assert.match(navRes.text, /get_page_elements\/find/i);
+
+  runtime.browser.openTab = async (url: string) => {
+    fc.tabs.add({ id: 202, url, title: 'Items', windowId: 1 });
+    site.attach(fc, 202);
+    return { ok: true, tab: { id: 202, url, title: 'Items', isActive: true, isMain: false }, openCount: 2 };
+  };
+  const openRes = await server.callTool('open_tab', { url: PAGE_URL });
+  assert.equal(openRes.isError, undefined, openRes.text);
+  assert.doesNotMatch(openRes.text, /no need to call read_page/i);
+  assert.match(openRes.text, /PAGE TEXT PREVIEW/);
+  assert.match(openRes.text, /read_page/i);
+  assert.match(openRes.text, /link URLs/i);
+});

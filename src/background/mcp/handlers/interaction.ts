@@ -12,7 +12,7 @@ export const click: ToolHandler = async (input, ctx) => {
   const { args, tabId, rt } = input;
   const reasonSuffix = typeof args.reason === 'string' && args.reason ? `: ${args.reason}` : '';
   const argElementId = elementIdOf(args);
-  const refusal = coordinateClickRefusal(args);
+  const refusal = coordinateClickRefusal(args, 'click');
   if (refusal) return { text: refusal, isError: true };
   const blocked = await ctx.assertTabAccessible(tabId, rt);
   if (blocked) return blocked;
@@ -54,7 +54,7 @@ export const hover: ToolHandler = async (input, ctx) => {
   const { args, tabId, rt } = input;
   const reasonSuffix = typeof args.reason === 'string' && args.reason ? `: ${args.reason}` : '';
   const argElementId = elementIdOf(args);
-  const refusal = coordinateClickRefusal(args);
+  const refusal = coordinateClickRefusal(args, 'hover');
   if (refusal) return { text: refusal, isError: true };
   const blocked = await ctx.assertTabAccessible(tabId, rt);
   if (blocked) return blocked;
@@ -216,6 +216,12 @@ export const scroll: ToolHandler = async (input, ctx) => {
   if (pages) action.pages = pages;
   const hasX = args?.x !== undefined && args?.x !== null;
   const hasY = args?.y !== undefined && args?.y !== null;
+  if (argElementId !== undefined && (hasX || hasY)) {
+    return {
+      text: 'Error: scroll accepts either element_id OR x and y, never both. Pass only element_id (from get_page_elements or find), or only x and y (from take_screenshot).',
+      isError: true
+    };
+  }
   if (argElementId !== undefined) {
     action.element_id = argElementId;
   } else if (hasX || hasY) {

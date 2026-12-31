@@ -13,10 +13,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  CHAIN_ANSWER_CHARS, CHAIN_FILE_CHARS, CHAIN_HEADER, chainBlock, chainTokens, chainTurns, compactionInput, hasEarlierTurn, lastSummary, nextTurnNumber
+  CHAIN_ANSWER_CHARS, CHAIN_FILE_CHARS, CHAIN_HEADER, CHAIN_RECORDS_CHARS, CHAIN_TABLE_CHARS, chainBlock, chainTokens, chainTurns, compactionInput, formatChainRecords, formatChainTable, hasEarlierTurn, lastSummary, nextTurnNumber
 } from '../../src/background/mcp/chatChain.ts';
 import { UNTRUSTED_END, UNTRUSTED_PREFIX } from '../../src/background/mcp/untrusted.ts';
 import type { HistoryEntry } from '../../src/background/types.ts';
+import type { JsonObject } from '../../src/shared/json.ts';
 
 const goal = (turn: number, prompt: string): HistoryEntry => ({ type: 'user_goal', turn, prompt, timestamp: '10:00', isNewRun: true });
 const step = (n: number): HistoryEntry => ({ type: 'agent_response', step: n, thought: '', action: { action: 'read_page' }, rawResponse: '{}' });
@@ -130,4 +131,66 @@ test('chainBlock and chainTokens scale answer cap with context window', () => {
   const scaledBlock = chainBlock(history, 128_000);
   assert.ok(scaledBlock.includes(longAnswer), 'large context window keeps full 9000-char answer');
   assert.ok(chainTokens(history, 128_000) > chainTokens(history));
+});
+
+function outsideEnvelope(block: string): string {
+  return block.replaceAll(new RegExp(`${UNTRUSTED_PREFIX}[\\s\\S]*?\\${UNTRUSTED_END.replace(']', String.raw`\]`)}`, 'g'), '');
+}
+
+test('a finished turn carries its table inside the untrusted envelope, sanitized and capped', () => {
+  const table = {
+    columns: ['Name', 'Price'],
+    rows: [['Item\n42', '99 | USD'], ['Second\titem', '  12  ']]
+  };
+  const history: Array<HistoryEntry> = [goal(1, 'List them'), { type: 'finish', answer: 'Here is the table.', outcome: 'done', table }];
+  assert.deepEqual(chainTurns(history)[0].table, table, 'columns and rows are preserved');
+  const block = chainBlock(history);
+  assert.doesNotMatch(outsideEnvelope(block), /Item 42/, 'the table is never outside the envelope');
+  assert.match(block, /Table:\nName \| Price\nItem 42 \| 99 \\\| USD\nSecond item \| 12/);
+
+  const many = { columns: ['Name', 'Value'], rows: Array.from({ length: 200 }, (_, i) => [`Row ${i}`, 'x'.repeat(80)]) };
+  const bigHistory: Array<HistoryEntry> = [goal(1, 'List many'), { type: 'finish', answer: 'Done.', outcome: 'done', table: many }];
+  const formatted = formatChainTable(many);
+  assert.ok(formatted.length <= CHAIN_TABLE_CHARS, 'the table fits its cap');
+  assert.match(formatted, /\.\.\. \(\d+ more rows\)/);
+  const bigBlock = chainBlock(bigHistory);
+  assert.ok(bigBlock.includes(formatted), 'the chain carries the capped table');
+  assert.doesNotMatch(outsideEnvelope(bigBlock), /Row 0/, 'the capped table stays inside the envelope');
+});
+
+test('a finished turn carries its saved records inside the untrusted envelope and caps them', () => {
+  const records: Array<JsonObject> = Array.from({ length: 120 }, (_, i) => ({ name: `Item ${i}`, note: 'y'.repeat(60) }));
+  const history: Array<HistoryEntry> = [goal(1, 'Save them'), { type: 'finish', answer: 'Saved.', outcome: 'done', records }];
+  assert.equal(chainTurns(history)[0].records?.length, 120);
+  const block = chainBlock(history);
+  assert.doesNotMatch(outsideEnvelope(block), /Saved records/, 'records are never outside the envelope');
+  assert.match(block, /Saved records \(120; fields: name, note\):/);
+  const formatted = formatChainRecords(records);
+  assert.ok(formatted.length <= CHAIN_RECORDS_CHARS, 'the records fit their cap');
+  assert.match(formatted, /\.\.\. \(\d+ more records\)/);
+  assert.ok(block.includes(formatted), 'the chain carries the capped records');
+});
+
+test('a partial result keeps its table and shows saved records once through the resume text', () => {
+  const table = { columns: ['Name'], rows: [['Alpha']] };
+  const history: Array<HistoryEntry> = [
+    goal(1, 'List them'),
+    { type: 'partial_result', answer: 'Stopped early.', table, reason: 'stopped', records: [{ name: 'Alpha' }] }
+  ];
+  const turns = chainTurns(history);
+  assert.deepEqual(turns[0].table, table);
+  assert.equal(turns[0].records, undefined, 'unfinished records stay in the resume point');
+  const block = chainBlock(history);
+  assert.match(block, /Table:\nName\nAlpha/);
+  assert.equal((block.match(/Saved records/g) || []).length, 1, 'records are rendered once, through the resume text');
+  assert.match(block, /Saved records: 1 \(fields: name\)/);
+  assert.doesNotMatch(block, /Saved records \(1;/);
+});
+
+test('chainTokens grows when a finished turn carries a table or records', () => {
+  const base: Array<HistoryEntry> = [goal(1, 'List them'), { type: 'finish', answer: 'Done.', outcome: 'done' }];
+  const withTable: Array<HistoryEntry> = [goal(1, 'List them'), { type: 'finish', answer: 'Done.', outcome: 'done', table: { columns: ['Name'], rows: [['x'.repeat(200)]] } }];
+  const withRecords: Array<HistoryEntry> = [goal(1, 'List them'), { type: 'finish', answer: 'Done.', outcome: 'done', records: [{ name: 'x'.repeat(200) }] }];
+  assert.ok(chainTokens(withTable) > chainTokens(base));
+  assert.ok(chainTokens(withRecords) > chainTokens(base));
 });

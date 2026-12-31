@@ -8,6 +8,7 @@ import {
   toOllamaMessages
 } from '../../src/background/llm/index.ts';
 import { toGeminiContentsPayload } from '../../src/background/llm/geminiTools.ts';
+import { callAnthropicWithTools } from '../../src/background/llm/anthropicTools.ts';
 import { withDeadline } from '../../src/background/llm/deadline.ts';
 import { readAnthropicStream, readGeminiStream, readOllamaStream, readOpenAiStream } from '../../src/background/llm/stream.ts';
 import type { StreamStage } from '../../src/background/llm/stream.ts';
@@ -354,4 +355,135 @@ test('stream readers emit non-empty StreamStage transitions and ignore empty del
     '{"message":{"content":"Answer"},"done_reason":"stop"}\n'
   ]), undefined, (s) => { olStages.push(s); });
   assert.deepEqual(olStages, ['thinking', 'answering']);
+});
+
+test('readAnthropicStream sums input and cache tokens in JSON responses', async () => {
+  const response = new Response(JSON.stringify({
+    content: [{ type: 'text', text: 'Cached reply' }],
+    usage: {
+      input_tokens: 10,
+      cache_creation_input_tokens: 20,
+      cache_read_input_tokens: 30,
+      output_tokens: 5
+    }
+  }), { status: 200, headers: { 'content-type': 'application/json' } });
+  const parsed = await readAnthropicStream(response);
+  assert.equal(parsed.text, 'Cached reply');
+  assert.equal(parsed.usage?.promptTokens, 60);
+  assert.equal(parsed.usage?.outputTokens, 5);
+});
+
+test('readAnthropicStream preserves summed cache prompt tokens through an output-only message_delta', async () => {
+  const parsed = await readAnthropicStream(sseResponse([
+    'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":10,"cache_creation_input_tokens":20,"cache_read_input_tokens":30,"output_tokens":0}}}\n\n',
+    'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
+    'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hi"}}\n\n',
+    'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":9}}\n\n'
+  ]));
+  assert.equal(parsed.text, 'Hi');
+  assert.equal(parsed.usage?.promptTokens, 60);
+  assert.equal(parsed.usage?.outputTokens, 9);
+});
+
+test('readAnthropicStream sets usage from cache-only fields without input_tokens', async () => {
+  const parsed = await readAnthropicStream(sseResponse([
+    'event: message_start\ndata: {"type":"message_start","message":{"usage":{"cache_creation_input_tokens":5,"cache_read_input_tokens":7,"output_tokens":0}}}\n\n',
+    'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
+    'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Yo"}}\n\n',
+    'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":3}}\n\n'
+  ]));
+  assert.equal(parsed.text, 'Yo');
+  assert.equal(parsed.usage?.promptTokens, 12);
+  assert.equal(parsed.usage?.outputTokens, 3);
+});
+
+test('callAnthropicWithTools marks built-in system and only the last tool cacheable', async (t) => {
+  const sent = spyFetch(t, () => sseResponse([
+    'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":1,"output_tokens":0}}}\n\n',
+    'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
+    'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}\n\n',
+    'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}\n\n'
+  ]));
+  const tools = [
+    { name: 'navigate', description: 'Open URL', inputSchema: { type: 'object', properties: { url: { type: 'string' } } } },
+    { name: 'click', description: 'Click element', inputSchema: { type: 'object', properties: { element_id: { type: 'number' } } } }
+  ];
+  await callAnthropicWithTools(
+    { provider: 'anthropic', apiKey: 'sk-ant-1', model: 'claude-3-7-sonnet-20250219' },
+    [{ role: 'system', content: 'SYS' }, { role: 'user', content: 'Go' }],
+    tools,
+    'auto',
+    'anthropic',
+    new AbortController().signal,
+    null
+  );
+  assert.equal(sent[0].url, 'https://api.anthropic.com/v1/messages');
+  const body = bodyOf(sent[0]);
+  const system = listOf(body.system);
+  assert.equal(system.length, 1);
+  assert.deepEqual(objOf(system[0]), { type: 'text', text: 'SYS', cache_control: { type: 'ephemeral' } });
+  const sentTools = listOf(body.tools);
+  assert.equal(sentTools.length, 2);
+  assert.equal('cache_control' in objOf(sentTools[0]), false);
+  assert.deepEqual(objOf(sentTools[1]).cache_control, { type: 'ephemeral' });
+});
+
+test('callAnthropicWithTools disables prompt caching for custom providers and overridden base URLs', async (t) => {
+  const sent = spyFetch(t, () => sseResponse([
+    'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":1,"output_tokens":0}}}\n\n',
+    'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
+    'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}\n\n',
+    'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}\n\n'
+  ]));
+  const tools = [
+    { name: 'navigate', description: 'Open URL', inputSchema: { type: 'object', properties: { url: { type: 'string' } } } },
+    { name: 'click', description: 'Click element', inputSchema: { type: 'object', properties: { element_id: { type: 'number' } } } }
+  ];
+
+  await callAnthropicWithTools(
+    {
+      provider: 'my-ant',
+      model: 'claude-proxy',
+      customProviders: {
+        'my-ant': {
+          id: 'my-ant',
+          displayName: 'My Ant',
+          protocol: 'anthropic',
+          baseUrl: 'https://proxy.example/anthropic',
+          models: ['claude-proxy'],
+          keyMode: 'none',
+          createdAt: 1,
+          updatedAt: 1
+        }
+      }
+    },
+    [{ role: 'system', content: 'SYS' }, { role: 'user', content: 'Go' }],
+    tools,
+    'auto',
+    'my-ant',
+    new AbortController().signal,
+    null
+  );
+  assert.equal(sent[0].url, 'https://proxy.example/anthropic/v1/messages');
+  const customBody = bodyOf(sent[0]);
+  assert.equal(customBody.system, 'SYS');
+  for (const tool of listOf(customBody.tools)) {
+    assert.equal('cache_control' in objOf(tool), false);
+  }
+
+  await callAnthropicWithTools(
+    { provider: 'anthropic', apiKey: 'sk-ant-1', model: 'claude-3-7-sonnet-20250219', baseUrl: 'https://proxy.example' },
+    [{ role: 'system', content: 'SYS' }, { role: 'user', content: 'Go' }],
+    tools,
+    'auto',
+    'anthropic',
+    new AbortController().signal,
+    null
+  );
+  assert.equal(sent[1].url, 'https://proxy.example/v1/messages');
+  const overriddenBody = bodyOf(sent[1]);
+  assert.equal(overriddenBody.system, 'SYS');
+  for (const tool of listOf(overriddenBody.tools)) {
+    assert.equal('cache_control' in objOf(tool), false);
+  }
 });

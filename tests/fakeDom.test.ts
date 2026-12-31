@@ -1093,3 +1093,47 @@ test('rendered element badges never pollute extractPageText()', () => {
   assert.doesNotMatch(text, /1 2 3 4 5/);
   assert.equal(badgeContainer.style.display, '');
 });
+
+test('doType without element_id selects the requested option on a focused <select> with clean wording', async () => {
+  const selectEl: any = {
+    tagName: 'SELECT',
+    value: 'US',
+    options: [
+      { value: 'US', textContent: 'United States', disabled: false, parentElement: null },
+      { value: 'DE', textContent: 'Germany', disabled: false, parentElement: null }
+    ],
+    getAttribute: (name: string) => (name === 'aria-label' ? 'Country' : null),
+    scrollIntoView: () => {},
+    focus: () => {},
+    closest: () => null,
+    dispatchEvent: () => true,
+    getBoundingClientRect: () => ({ left: 10, top: 20, width: 100, height: 30, right: 110, bottom: 50 })
+  };
+  const fakeWindow = {
+    domCompressor: { getElement: () => null, elements: [] },
+    HTMLInputElement: HTMLInputElementStub,
+    HTMLTextAreaElement: HTMLTextAreaElementStub,
+    InputEvent: InputEventStub,
+    KeyboardEvent: Event,
+    MouseEvent: Event,
+    CSS: { escape: (s: string) => s }
+  };
+  const fakeDocument: any = {
+    contains: () => true,
+    activeElement: selectEl
+  };
+  const executor = new ActionExecutor(fakeDocument, fakeWindow as any);
+
+  const res = await executor.execute({ action: 'type', text: 'DE' });
+  assert.equal(res?.success, true);
+  assert.equal(selectEl.value, 'DE');
+  assert.ok(res && 'message' in res);
+  assert.match(res.message || '', /focused dropdown/);
+  assert.doesNotMatch(res.message || '', /element \[\]/);
+
+  fakeDocument.activeElement = { tagName: 'BUTTON', getAttribute: () => null };
+  const failRes = await executor.execute({ action: 'type', text: 'DE' });
+  assert.equal(failRes?.success, false);
+  assert.ok(failRes && 'error' in failRes);
+  assert.doesNotMatch(failRes.error || '', /element \[\]/i);
+});

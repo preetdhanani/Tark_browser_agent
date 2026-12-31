@@ -603,10 +603,13 @@ function gateFacts(el: ElementSpec, label: string): GateFacts {
   return facts;
 }
 
+const NON_TEXT_INPUT_TYPES = new Set(['button', 'submit', 'reset', 'checkbox', 'radio', 'file', 'image', 'range', 'color', 'hidden']);
+
 function computeFieldKind(el: ElementSpec): string | undefined {
   const tagName = el.tag.toLowerCase();
   if (tagName !== 'input' && tagName !== 'textarea') return undefined;
   const lowerType = (el.type || '').toLowerCase();
+  if (tagName === 'input' && NON_TEXT_INPUT_TYPES.has(lowerType)) return undefined;
   const name = (el.name || '').toLowerCase();
   const id = (el.id || '').toLowerCase();
   const combined = `${name} ${id}`;

@@ -73,6 +73,7 @@ export const getPageElements: ToolHandler = async (input, ctx) => {
   }
   ctx.elementLines.set(tabId, nextLines);
   if (snapshot.docId) ctx.docIds.set(tabId, snapshot.docId);
+  ctx.staleDocIds?.delete(tabId);
   return { text: snapshot.elementsText || '(no interactive elements found)' };
 };
 
@@ -86,6 +87,7 @@ export const find: ToolHandler = async (input, ctx) => {
   if (!outcome.ok) return outcome.result;
   const found = isJsonObject(outcome.exec?.result) ? outcome.exec.result : {};
   if (typeof found.docId === 'string' && found.docId) ctx.docIds.set(tabId, found.docId);
+  ctx.staleDocIds?.delete(tabId);
   const known = ctx.elementLines.get(tabId) ?? new Map<number, string>();
   for (const m of Array.isArray(found.matches) ? found.matches : []) {
     if (isJsonObject(m) && Number.isFinite(Number(m.id)) && typeof m.line === 'string') known.set(Number(m.id), m.line);

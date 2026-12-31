@@ -27,6 +27,9 @@ test('the window field takes a plain count, K and M, and refuses anything else',
 test('a window reads as its model card names it, a used count in thousands with one decimal', () => {
   assert.equal(formatTokens(262_144), '256K');
   assert.equal(formatTokens(131_072), '128K');
+  assert.equal(formatTokens(128_000), '128K');
+  assert.equal(formatTokens(256_000), '256K');
+  assert.equal(formatTokens(32_768), '32K');
   assert.equal(formatTokens(1_048_576), '1M');
   assert.equal(formatTokens(200_000), '200K');
   assert.equal(formatTokens(1_000_000), '1M');

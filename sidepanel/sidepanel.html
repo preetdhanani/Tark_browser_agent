@@ -67,6 +67,7 @@
         </button>
       </div>
       <div class="history-sessions-list" id="historySessionsList"></div>
+      <button class="btn btn-secondary btn-xs" id="moreHistory" hidden>Show older chats</button>
     </div>
 
 
@@ -76,6 +77,13 @@
       <section id="tab-chat" class="tab-panel active">
 
 
+        <div id="pictureChoice" class="form-group" hidden>
+          <span class="subtext-hint">Save screenshots with chats on this device? They may contain private page content.</span>
+          <div class="form-row">
+            <button type="button" class="btn btn-secondary btn-xs" id="keepPictures">Save screenshots</button>
+            <button type="button" class="btn btn-secondary btn-xs" id="skipPictures">Text only</button>
+          </div>
+        </div>
         <div class="timeline-container" id="timeline">
           <div class="empty-state" id="emptyState">
             <div class="empty-glyph" aria-hidden="true">
@@ -147,7 +155,7 @@
 
               <div class="composer-meta">
 
-                <button type="button" class="composer-ring" id="btnContext" aria-haspopup="dialog" aria-expanded="false" aria-controls="contextMenu" aria-label="Context: 0% of 256K used" title="Context: 0% of 256K used"><span class="composer-ring-slot" id="contextRing"></span></button>
+                <button type="button" class="composer-ring" id="btnContext" aria-haspopup="dialog" aria-expanded="false" aria-controls="contextMenu" aria-label="Context: 0% of 128K used" title="Context: 0% of 128K used"><span class="composer-ring-slot" id="contextRing"></span></button>
                 <button type="button" class="composer-meta-btn" id="btnEffort" aria-haspopup="menu" aria-expanded="false" title="How hard the model thinks">Medium</button>
                 <span class="composer-sep">·</span>
                 <button type="button" class="composer-model" id="composerModel" aria-haspopup="menu" aria-expanded="false" title="Model">qwen3.8:27b-mlx</button>
@@ -293,9 +301,15 @@
           </div>
 
 
+          <div class="form-group">
+            <label class="form-label"><input type="checkbox" id="savePictures"> Save screenshots with chats</label>
+            <span class="subtext-hint">Applies to new screenshots. The model still sees the page. Delete a chat to remove its saved pictures.</span>
+            <span class="subtext-hint" id="storageStatus"></span>
+            <button type="button" class="btn btn-secondary btn-xs" id="extraStorage">Allow more local storage for history</button>
+          </div>
           <div class="form-group" id="contextWindowGroup">
             <label class="form-label" for="contextWindowInput">Context window (tokens)</label>
-            <input type="text" id="contextWindowInput" class="form-input" placeholder="From the provider, or 256K" autocomplete="off" spellcheck="false" inputmode="text">
+            <input type="text" id="contextWindowInput" class="form-input" placeholder="From the provider, or 128K" autocomplete="off" spellcheck="false" inputmode="text">
             <span class="subtext-hint" id="contextWindowHint">Takes 200000, 200K or 1M. Empty uses the provider's number. For Ollama it is also num_ctx.</span>
           </div>
 
@@ -351,15 +365,6 @@
               <option value="max">Max (the most the model allows)</option>
             </select>
             <span class="subtext-hint">How hard the model thinks before each step. It is sent in the provider's own reasoning setting and never changes the step limit. Works for built-in and custom endpoints, and falls back automatically if a model rejects it.</span>
-          </div>
-
-          <div class="form-group" id="effortAdaptiveGroup">
-            <label class="form-label" for="effortAdaptiveSelect">Thinking on Routine Steps</label>
-            <select id="effortAdaptiveSelect" class="form-select">
-              <option value="on">Medium on routine steps (Recommended)</option>
-              <option value="off">Same as the chosen effort</option>
-            </select>
-            <span class="subtext-hint">The first step, new page views, and recovery steps always get the full chosen effort; routine actions cap at Medium.</span>
           </div>
 
 

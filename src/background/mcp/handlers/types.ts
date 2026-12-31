@@ -21,6 +21,7 @@ export interface ImageContent {
   imageHeight: number;
   tabId?: number;
   url?: string;
+  shotKey?: string;
 }
 
 export interface CallToolResult {
@@ -105,6 +106,7 @@ export interface ToolHandlerContext {
   tabInScope(tabId: number, rt: RunRuntime): Promise<boolean>;
   elementLines: Map<number, Map<number, string>>;
   docIds: Map<number, string>;
+  staleDocIds?: Map<number, string>;
   lastTyped: Set<number>;
   lastTextHash: Map<number, string>;
   focusSecurity(tabId: number): Promise<ElementSecurity | null>;
@@ -121,6 +123,7 @@ export interface ToolHandlerContext {
   handlePendingChildTab(tabId: number, rt: RunRuntime, message: string): Promise<ToolOutcome | null>;
   observed(tabId: number, text: string, exec: ExecResult | undefined, attachScreenshot?: boolean): Promise<ToolOutcome>;
   pagePreview(targetTabId?: number, signal?: AbortSignal): Promise<string>;
+  savedRecords(): Array<JsonObject>;
 }
 
 export type ToolHandler = (input: ToolHandlerInput, ctx: ToolHandlerContext) => Promise<ToolOutcome>;

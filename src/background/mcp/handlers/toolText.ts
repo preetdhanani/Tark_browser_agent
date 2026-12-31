@@ -60,9 +60,8 @@ export function fieldReadBack(fieldText: string | null | undefined, typed: strin
 
 export function linkNotOpenedNote(elementLine: string): string {
   const path = /\(.*?\bhref="([^"]+)"/.exec(elementLine)?.[1];
-  return path
-    ? `\nNote: the link did not open its page (${path}) in this tab: it may have opened in a new tab, or something may be blocking clicks, such as a cookie or consent banner. Answer a banner first if there is one, or navigate to the link's address.`
-    : '';
+  if (!path || path.startsWith('#')) return '';
+  return `\nNote: the link did not open its page (${path}) in this tab: it may have opened in a new tab, or something may be blocking clicks, such as a cookie or consent banner. Answer a banner first if there is one, or navigate to the link's address.`;
 }
 
 export interface ScrollMeasurement {

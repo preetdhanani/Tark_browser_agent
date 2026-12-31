@@ -156,3 +156,10 @@ test('the stylesheet: a 44 x 28 thumbnail that steps aside in an open group, a 2
     assert.doesNotMatch(rule(sel), /#[0-9a-f]{3,8}\b|rgb/i, `${sel} uses theme tokens only`);
   }
 });
+
+test('the opening shot stays visible once alongside later action pictures', () => {
+  const rows = history();
+  rows[0].imageId = 'opening';
+  const html = render(rows, 'idle');
+  for (const id of ['opening', 'shot-1', 'shot-2']) assert.equal(html.split('data-shot="' + id + '"').length, 2);
+});

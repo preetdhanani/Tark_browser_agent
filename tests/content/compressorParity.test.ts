@@ -93,7 +93,8 @@ test('resolveElementWithStatus detects navigated document and detached element',
   const missingResult = compressor.resolveElementWithStatus(999, initialDocId);
   assert.equal(missingResult.success, false);
   assert.equal(missingResult.stale, true);
-  assert.match(missingResult.error || '', /no longer attached/);
+  assert.match(missingResult.error || '', /not in the current element list/);
+  assert.doesNotMatch(missingResult.error || '', /no longer attached/);
 });
 
 test('getSnapshot writes no data-agent-id attribute on the page\'s elements', () => {

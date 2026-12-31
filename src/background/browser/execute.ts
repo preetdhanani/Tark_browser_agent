@@ -50,6 +50,10 @@ export const LOAD_START_WINDOW_MS = 500;
 
 export const LOAD_COMPLETE_MAX_MS = 10_000;
 
+export function stillLoadingNote(timedOut: boolean | undefined): string {
+  return timedOut ? ` (page was still loading after ${Math.round(LOAD_COMPLETE_MAX_MS / 1000)}s)` : '';
+}
+
 export const SETTLE_QUIET_MAX_MS = 1500;
 
 export const WAIT_POLL_MS = 2000;
@@ -246,9 +250,11 @@ export async function executeAction(
       await waitQuiet(tabId, 300, SETTLE_QUIET_MAX_MS);
       urlAfter = (await getTabUrl(tabId)) || urlAfter;
     }
-    const timeoutNote = loadTimedOut ? ` (page was still loading after ${Math.round(LOAD_COMPLETE_MAX_MS / 1000)}s)` : '';
+    const timeoutNote = stillLoadingNote(loadTimedOut);
     if (urlAfter && urlBefore && urlAfter !== urlBefore) {
-      return { success: true, message: `Waited ${waitedSec}s${earlyNote}${timeoutNote}`, via: 'background', effect: 'url_changed', urlAfter };
+      const urlResult: ExecResult = { success: true, message: `Waited ${waitedSec}s${earlyNote}${timeoutNote}`, via: 'background', effect: 'url_changed', urlAfter };
+      if (loadTimedOut) urlResult.loadTimedOut = true;
+      return urlResult;
     }
     const changed = Boolean(effectDetail && (effectDetail.base === false || effectDetail.textChanged || effectDetail.focusChanged || effectDetail.scrollChanged));
     const waitResult: ExecResult = {
@@ -257,6 +263,7 @@ export async function executeAction(
       via: 'background',
       effect: changed ? 'dom_changed' : 'none',
     };
+    if (loadTimedOut) waitResult.loadTimedOut = true;
     if (effectDetail) waitResult.effectDetail = effectDetail;
     return waitResult;
   }
@@ -334,7 +341,7 @@ export async function executeAction(
 
     const viaSynthetic = res.via === 'synthetic';
     let effect = toEffect(res.effect, res.success && !viaSynthetic ? 'dom_changed' : 'none');
-    if (verb === 'find_element' || verb === 'read_page') effect = 'none';
+    if (verb === 'find_element' || verb === 'read_page' || verb === 'query_table') effect = 'none';
     const isClick = verb === 'click' || verb === 'click_at';
     const isTypeSubmit = verb === 'type' && (res.submitted || Boolean(action?.submit));
     const isPressNav = verb === 'press_key' && effect === 'url_changed';
@@ -364,7 +371,7 @@ export async function executeAction(
       if (settled) effectDetail = settled;
     }
 
-    const isReadOnly = verb === 'read_page' || verb === 'find_element';
+    const isReadOnly = verb === 'read_page' || verb === 'find_element' || verb === 'query_table';
     const delay = deps.actionDelayMs ?? 0;
     if (res.success && !isReadOnly && delay > 0) {
       await doSleep(delay);
@@ -380,7 +387,7 @@ export async function executeAction(
       if (note) oneShot.note = note;
     }
 
-    const timeoutSuffix = loadTimedOut ? ` (page was still loading after ${Math.round(LOAD_COMPLETE_MAX_MS / 1000)}s)` : '';
+    const timeoutSuffix = stillLoadingNote(loadTimedOut);
     const findMessage = res.message ? `${res.message}${timeoutSuffix}` : (timeoutSuffix ? timeoutSuffix.trim() : res.message);
     if (verb === 'find_element' && res.success) {
       oneShot = { label: 'Element Matches', text: findMessage ?? '', step: action.step ?? 0 };
@@ -400,6 +407,7 @@ export async function executeAction(
       syntheticReason: res.syntheticReason,
       oneShot,
     };
+    if (loadTimedOut) out.loadTimedOut = true;
     if (res.stale) out.stale = res.stale;
     if (res.obscuredBy) out.obscuredBy = res.obscuredBy;
     if (res.securityRefusal) out.securityRefusal = res.securityRefusal;

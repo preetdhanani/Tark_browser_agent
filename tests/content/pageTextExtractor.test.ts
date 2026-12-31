@@ -342,3 +342,83 @@ test('masked non-input holders are redacted in page text while hidden masked hol
   const loginText = extract(loginBody, win);
   assert.equal(loginText, 'Sign in to continue');
 });
+
+test('extractFullPageTextFromDocument preserves all uniform non-price rows without lossy collapsing', () => {
+  const rows = Array.from({ length: 10 }, (_, i) =>
+    el('li', {}, `Issue #${101 + i} | Fix paging regression | Open`)
+  );
+  const body = el('body', {}, el('main', {}, el('h1', {}, 'Issues'), ...rows));
+  const full = extractFullPageTextFromDocument(
+    fakeDocument(body) as unknown as Document,
+    fakeWindow() as unknown as Window
+  );
+  assert.doesNotMatch(full, /similar entries/);
+  for (let i = 0; i < 10; i++) {
+    assert.ok(full.includes(`Issue #${101 + i}`), `row #${101 + i} must survive full extraction`);
+  }
+});
+
+test('extractFullPageTextFromDocument still folds exact-identical duplicate lines losslessly', () => {
+  const repeats = Array.from({ length: 5 }, () => el('div', {}, 'Loading...'));
+  const body = el('body', {}, el('main', {}, el('h1', {}, 'Status'), ...repeats));
+  const full = extractFullPageTextFromDocument(
+    fakeDocument(body) as unknown as Document,
+    fakeWindow() as unknown as Window
+  );
+  assert.match(full, /Loading\.\.\. \(repeated 5 times\)/);
+  assert.doesNotMatch(full, /similar entries/);
+});
+
+function fieldWithValue(tag: string, attrs: Record<string, string>, value: string, textContent = ''): FakeElement {
+  const node = el(tag, { attrs }, ...(textContent ? [textContent] : []));
+  Object.defineProperty(node, 'value', { value, writable: true, enumerable: true, configurable: true });
+  return node;
+}
+
+test('live non-masked input and textarea values appear in read_page while masked fields redact and empty/hidden inputs stay silent', () => {
+  const priceInput = fieldWithValue('input', { type: 'text', name: 'price' }, '100');
+  const qtyInput = fieldWithValue('input', { type: 'number', name: 'qty' }, '5');
+  const notesArea = fieldWithValue('textarea', { name: 'notes' }, 'Ship before Friday', 'stale initial text');
+  const emptyInput = fieldWithValue('input', { type: 'text', name: 'promo' }, '');
+  const hiddenInput = fieldWithValue('input', { type: 'hidden', name: 'csrf_token' }, 'hidden-secret-val');
+  const pwInput = fieldWithValue('input', { type: 'password', name: 'password' }, 'my-secret-pw');
+  const ccInput = fieldWithValue('input', { type: 'text', name: 'cc-number' }, '4111222233334444');
+  const otpInput = fieldWithValue('input', { type: 'text', name: 'otp_code' }, '991122');
+
+  const body = el('body', {},
+    el('main', {},
+      el('h1', {}, 'Order Form'),
+      el('div', {}, 'Price ', priceInput),
+      el('div', {}, 'Quantity ', qtyInput),
+      el('div', {}, 'Notes ', notesArea),
+      el('div', {}, 'Promo ', emptyInput),
+      hiddenInput,
+      el('div', {}, 'Password ', pwInput),
+      el('div', {}, 'Card ', ccInput),
+      el('div', {}, 'OTP ', otpInput),
+    ),
+  );
+
+  const text = extract(body);
+  assert.ok(text.includes('Price [value: 100]'), `expected [value: 100] in:\n${text}`);
+  assert.ok(text.includes('Quantity [value: 5]'), `expected [value: 5] in:\n${text}`);
+  assert.ok(text.includes('Notes [value: Ship before Friday]'), `expected live textarea value in:\n${text}`);
+  assert.doesNotMatch(text, /stale initial text/);
+  assert.doesNotMatch(text, /Promo\s+\[value:/);
+  assert.doesNotMatch(text, /hidden-secret-val/);
+  assert.doesNotMatch(text, /my-secret-pw/);
+  assert.doesNotMatch(text, /4111222233334444/);
+  assert.doesNotMatch(text, /991122/);
+  assert.ok(text.includes('Password [field redacted: populated]'));
+  assert.ok(text.includes('Card [field redacted: populated]'));
+  assert.ok(text.includes('OTP [field redacted: populated]'));
+
+  const emptyOnlyBody = el('body', {},
+    el('main', {},
+      el('p', {}, 'Clean form'),
+      fieldWithValue('input', { type: 'text', name: 'search' }, ''),
+      fieldWithValue('input', { type: 'hidden', name: 'token' }, 'abc123'),
+    ),
+  );
+  assert.equal(extract(emptyOnlyBody), 'Clean form');
+});

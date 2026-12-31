@@ -324,7 +324,10 @@ test('a type without submit into an embedded frame stays allowed (the read-back 
 // ---- W2-B5: a type whose prepared point turns into a masked field is a security refusal ----------
 
 test('W2-B5: a type whose re-verified point sits on a masked field answers a security refusal', async (t) => {
-  const r = rig(t, { verify: { default: { success: true, what: 'input "Card number"', hitTag: 'input', fieldKind: 'cc', withinTarget: true } } });
+  const r = rig(t, {
+    resolve: { 5: { tag: 'input', type: 'text', text: 'Code' } },
+    verify: { default: { success: true, what: 'input "Card number"', hitTag: 'input', fieldKind: 'cc', withinTarget: true } },
+  });
   const res = await r.dispatcher.dispatchAction(101, { action: 'type', element_id: 5, text: '4111' }, { docId: 'doc-1' });
   assert.equal(res.success, false);
   assert.equal(res.securityRefusal, true, 'the refusal must be marked, like a click refusal is');

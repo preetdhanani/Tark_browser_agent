@@ -3,10 +3,12 @@ import { click, hover, pressKey, scroll, typeText } from './interaction.ts';
 import { goBack, goForward, closeTab, listTabs, navigate, openTab, switchTab, wait } from './navigation.ts';
 import { find, getPageElements, readPage, takeScreenshot } from './reading.ts';
 import { fetchUrl, finish, webSearch } from './research.ts';
+import { queryTable } from './table.ts';
 import type { ToolHandler, ToolHandlerContext, ToolHandlerInput, ToolOutcome } from './types.ts';
 
 export const TOOL_HANDLERS: ReadonlyMap<string, ToolHandler> = new Map<string, ToolHandler>([
   ['read_page', readPage],
+  ['query_table', queryTable],
   ['get_page_elements', getPageElements],
   ['find', find],
   ['take_screenshot', takeScreenshot],

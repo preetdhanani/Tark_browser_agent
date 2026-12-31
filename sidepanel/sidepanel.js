@@ -1,3 +1,4 @@
+import { pictureKey, formatBytes, storageStatus } from '../src/shared/archive/preferences.ts';
 
 
 import { Storage, DEFAULT_SETTINGS, DEFAULT_PROVIDER_CONFIGS, CHAT_INDEX_KEY } from '../src/shared/storage.ts';
@@ -455,7 +456,8 @@ document.addEventListener('DOMContentLoaded', () => {
       await applyProviderSelection(id);
     }
     });
-    await loadSessionHistory();
+    void initArchiveControls().catch(error => showToast(String(error), 'error'));
+    await loadSessionHistory().catch(error => showToast(String(error), 'error'));
     followSavedSessionChanges();
     await fetchDynamicModels(false);
   })().catch((error) => reportClientError('sidepanel:dom-ready', error));
@@ -537,8 +539,6 @@ async function loadSettings() {
   if (effortSelect) {
     effortSelect.value = normalizeEffort(currentSettings.effortDefault || 'medium');
   }
-  const effortAdaptiveSelect = document.getElementById('effortAdaptiveSelect');
-  if (effortAdaptiveSelect) effortAdaptiveSelect.value = currentSettings.effortAdaptive !== false ? 'on' : 'off';
   setEffort(currentSettings.effortDefault || 'medium');
   applyApprovalMode(currentSettings.autoApprove === false ? 'manual' : 'auto');
 
@@ -853,7 +853,6 @@ async function autoSaveCurrentForm() {
 
     screenshots: true,
     effortDefault: document.getElementById('effortDefaultSelect')?.value || currentSettings.effortDefault || 'medium',
-    effortAdaptive: document.getElementById('effortAdaptiveSelect')?.value !== 'off',
     research: researchFromForm()
   };
   if (maxTokensEl) {
@@ -1560,7 +1559,7 @@ function initEventListeners() {
   }
 
 
-  ['maxStepsInput', 'delayInput', 'ollamaNumPredictInput', 'maxTokensInput', 'llmTimeoutInput', 'effortDefaultSelect', 'effortAdaptiveSelect'].forEach(id => {
+  ['maxStepsInput', 'delayInput', 'ollamaNumPredictInput', 'maxTokensInput', 'llmTimeoutInput', 'effortDefaultSelect'].forEach(id => {
     const el = document.getElementById(id);
     if (el) {
       el.addEventListener('change', () => { void autoSaveCurrentForm(); });
@@ -1907,8 +1906,67 @@ function clearTaskError() {
   if (lastState) renderTimelineFromState(lastState);
 }
 
+let historyLimit = 50;
+let historyRevision = 0;
+
+async function initArchiveControls() {
+  const box = document.getElementById('savePictures');
+  const choice = document.getElementById('pictureChoice');
+  const extra = document.getElementById('extraStorage');
+  const status = document.getElementById('storageStatus');
+  const tab = await chrome.tabs.get(myTabId);
+  if (tab.incognito) {
+    document.getElementById('btnToggleHistory').hidden = true;
+    box.disabled = true;
+    extra.hidden = true;
+    status.textContent = 'Private chats are not saved.';
+    return;
+  }
+  const update = (enabled) => {
+    box.checked = enabled === true;
+    choice.hidden = typeof enabled === 'boolean';
+  };
+  const refresh = async () => {
+    status.textContent = await storageStatus();
+    extra.hidden = await chrome.permissions.contains({ permissions: ['unlimitedStorage'] });
+  };
+  const save = async (keep) => {
+    try {
+      await chrome.storage.local.set({ [pictureKey]: keep });
+      update(keep);
+      await navigator.storage.persist();
+      await refresh();
+    } catch (error) {
+      update((await chrome.storage.local.get(pictureKey))[pictureKey]);
+      showToast(String(error), 'error');
+    }
+  };
+  document.getElementById('keepPictures').onclick = () => save(true);
+  document.getElementById('skipPictures').onclick = () => save(false);
+  box.onchange = () => save(box.checked);
+  extra.onclick = () => chrome.permissions.request({ permissions: ['unlimitedStorage'] }).then(refresh, error => showToast(String(error), 'error'));
+  document.getElementById('moreHistory').onclick = () => {
+    historyLimit += 50;
+    void loadSessionHistory();
+  };
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes[pictureKey]) update(changes[pictureKey].newValue);
+  });
+  const updates = new BroadcastChannel('tark-history');
+  updates.onmessage = () => {
+    if (document.getElementById('historyDrawer').style.display !== 'none') void loadSessionHistory();
+  };
+  update((await chrome.storage.local.get(pictureKey))[pictureKey]);
+  await refresh();
+}
+
 async function loadSessionHistory() {
-  const sessions = await Storage.getSessions();
+  const revision = ++historyRevision;
+  const page = await Storage.getSessions(historyLimit + 1);
+  if (revision !== historyRevision) return;
+  const sessions = page.slice(0, historyLimit);
+  const more = document.getElementById('moreHistory');
+  if (more) more.hidden = page.length <= historyLimit;
   const historyBtn = document.getElementById('btnToggleHistory');
 
 
@@ -1931,7 +1989,7 @@ async function loadSessionHistory() {
       <div class="history-session-item ${isSelected ? 'active' : ''}" data-id="${escapeHtml(session.id)}" tabindex="0" role="button">
         <div class="history-item-info">
           <span class="history-item-title">${escapeHtml(session.task || 'Untitled Session')}</span>
-          <span class="history-item-meta">${escapeHtml(session.timestamp || '')} • ${escapeHtml(session.model || '')}</span>
+          <span class="history-item-meta">${escapeHtml(session.timestamp || '')} • ${escapeHtml(session.model || '')}${session.bytes ? ' • ' + formatBytes(session.bytes) : ''}</span>
         </div>
         <button class="btn-delete-session" data-delete-id="${escapeHtml(session.id)}">${ICONS.trash}</button>
       </div>
@@ -1954,7 +2012,9 @@ async function loadSessionHistory() {
       e.stopPropagation();
       void (async () => {
         const deleteId = btn.getAttribute('data-delete-id');
-        await Storage.deleteSession(deleteId);
+        if (!window.confirm('Delete this chat and its saved screenshots from this device?')) return;
+        const result = await chrome.runtime.sendMessage({ action: 'DELETE_CHAT', tabId: myTabId, payload: { sessionId: deleteId } });
+        if (!result?.success) return showToast(result?.error || 'Unable to delete the chat.', 'error');
         await loadSessionHistory();
       })().catch((error) => reportClientError('sidepanel:delete-session', error));
     });
@@ -2055,7 +2115,15 @@ function renderState(state) {
   }
 
 
-  if (typeof state.chatId === 'string' && state.chatId) currentSessionId = state.chatId;
+  if (state.archiveWarning && state.archiveWarning !== lastState?.archiveWarning) showToast(state.archiveWarning, 'error');
+  if (typeof state.chatId === 'string' && state.chatId) {
+    if (state.chatId !== lastState?.chatId) {
+      shotCache.clear();
+      shotGone.clear();
+      shotLoading.clear();
+    }
+    currentSessionId = state.chatId;
+  }
   lastState = state;
 
   const { status, stepCount, currentPhase, pendingApproval } = state;
@@ -2300,6 +2368,7 @@ function initTimelineFollow(timeline) {
 function attachShotSlots() {
   const slots = document.querySelectorAll('#timeline .act-shot-slot, #timeline .act-head-thumb');
   for (const slot of slots) {
+    if (slot.closest?.('[hidden]') || slot.querySelector?.('img')) continue;
     const thumb = slot.classList.contains('act-head-thumb');
     const imageId = slot.getAttribute(thumb ? 'data-thumb' : 'data-shot') || '';
     if (!imageId) continue;
@@ -2356,6 +2425,7 @@ function attachShotThumb(slot, thumb) {
 function loadShotPicture(imageId, timeoutMs = 3000) {
   if (shotLoading.has(imageId)) return;
   shotLoading.add(imageId);
+  const sessionId = currentSessionId;
   const dataUrlFor = (data, mediaType) => (String(data).startsWith('data:')
     ? String(data)
     : `data:${mediaType || 'image/jpeg'};base64,${data}`);
@@ -2375,12 +2445,26 @@ function loadShotPicture(imageId, timeoutMs = 3000) {
 
 
   const applyAnswer = (answer) => {
+    if (sessionId !== currentSessionId) return release();
+    if (!answer?.success && answer?.error !== 'That picture is no longer kept.') {
+      release();
+      for (const slot of document.querySelectorAll('#timeline .act-shot-slot')) {
+        if (slot.dataset.shot !== imageId) continue;
+        const button = document.createElement('button');
+        button.className = 'btn btn-secondary btn-xs';
+        button.textContent = 'Retry loading screenshot';
+        button.onclick = () => loadShotPicture(imageId);
+        slot.replaceChildren(button);
+      }
+      return;
+    }
     if (answer && answer.success && answer.data) {
       const dataUrl = dataUrlFor(answer.data, answer.mediaType);
       const img = new Image();
       img.src = dataUrl;
       img.decode().then(() => {
 
+        if (sessionId !== currentSessionId) return release();
         setCachedShot(imageId, { dataUrl, img, thumb: img.cloneNode() });
         release();
         attach();
@@ -2401,15 +2485,7 @@ function loadShotPicture(imageId, timeoutMs = 3000) {
 
   try {
     sendBgMessage({ action: 'GET_SCREENSHOT', payload: { imageId } }, (resp) => {
-      if (chrome.runtime.lastError || !resp) {
-
-
-        release();
-        return;
-      }
-      release();
-
-      applyAnswer(resp);
+      applyAnswer(chrome.runtime.lastError ? null : resp);
     });
   } catch {
     release();
@@ -2491,6 +2567,7 @@ function buildTurns(history) {
       cur = {
         turn: item.turn || turns.filter((t) => !t.compacted).length + 1,
         goal: item.prompt,
+        model: item.model,
         openingShot: item.imageId ? { imageId: String(item.imageId), width: Number(item.imageWidth) || 0, height: Number(item.imageHeight) || 0 } : null,
         entries: [],
         answer: null,
@@ -2588,6 +2665,11 @@ function describeAction(action, outcome) {
     case 'read_page': {
       const part = Number.isInteger(action.part) && action.part > 1 ? ` (part ${escapeHtml(String(action.part))})` : '';
       return { icon: ICONS.eye, text: action.element_id !== undefined && action.element_id !== null ? `Read the text of ${label ? quote(label) : `element ${escapeHtml(String(action.element_id))}`}${part}` : `Read page text${part}` };
+    }
+    case 'query_table': {
+      const where = action.source === 'saved' ? 'saved records' : 'page tables';
+      const which = Number.isInteger(action.table) && action.table >= 1 ? ` #${escapeHtml(String(action.table))}` : '';
+      return { icon: ICONS.doc, text: `Queried ${where}${which}` };
     }
 
     case 'read_page_text':return { icon: ICONS.eye, text: 'Read page text' };
@@ -3224,6 +3306,9 @@ function renderTurns(history, status, currentPhase, pendingApproval = null, pend
     const captured = lastShotOf(turn);
     const capturedGone = !!(captured && shotGone.has(captured.imageId));
     const capturedSection = !!(captured && !isLive);
+    const opening = turn.openingShot;
+    const firstPicture = opening && captured?.imageId !== opening.imageId
+      ? shotSlotHtml(opening.imageId, opening.width, opening.height) : '';
 
 
     let headline;
@@ -3304,7 +3389,7 @@ function renderTurns(history, status, currentPhase, pendingApproval = null, pend
 
     const sessionDivider = (turn.turn > 1 || turn.isNewRun)
       ? `<div class="session-divider">
-          <span class="session-tag">⚡ Run #${turn.turn}</span>
+          <span class="session-tag">⚡ Run #${turn.turn}${turn.model ? ' · ' + escapeHtml(turn.model) : ''}</span>
           ${turn.timestamp ? `<span class="session-time">${escapeHtml(turn.timestamp)}</span>` : ''}
         </div>`
       : '';
@@ -3318,13 +3403,13 @@ function renderTurns(history, status, currentPhase, pendingApproval = null, pend
       ${turn.goal ? `<div class="user-goal-card"><span class="goal-label">Goal</span>${escapeHtml(turn.goal)}</div>` : ''}
       ${planPrompt}
       ${confirmPrompt ? confirmPrompt : ''}
-      ${(count || turn.entries.length || planDetail) && !singleRedundantFault ? `<div class="act-group${open ? ' open' : ''}">
+      ${(count || turn.entries.length || planDetail || captured) && (!singleRedundantFault || captured) ? `<div class="act-group${open ? ' open' : ''}">
         <button class="act-head" data-turn="${turn.turn}" aria-expanded="${open}"${captured && !capturedGone ? ` aria-label="${escapeHtml(`${headline}, with a captured page`)}"` : ''}>
           <span class="act-chev">${ICONS.chevron}</span>
           <span class="act-head-text">${headline}</span>
           ${captured && !capturedGone ? `<span class="act-head-thumb" data-thumb="${escapeHtml(String(captured.imageId))}" aria-hidden="true"></span>` : ''}
         </button>
-        <div class="act-body" ${open ? '' : 'hidden'}>${capturedSection ? capturedSectionHtml(captured, capturedGone) : ''}${planDetail}${rows}${phase}</div>
+        <div class="act-body" ${open ? '' : 'hidden'}>${capturedSection ? capturedSectionHtml(captured, capturedGone) : ''}${firstPicture}${planDetail}${rows}${phase}</div>
       </div>` : ''}
       ${turn.answer ? renderFinishCard(Object.assign(turn, { resumable: isLast && !busy }), null) : ''}
     </div>`;
@@ -3379,7 +3464,7 @@ function initTimelineInteraction() {
       head.setAttribute('aria-expanded', String(nowOpen));
       const body = group.querySelector('.act-body');
       if (body) body.hidden = !nowOpen;
-      if (nowOpen) keepIfLast(head);
+      if (nowOpen) { attachShotSlots(); keepIfLast(head); }
       return true;
     }
     const trigger = target.closest('.act-row.has-why, .act-why-expandable');

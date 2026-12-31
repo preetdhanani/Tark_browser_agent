@@ -102,3 +102,16 @@ test('readHtml gives the title and the text from one parse; an SVG <title> is no
   assert.deepEqual(read, { title: 'Docs & more', text: 'Hi' });
   assert.equal(readHtml('<svg><title>icon</title></svg><p>x</p>').title, '');
 });
+
+test('readHtml preserves all uniform non-price table rows without lossy collapsing while keeping exact duplicate folding', () => {
+  const rows = Array.from({ length: 10 }, (_, i) =>
+    `<tr><td>${1000 + i}</td><td>Customer ${1000 + i}</td><td>Active</td></tr>`
+  ).join('');
+  const dupes = Array.from({ length: 5 }, () => '<p>Loading...</p>').join('');
+  const read = readHtml(`<html><body><table>${rows}</table>${dupes}</body></html>`);
+  assert.doesNotMatch(read.text, /similar entries/);
+  for (let i = 0; i < 10; i++) {
+    assert.ok(read.text.includes(`Customer ${1000 + i}`), `row ${1000 + i} must survive readHtml`);
+  }
+  assert.match(read.text, /Loading\.\.\. \(repeated 5 times\)/);
+});

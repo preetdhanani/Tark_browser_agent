@@ -636,3 +636,155 @@ test('InputDispatcher: clickCoordinates completes even if SHOW_CLICK_ANIMATION n
   assert.equal(outcome, 'clicked');
   assert.equal(cdpCommands.filter((c) => c.type === 'mousePressed').length, 1);
 });
+
+test('InputDispatcher: type with element_id on non-editable button refuses before clicking', async (t) => {
+  const cdpMouseCommands: Array<any> = [];
+  let syntheticCalled = false;
+
+  const fc = fakeChrome({
+    debugger: {
+      commands: {
+        'Emulation.setFocusEmulationEnabled': {},
+        'Input.dispatchMouseEvent': (params: any) => {
+          cdpMouseCommands.push(params);
+          return {};
+        }
+      }
+    },
+    tabs: { list: [{ id: 101, url: 'https://example.com' }] },
+    scripting: { executeScript: [{ result: 800 }] },
+    dom: {
+      101: {
+        RESOLVE_ELEMENT_POINT: () => ({
+          success: true,
+          point: { x: 120, y: 80 },
+          tag: 'button',
+          role: 'button',
+          text: 'Open Drawer'
+        }),
+        VERIFY_CLICK_POINT: () => ({ success: true, what: 'button "Open Drawer"', hitTag: 'button', withinTarget: true }),
+        EFFECT_PROBE_BEGIN: () => ({ success: true }),
+        EFFECT_PROBE_END: () => ({ success: true, effect: 'dom_changed' }),
+        EXECUTE_ACTION: () => {
+          syntheticCalled = true;
+          return { success: true };
+        }
+      }
+    }
+  });
+  const restore = fc.install();
+  t.after(() => { restore(); });
+
+  const dispatcher = new InputDispatcher(new CDPManager());
+  const res = await dispatcher.dispatchAction(101, {
+    action: 'type',
+    element_id: 12,
+    text: 'hello'
+  });
+
+  assert.equal(res.success, false);
+  assert.equal(res.via, 'cdp');
+  assert.match(res.error || '', /is not a text field or dropdown/);
+  assert.match(res.error || '', /<button> "Open Drawer"/);
+  assert.equal(cdpMouseCommands.length, 0);
+  assert.equal(syntheticCalled, false);
+});
+
+test('InputDispatcher: type with element_id allows editable role or contentEditable anchor', async (t) => {
+  const cdpEvents: Array<any> = [];
+
+  const fc = fakeChrome({
+    debugger: {
+      commands: {
+        'Emulation.setFocusEmulationEnabled': {},
+        'Input.dispatchMouseEvent': (params: any) => { cdpEvents.push({ method: 'mouse', ...params }); return {}; },
+        'Input.dispatchKeyEvent': (params: any) => { cdpEvents.push({ method: 'key', ...params }); return {}; },
+        'Input.insertText': (params: any) => { cdpEvents.push({ method: 'insertText', ...params }); return {}; }
+      }
+    },
+    tabs: { list: [{ id: 101, url: 'https://example.com' }] },
+    scripting: { executeScript: [{ result: 800 }] },
+    dom: {
+      101: {
+        RESOLVE_ELEMENT_POINT: () => ({
+          success: true,
+          point: { x: 200, y: 100 },
+          tag: 'a',
+          role: 'textbox',
+          contentEditable: true,
+          text: 'Editable Link'
+        }),
+        VERIFY_CLICK_POINT: () => ({ success: true, what: 'a "Editable Link"', hitTag: 'a', withinTarget: true }),
+        EFFECT_PROBE_BEGIN: () => ({ success: true }),
+        EFFECT_PROBE_END: () => ({ success: true, effect: 'dom_changed' })
+      }
+    }
+  });
+  const restore = fc.install();
+  t.after(() => { restore(); });
+
+  const dispatcher = new InputDispatcher(new CDPManager());
+  const res = await dispatcher.dispatchAction(101, {
+    action: 'type',
+    element_id: 9,
+    text: 'hello'
+  });
+
+  assert.equal(res.success, true);
+  assert.equal(res.via, 'cdp');
+  assert.ok(cdpEvents.some((e) => e.method === 'insertText' && e.text === 'hello'));
+});
+
+test('InputDispatcher: type without element_id on focused select routes to synthetic EXECUTE_ACTION', async (t) => {
+  let syntheticPayload: any = null;
+  const cdpMouseCommands: Array<any> = [];
+
+  const fc = fakeChrome({
+    debugger: {
+      commands: {
+        'Emulation.setFocusEmulationEnabled': {},
+        'Input.dispatchMouseEvent': (params: any) => {
+          cdpMouseCommands.push(params);
+          return {};
+        }
+      }
+    },
+    tabs: { list: [{ id: 101, url: 'https://example.com' }] },
+    scripting: { executeScript: [{ result: 800 }] },
+    dom: {
+      101: {
+        EFFECT_PROBE_BEGIN: () => ({
+          success: true,
+          baseline: {
+            url: 'https://example.com',
+            focus: {
+              label: 'select "Country"',
+              editable: false,
+              tag: 'select'
+            }
+          }
+        }),
+        EFFECT_PROBE_END: () => ({ success: true, effect: 'value_set' }),
+        EXECUTE_ACTION: (msg: any) => {
+          syntheticPayload = msg.payload;
+          return { success: true, message: 'Typed 2 characters into the focused dropdown ("Country")' };
+        }
+      }
+    }
+  });
+  const restore = fc.install();
+  t.after(() => { restore(); });
+
+  const dispatcher = new InputDispatcher(new CDPManager());
+  const res = await dispatcher.dispatchAction(101, {
+    action: 'type',
+    text: 'DE'
+  });
+
+  assert.equal(res.success, true);
+  assert.equal(res.via, 'synthetic');
+  assert.match(res.syntheticReason || '', /native select/);
+  assert.equal(syntheticPayload?.action, 'type');
+  assert.equal(syntheticPayload?.text, 'DE');
+  assert.equal(cdpMouseCommands.length, 0);
+});

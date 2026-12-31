@@ -1,7 +1,8 @@
 
 import { clipWithNote, PAGE_TEXT_MORE_HINT } from '../shared/clip.ts';
 import { collapseRepeatedRuns, normalizePageText } from '../shared/textPaging.ts';
-import { computeFieldKind, MASKED_FIELD_KINDS } from './perception.ts';
+import { computeFieldKind, isControlChecked, MASKED_FIELD_KINDS, selectedOptionText } from './perception.ts';
+import { isVisible, labeledControl } from './snapshot.ts';
 export { collapseRepeatedRuns, HAS_LETTER, PAGE_TEXT_PART, pageTextPart, partCount, normalizePageText, collapseRepeatedRunsOnce, REPEAT_MIN_RUN, REPEAT_MAX_UNIT_WORDS, REPEAT_MAX_PASSES, PRICE_LIKE, DELIVERY_LIKE } from '../shared/textPaging.ts';
 export type { PageTextPart } from '../shared/textPaging.ts';
 
@@ -19,9 +20,9 @@ interface CollapsedPageText {
   total: number;
 }
 
-function collapsePageText(text: string): CollapsedPageText {
+function collapsePageText(text: string, lossy = true): CollapsedPageText {
   const scanned = text.length > PAGE_TEXT_SCAN_LIMIT ? text.slice(0, PAGE_TEXT_SCAN_LIMIT) : text;
-  const collapsed = collapseRepeatedRuns(scanned);
+  const collapsed = collapseRepeatedRuns(scanned, { lossy });
   return { text: collapsed, total: collapsed.length + (text.length - scanned.length) };
 }
 
@@ -62,11 +63,92 @@ function isMaskedTextHolder(el: Element): boolean {
   return Boolean(kind && MASKED_FIELD_KINDS.has(kind));
 }
 
-function needsTreeWalk(root: Element): boolean {
+type LookupScope = Pick<Document, 'querySelectorAll'> & Partial<Pick<Document, 'getElementById'>>;
+
+function hasInlineDisplayNone(el: Element): boolean {
+  if ('style' in el && el.style && typeof el.style === 'object' && 'display' in el.style && el.style.display === 'none') {
+    return true;
+  }
+  const attrStyle = typeof el.getAttribute === 'function' ? (el.getAttribute('style') || '') : '';
+  return /display\s*:\s*none/i.test(attrStyle);
+}
+
+function hasInlineVisibilityHidden(el: Element): boolean {
+  if ('style' in el && el.style && typeof el.style === 'object' && 'visibility' in el.style && el.style.visibility === 'hidden') {
+    return true;
+  }
+  const attrStyle = typeof el.getAttribute === 'function' ? (el.getAttribute('style') || '') : '';
+  return /visibility\s*:\s*hidden/i.test(attrStyle);
+}
+
+const NON_VALUE_INPUT_TYPES = new Set(['hidden', 'button', 'submit', 'reset', 'file', 'image', 'checkbox', 'radio']);
+
+function inputLowerType(el: Element): string {
+  const attrType = typeof el.getAttribute === 'function' ? el.getAttribute('type') : null;
+  const rawType = attrType || ('type' in el && typeof el.type === 'string' ? el.type : '') || '';
+  return rawType.toLowerCase();
+}
+
+function isCheckableNativeInput(el: Element): boolean {
+  if ((el.tagName || '').toLowerCase() !== 'input') return false;
+  const lower = inputLowerType(el);
+  return lower === 'checkbox' || lower === 'radio';
+}
+
+function elementLiveValue(el: Element): string {
+  return 'value' in el && typeof el.value === 'string' ? el.value : '';
+}
+
+function formatLiveFieldValue(node: Element): string {
+  const val = elementLiveValue(node);
+  if (isMaskedControl(node)) {
+    return val ? ' [field redacted: populated] ' : '';
+  }
+  const trimmed = val.trim();
+  return trimmed ? ` [value: ${trimmed.slice(0, 120)}] ` : '';
+}
+
+function isControlHidden(el: Element): boolean {
+  if (typeof el.getAttribute === 'function' && el.getAttribute('hidden') !== null) return true;
+  const style = readComputedStyle(el);
+  if (style) {
+    if (style.display === 'none' || style.visibility === 'hidden') return true;
+  } else if (hasInlineDisplayNone(el) || hasInlineVisibilityHidden(el)) {
+    return true;
+  }
+  return typeof el.getBoundingClientRect === 'function' ? !isVisible(el) : false;
+}
+
+function isMaskedControl(el: Element): boolean {
+  const tag = (el.tagName || '').toLowerCase();
+  const type = tag === 'input' ? inputLowerType(el) : (typeof el.getAttribute === 'function' ? (el.getAttribute('type') || '') : '');
+  const kind = computeFieldKind(el, tag, type);
+  return Boolean(kind && MASKED_FIELD_KINDS.has(kind));
+}
+
+function isCheckedProxyLabel(el: Element, doc?: LookupScope | null): Element | null {
+  if ((el.tagName || '').toLowerCase() !== 'label') return null;
+  const control = labeledControl(el, doc);
+  if (!control || !isCheckableNativeInput(control) || isMaskedControl(control)) return null;
+  if (!isControlChecked(control)) return null;
+  return control;
+}
+
+function needsTreeWalk(root: Element, doc?: LookupScope | null): boolean {
   if (('shadowRoot' in root && root.shadowRoot) || isMaskedTextHolder(root)) return true;
+  const tag = (root.tagName || '').toLowerCase();
+  if (tag === 'select' || tag === 'textarea') return true;
+  if (tag === 'input' && !NON_VALUE_INPUT_TYPES.has(inputLowerType(root)) && elementLiveValue(root).length > 0) return true;
+  if (isCheckableNativeInput(root) && isControlChecked(root)) return true;
+  if (tag === 'label' && !hasInlineDisplayNone(root) && !(typeof root.getAttribute === 'function' && root.getAttribute('hidden') !== null)) {
+    if (isCheckedProxyLabel(root, doc)) return true;
+  }
+  if (typeof root.getAttribute === 'function') {
+    if (root.getAttribute('aria-checked') === 'true' || root.getAttribute('aria-selected') === 'true') return true;
+  }
   if (!('children' in root) || !root.children) return false;
   for (const child of Array.from(root.children)) {
-    if (needsTreeWalk(child)) return true;
+    if (needsTreeWalk(child, doc)) return true;
   }
   return false;
 }
@@ -82,14 +164,14 @@ function readComputedStyle(el: Element): CSSStyleDeclaration | null {
   return null;
 }
 
-function collectShadowText(node: Node, chunks: Array<string>, hiddenByVisibility: boolean): void {
+function collectShadowText(node: Node, chunks: Array<string>, hiddenByVisibility: boolean, doc?: LookupScope | null): void {
   if (node.nodeType === 3) {
     if (!hiddenByVisibility && node.textContent) chunks.push(node.textContent);
     return;
   }
   if (!isElementNode(node)) {
     if ('childNodes' in node && node.childNodes) {
-      for (const child of Array.from(node.childNodes)) collectShadowText(child, chunks, hiddenByVisibility);
+      for (const child of Array.from(node.childNodes)) collectShadowText(child, chunks, hiddenByVisibility, doc);
     }
     return;
   }
@@ -97,8 +179,10 @@ function collectShadowText(node: Node, chunks: Array<string>, hiddenByVisibility
   if (SHADOW_SKIP_TAGS.has(tag)) return;
   if (typeof node.getAttribute === 'function' && node.getAttribute('hidden') !== null) return;
   const style = readComputedStyle(node);
-  if (style && style.display === 'none') return;
-  const nextHidden = style ? style.visibility === 'hidden' : hiddenByVisibility;
+  if (style ? style.display === 'none' : hasInlineDisplayNone(node)) return;
+  const nextHidden = style
+    ? style.visibility === 'hidden'
+    : (hasInlineVisibilityHidden(node) ? true : hiddenByVisibility);
 
   if (tag === 'BR') {
     chunks.push('\n');
@@ -113,30 +197,63 @@ function collectShadowText(node: Node, chunks: Array<string>, hiddenByVisibility
     }
     return;
   }
+  if (tag === 'SELECT') {
+    if (!nextHidden && !isControlHidden(node)) {
+      const sel = selectedOptionText(node);
+      if (sel) chunks.push(` [selected: ${sel}] `);
+    }
+    return;
+  }
+  if (tag === 'INPUT' || tag === 'TEXTAREA') {
+    if (!nextHidden && !isControlHidden(node)) {
+      if (tag === 'INPUT' && isCheckableNativeInput(node)) {
+        if (isControlChecked(node)) chunks.push(' [checked] ');
+      } else if (tag === 'TEXTAREA' || !NON_VALUE_INPUT_TYPES.has(inputLowerType(node))) {
+        const formatted = formatLiveFieldValue(node);
+        if (formatted) chunks.push(formatted);
+      }
+    }
+    return;
+  }
   if (isBlock) chunks.push('\n');
 
   if ('shadowRoot' in node && node.shadowRoot && 'childNodes' in node.shadowRoot) {
     for (const child of Array.from(node.shadowRoot.childNodes)) {
-      collectShadowText(child, chunks, nextHidden);
+      collectShadowText(child, chunks, nextHidden, doc);
     }
   } else if (isSlotNode(node)) {
     const assigned = node.assignedNodes({ flatten: true });
     const list = assigned.length > 0 ? assigned : ('childNodes' in node && node.childNodes ? Array.from(node.childNodes) : []);
-    for (const child of list) collectShadowText(child, chunks, nextHidden);
+    for (const child of list) collectShadowText(child, chunks, nextHidden, doc);
   } else if ('childNodes' in node && node.childNodes) {
     for (const child of Array.from(node.childNodes)) {
-      collectShadowText(child, chunks, nextHidden);
+      collectShadowText(child, chunks, nextHidden, doc);
     }
+  }
+
+  let emittedChecked = false;
+  if (!nextHidden && tag === 'LABEL') {
+    const proxy = isCheckedProxyLabel(node, doc);
+    if (proxy && isControlHidden(proxy)) {
+      const proxyId = proxy.id || (typeof proxy.getAttribute === 'function' ? proxy.getAttribute('id') : '') || '';
+      chunks.push(proxyId ? ` [checked: ${proxyId}]` : ' [checked]');
+      emittedChecked = true;
+    }
+  }
+  if (!nextHidden && typeof node.getAttribute === 'function') {
+    if (!emittedChecked && node.getAttribute('aria-checked') === 'true') chunks.push(' [checked]');
+    if (node.getAttribute('aria-selected') === 'true') chunks.push(' [selected]');
   }
 
   if (tag === 'TD' || tag === 'TH') chunks.push('\t');
   else if (isBlock) chunks.push('\n');
 }
 
-export function visibleText(el: Element): string {
-  if (needsTreeWalk(el)) {
+export function visibleText(el: Element, doc?: LookupScope | null): string {
+  const scope = doc ?? el.ownerDocument ?? (typeof document !== 'undefined' ? document : null);
+  if (needsTreeWalk(el, scope)) {
     const chunks: Array<string> = [];
-    collectShadowText(el, chunks, false);
+    collectShadowText(el, chunks, false, scope);
     return normalizePageText(chunks.join(''));
   }
   const raw = ('innerText' in el && typeof el.innerText === 'string' ? el.innerText : undefined) ?? el.textContent ?? '';
@@ -224,7 +341,7 @@ function portalOverlayText(doc: Document, win: Window | null | undefined, contai
   const parts: Array<string> = [];
   const seen = new Set<string>();
   for (const el of kept) {
-    const text = visibleText(el);
+    const text = visibleText(el, doc);
     if (!text || seen.has(text)) continue;
     seen.add(text);
     parts.push(text);
@@ -237,12 +354,12 @@ function chooseContainer(doc: Document): { container: Element; text: string } | 
   for (const selector of CONTENT_SELECTORS) {
     let best: { container: Element; text: string } | null = null;
     for (const candidate of Array.from(doc.querySelectorAll(selector))) {
-      const text = visibleText(candidate);
+      const text = visibleText(candidate, doc);
       if (!best || text.length > best.text.length) best = { container: candidate, text };
     }
     if (best && best.text.length >= PAGE_TEXT_MIN_CHARS) return best;
   }
-  return doc.body ? { container: doc.body, text: visibleText(doc.body) } : null;
+  return doc.body ? { container: doc.body, text: visibleText(doc.body, doc) } : null;
 }
 
 export function readRootOf(doc: Document | null | undefined): Element | null {
@@ -258,7 +375,7 @@ function hasOwnText(el: Element): boolean {
   return Array.from(el.childNodes || []).some((node) => node.nodeType === 3 && (node.textContent || '').trim() !== '');
 }
 
-function windowedText(container: Element, viewportHeight: number): string {
+function windowedText(container: Element, viewportHeight: number, doc: Document): string {
   const top = -WINDOW_ABOVE;
   const bottom = viewportHeight + WINDOW_BELOW;
   const parts: Array<string> = [];
@@ -269,7 +386,7 @@ function windowedText(container: Element, viewportHeight: number): string {
       if (!empty && (rect.bottom < top || rect.top > bottom)) continue;
       const inside = !empty && rect.top >= top && rect.bottom <= bottom;
       if (!empty && (inside || depth >= WINDOW_MAX_DEPTH || child.children.length === 0 || hasOwnText(child))) {
-        const text = visibleText(child);
+        const text = visibleText(child, doc);
         if (text) parts.push(text);
       } else if (child.children.length > 0 && depth < WINDOW_MAX_DEPTH) {
         visit(child, depth + 1);
@@ -325,13 +442,13 @@ function extractText(doc: Document | null, win: Window | null, full: boolean): s
 
     const overlay = portalOverlayText(doc, win, chosen.container);
     const combined = overlay ? `${overlay}\n\n${chosen.text}` : chosen.text;
-    const whole = collapsePageText(combined);
+    const whole = collapsePageText(combined, !full);
     if (full) return markIfEmpty(whole.text);
     let finished = capPageText(whole.text, PAGE_TEXT_CAP, whole.total);
     const scrollY = win ? win.scrollY : 0;
     const vHeight = (win && win.innerHeight) ? win.innerHeight : 800;
     if (scrollY > 200 && whole.text.length > PAGE_TEXT_CAP) {
-      const near = windowedText(chosen.container, vHeight);
+      const near = windowedText(chosen.container, vHeight, doc);
       if (near.length >= PAGE_TEXT_MIN_CHARS) {
         const narrowed = collapsePageText(overlay ? `${overlay}\n\n${near}` : near);
         finished = capPageText(narrowed.text, PAGE_TEXT_CAP, Math.max(whole.total, narrowed.total), PAGE_TEXT_WINDOW_HINT);
@@ -342,7 +459,7 @@ function extractText(doc: Document | null, win: Window | null, full: boolean): s
   } catch {
     let bodyText = '';
     try {
-      bodyText = doc.body ? visibleText(doc.body) : '';
+      bodyText = doc.body ? visibleText(doc.body, doc) : '';
     } catch {
       return PAGE_TEXT_EMPTY_MARKER;
     }

@@ -171,15 +171,11 @@ test('Storage - systemInstructions defaults to Tark and migrates legacy Tarka de
   delete mockStorageData['agent_settings'];
 });
 
-test('Storage - effortAdaptive defaults to true for fresh and legacy settings and preserves explicit false', async () => {
-  delete mockStorageData['agent_settings'];
-  assert.equal((await Storage.getSettings()).effortAdaptive, true);
-
-  mockStorageData['agent_settings'] = { provider: 'nvidia', model: 'm' };
-  assert.equal((await Storage.getSettings()).effortAdaptive, true);
-
-  await Storage.saveSettings({ effortAdaptive: false });
-  assert.equal((await Storage.getSettings()).effortAdaptive, false);
+test('Storage - strips legacy effortAdaptive from loaded settings while keeping effortDefault', async () => {
+  mockStorageData['agent_settings'] = { provider: 'nvidia', model: 'm', effortDefault: 'xhigh', effortAdaptive: true };
+  const loaded = await Storage.getSettings();
+  assert.equal('effortAdaptive' in loaded, false);
+  assert.equal(loaded.effortDefault, 'xhigh');
 
   delete mockStorageData['agent_settings'];
 });

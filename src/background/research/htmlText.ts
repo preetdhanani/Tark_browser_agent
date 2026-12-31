@@ -110,7 +110,7 @@ export function readHtml(html: string): HtmlRead {
     .replaceAll(new RegExp(CELL_MARK, 'g'), '\t');
   return {
     title: plainChars(title ?? '').replaceAll(/\s+/g, ' ').trim(),
-    text: collapseRepeatedRuns(normalizePageText(text))
+    text: collapseRepeatedRuns(normalizePageText(text), { lossy: false })
   };
 }
 

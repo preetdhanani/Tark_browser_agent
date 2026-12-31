@@ -7,7 +7,7 @@ import { scrubKey } from './errors.ts';
 import { OLLAMA_SHOW_TIMEOUT_MS, rememberAnthropicList, rememberGeminiList, rememberOpenRouterList } from './effort.ts';
 import { InsecureTransportError, assertSecureCustomTransport, assertSecureEndpointTransport, watchFetch } from './factory.ts';
 import { ensureExtensionOriginStripped } from './originHeader.ts';
-import { contextLengthOf } from '../../shared/tokens.ts';
+import { contextLengthOf, DEFAULT_CONTEXT_WINDOW } from '../../shared/tokens.ts';
 import type { CustomProvider } from '../../shared/storage.ts';
 import type { LlmSettings } from './types.ts';
 
@@ -502,4 +502,4 @@ export async function getEffectiveContextWindow(settings: LlmSettings, signal?: 
   return { tokens: DEFAULT_CONTEXT_WINDOW, source: 'default' };
 }
 
-export const DEFAULT_CONTEXT_WINDOW = 128_000;
+export { DEFAULT_CONTEXT_WINDOW } from '../../shared/tokens.ts';

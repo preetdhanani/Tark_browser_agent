@@ -13,6 +13,7 @@
     "debugger",
     "declarativeNetRequestWithHostAccess"
   ],
+  "optional_permissions": ["unlimitedStorage"],
   "host_permissions": [
     "<all_urls>"
   ],

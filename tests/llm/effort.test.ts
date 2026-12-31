@@ -32,6 +32,7 @@ import {
   resolveEffortSupport
 } from '../../src/background/llm/effort.ts';
 import { callProviderWithTools } from '../../src/background/llm/index.ts';
+import type { LlmSettings } from '../../src/background/llm/types.ts';
 import { fetchAvailableModels } from '../../src/background/llm/models.ts';
 import { jsonResponse, spyFetch } from '../helpers/llmWire.ts';
 import type { SentRequest } from '../helpers/llmWire.ts';
@@ -224,6 +225,29 @@ test('wire: a custom OpenAI endpoint gets reasoning_effort (both xhigh and max),
   assert.equal('reasoning_effort' in bodyOf(sent[4]), false, 'refused effort retried without reasoning_effort');
   assert.equal(replyFallback.effortSent, null);
   assert.equal(effortSupportOf(settings).dialect, 'none');
+});
+
+test('a custom endpoint lists allowed reasoning_effort levels without quoting the rejected value', async (t) => {
+  const settings = {
+    provider: 'gw', model: 'reasoner', apiKey: 'key',
+    customProviders: {
+      gw: { id: 'gw', displayName: 'Gateway', protocol: 'openai', baseUrl: 'https://gw.example/v1', keyMode: 'apiKey', models: [], createdAt: 1, updatedAt: 1 }
+    }
+  } satisfies LlmSettings;
+  const message = 'reasoning_effort must be one of: none, low, high, max (request id: abc)';
+  const sent = spyFetch(t, (request) => bodyOf(request).reasoning_effort === 'medium'
+    ? jsonResponse({ error: { message, type: 'invalid_request_error', param: 'reasoning_effort' } }, 400)
+    : openaiReply());
+  for (const effort of [routineEffortOf('max'), routineEffortOf('max'), normalizeEffort('max')]) {
+    await callProviderWithTools('gw', settings, HISTORY, '', { tools: TOOLS, effort });
+  }
+  assert.deepEqual(sent.map((request) => bodyOf(request).reasoning_effort), ['medium', 'low', 'low', 'max']);
+  assert.deepEqual(effortSupportOf(settings).values, ['none', 'low', 'high', 'max']);
+  assert.equal(refusedEffortField(422, message, { reasoning_effort: 'medium' }), true);
+  assert.equal(refusedEffortField(400, message, { reasoning_effort: 'high' }), false);
+  assert.equal(refusedEffortField(400, message, { reasoning: { effort: 'medium' } }), false);
+  assert.equal(refusedEffortField(400, 'other_' + message, { reasoning_effort: 'medium' }), false);
+  assert.equal(refusedEffortField(503, message, { reasoning_effort: 'medium' }), false);
 });
 
 test('wire: OpenAI reasoning models get reasoning_effort, no temperature, and max_completion_tokens', async (t) => {

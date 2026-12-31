@@ -415,10 +415,25 @@
   const CC_TOKEN_RE = /(?:^|[^a-z0-9])cc[-_ ]?(?:number|num|no|csc|cvv|cvc|exp|expiry|expiration|name|given|family|type)/i;
   const CC_FIELD_RE = /(?:^|[^a-z0-9])(?:cvv|cvc|csc|kreditkarte|kreditkarten|cardnumber|cardnum|cardholder)(?:[^a-z0-9]|$)/i;
   const CC_WORD_RE = /(?:credit|debit|payment|bank)[-_ ]?card|card[-_ ]?(?:no|num|number|exp|expiry|expiration|month|year|cvv|cvc|csc|security|verification|code|pin|pan|holder|owner|digits|last4|brand|type)|(?:^|\s)card(?:\s|$)/i;
-  const OTP_EXPLICIT_RE = /otp|2fa|twofa|mfa|(?:^|[^a-z0-9])tan(?:[^a-z0-9]|$)|one[-_ ]?time|verification|authenticator|passcode|(?:verification|verify|confirm(?:ation)?|security|auth|login|signin|sms|mobile|phone|pass)[-_ ]?code|(?:csrf|auth|access|session|bearer|refresh|api)[-_ ]?tokens?|(?:^|[^a-z0-9])tokens?(?:[^a-z0-9]|$)/i;
-  const OTP_HOLDER_RE = /otp|2fa|twofa|mfa|(?:^|[^a-z0-9])tan(?:[^a-z0-9]|$)|one[-_ ]?time|verification|authenticator|passcode|(?:verification|verify|confirm(?:ation)?|security|auth|login|signin|sms|mobile|phone|pass)[-_ ]?code|(?:\d+|four|six|eight)[-_ ]?digit[-_ ]?code|(?:csrf|auth|access|session|bearer|refresh|api)[-_ ]?tokens?/i;
-  const BENIGN_CODE_RE = /(?:postal|zip|post|area|country|currency|sort|qr|bar|promo|coupon|voucher|discount|source|src|editor|lang|language|programming|course|class|product|item|sku|order|tracking|airport|station|branch|bank|swift|bic|iban|color|colour|hex|error|status|http|invite|referral)[-_ ]?code|code[-_ ]?(?:editor|input|box|area|block|snippet|lang|language)/i;
-  const SECRET_TOKEN_RE = /(?:csrf|auth|access|session|bearer|refresh|api)[-_ ]?tokens?/i;
+  const OTP_EXPLICIT_RE = /otp|totp|hotp|2fa|twofa|mfa|(?:^|[^a-z0-9])tan(?:[^a-z0-9]|$)|one[-_ ]?time|verification|authenticator|passcode|(?:\d+|four|six|eight)[-_ ]?digit[-_ ]?code|code[-_ .]?(?:verification|verify|challenge|auth)|(?:verification|verify|confirm(?:ation)?|reset|recovery|backup|secret|access|activation|unlock|challenge|two[-_ ]?(?:factor|step)|2[-_ ]?step|multi[-_ ]?factor|single[-_ ]?use|temp(?:orary)?|security|auth|login|signin|sms|email|phone|mobile|device|user|pair(?:ing)?|pass|pin)[-_ .]?code|(?:csrf|auth|access|session|bearer|refresh|api)[-_ .]?tokens?|(?:^|[^a-z0-9])tokens?(?:[^a-z0-9]|$)/i;
+  const OTP_HOLDER_RE = /otp|totp|hotp|2fa|twofa|mfa|(?:^|[^a-z0-9])tan(?:[^a-z0-9]|$)|one[-_ ]?time|verification|authenticator|passcode|(?:\d+|four|six|eight)[-_ ]?digit[-_ ]?code|code[-_ .]?(?:verification|verify|challenge|auth)|(?:verification|verify|confirm(?:ation)?|reset|recovery|backup|secret|access|activation|unlock|challenge|two[-_ ]?(?:factor|step)|2[-_ ]?step|multi[-_ ]?factor|single[-_ ]?use|temp(?:orary)?|security|auth|login|signin|sms|email|phone|mobile|device|user|pair(?:ing)?|pass|pin)[-_ .]?code|(?:csrf|auth|access|session|bearer|refresh|api)[-_ .]?tokens?/i;
+  const STANDALONE_CODE_RE = /(?:^|[^a-z0-9])code(?:[^a-z0-9]|$)/i;
+  const CODE_OCCURRENCE_RE = /(?:^|[^a-z0-9])(code)(?=$|[^a-z0-9])/gi;
+  const CODE_CONTENT_SUFFIX_RE = /^[-_ ]?(?:editor|block|snippet|lang|language)(?:[^a-z0-9]|$)/i;
+  const GENERIC_CODE_PREFIXES = new Set([
+    'enter', 'reenter', 'your', 'the', 'my', 'a', 'an', 'this', 'that', 'our', 'its', 'some', 'any',
+    'input', 'inp', 'insert', 'type', 'provide', 'paste', 'please', 'pls', 'new', 'old',
+    'valid', 'invalid', 'correct', 'right', 'wrong', 'send', 'sent', 'receive', 'received',
+    'get', 'obtain', 'request', 'fill', 'submit', 'give', 'add', 'put', 'set', 'use', 'using',
+    'with', 'for', 'of', 'in', 'on', 'to', 'from', 'here', 'now', 'next',
+    'field', 'fld', 'txt', 'text', 'box', 'form', 'modal', 'dialog', 'popup', 'panel',
+    'ctrl', 'control', 'elem', 'element', 'num', 'number', 'no', 'val', 'value',
+    'str', 'string', 'data', 'info', 'code', 'entry', 'label', 'placeholder', 'title',
+    'confirm', 'verify', 'check', 'secret', 'private', 'public', 'step', 'digit', 'digits',
+    'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten',
+    'single', 'unique', 'random', 'generated', 'numeric', 'alphanumeric', 'first', 'second', 'last', 'final',
+  ]);
+  const SECRET_TOKEN_RE = /(?:csrf|auth|access|session|bearer|refresh|api)[-_ .]?tokens?/i;
 
   const NON_INPUT_HOLDER_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton']);
 
@@ -445,11 +460,29 @@
     return doc && typeof doc.getElementById === 'function' ? doc.getElementById(id) : null;
   }
 
+  function isPieceQualifiedCode(piece) {
+    CODE_OCCURRENCE_RE.lastIndex = 0;
+    let match;
+    while ((match = CODE_OCCURRENCE_RE.exec(piece)) !== null) {
+      const codeStart = match.index + match[0].length - match[1].length;
+      const codeEnd = codeStart + match[1].length;
+      if (CODE_CONTENT_SUFFIX_RE.test(piece.slice(codeEnd))) continue;
+      const prefixMatch = /([a-z0-9]+)[-_ .]+$/i.exec(piece.slice(0, codeStart));
+      if (!prefixMatch) return false;
+      const rawPrefix = prefixMatch[1].toLowerCase();
+      const basePrefix = rawPrefix.replace(/\d+$/, '');
+      if (basePrefix.length < 2 || GENERIC_CODE_PREFIXES.has(rawPrefix) || GENERIC_CODE_PREFIXES.has(basePrefix)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   function fieldLabelEvidenceOf(el) {
-    const parts = [];
+    const pieces = [];
     const push = (v) => {
-      const s = typeof v === 'string' ? v.trim().replaceAll(/\s+/g, ' ') : '';
-      if (s) parts.push(s);
+      const s = typeof v === 'string' ? v.trim().replaceAll(/\s+/g, ' ').toLowerCase() : '';
+      if (s) pieces.push(s);
     };
     const attr = (name) => (typeof el.getAttribute === 'function' ? el.getAttribute(name) : null);
     push(attr('name'));
@@ -466,8 +499,7 @@
       }
     }
     if (el.labels && 'length' in el.labels) {
-      const texts = Array.from(el.labels).map((lbl) => String(lbl.textContent || '').trim().replaceAll(/\s+/g, ' ')).filter(Boolean);
-      if (texts.length) push(texts.join(' '));
+      for (const lbl of Array.from(el.labels)) push(lbl.textContent);
     }
     const id = el.id || attr('id') || '';
     const doc = el.ownerDocument || (typeof document !== 'undefined' ? document : null);
@@ -490,7 +522,7 @@
       }
       if (parentLabel) push(parentLabel.textContent);
     }
-    return parts.join(' ').toLowerCase();
+    return { pieces, combined: pieces.join(' ') };
   }
 
   function computeFieldKindOf(el) {
@@ -500,10 +532,11 @@
     const isHolder = !isNativeField && isNonInputTextHolder(el, tag);
     if (!isNativeField && !isHolder) return undefined;
     const lowerType = String((el.getAttribute && el.getAttribute('type')) || el.type || '').toLowerCase();
-    const combined = fieldLabelEvidenceOf(el);
+    if (tag === 'input' && NOT_TEXT_INPUTS.has(lowerType)) return undefined;
+    const { pieces, combined } = fieldLabelEvidenceOf(el);
     if (lowerType === 'password' || combined.includes('password') || combined.includes('passwort')) return 'password';
     if (isHolder) {
-      if (/(?:e-?mail|mail)[-_ ]?(?:code|otp|token)/i.test(combined)) return 'otp';
+      if (/(?:e-?mail|mail)[-_ .]?(?:code|otp|token)/i.test(combined)) return 'otp';
       if (CC_TOKEN_RE.test(combined) || CC_FIELD_RE.test(combined) || CC_WORD_RE.test(combined)) return 'cc';
       if (OTP_HOLDER_RE.test(combined)) return 'otp';
       return undefined;
@@ -513,11 +546,11 @@
       if (/address|street|city|zip|postal|postcode|plz|strasse|(?:^|[^a-z0-9])(?:wohn|geburts|arbeits)?orts?(?:[^a-z0-9]|$)/i.test(combined)) return 'address';
       return 'text';
     }
-    if (/(?:e-?mail|mail)[-_ ]?(?:code|otp|token)/i.test(combined)) return 'otp';
+    if (/(?:e-?mail|mail)[-_ .]?(?:code|otp|token)/i.test(combined)) return 'otp';
     if (lowerType === 'email' || combined.includes('email') || combined.includes('e-mail')) return 'email';
     if (CC_TOKEN_RE.test(combined) || CC_FIELD_RE.test(combined) || CC_WORD_RE.test(combined) || (lowerType === 'tel' && combined.includes('cc'))) return 'cc';
     if (OTP_EXPLICIT_RE.test(combined)) return 'otp';
-    if (!BENIGN_CODE_RE.test(combined) && /(?:^|[^a-z0-9])code(?:[^a-z0-9]|$)/i.test(combined)) return 'otp';
+    if (pieces.some((piece) => STANDALONE_CODE_RE.test(piece) && !isPieceQualifiedCode(piece))) return 'otp';
     if (lowerType === 'search' || /search|suche|query/i.test(combined)) return 'search';
     if (/address|street|city|zip|postal|postcode|plz|strasse|(?:^|[^a-z0-9])(?:wohn|geburts|arbeits)?orts?(?:[^a-z0-9]|$)/i.test(combined)) return 'address';
     return 'text';
@@ -697,10 +730,30 @@
   }
 
 
+  function isInternalAriaTokenOf(value) {
+    if (!value || /\s/.test(value)) return false;
+    return /^[a-z][a-z0-9]*(?:[-_:](?:[A-Z0-9]{4,}|[a-z0-9]*\d[a-z0-9]*))+$/.test(value);
+  }
+
   function labelOfElement(el) {
     if (!el || el.nodeType !== 1) return '';
     const tag = el.tagName.toLowerCase();
-    let name = el.getAttribute('aria-label') || '';
+    const ariaLabel = typeof el.getAttribute === 'function' ? (el.getAttribute('aria-label') || '') : '';
+    const ariaDescribedBy = typeof el.getAttribute === 'function' ? (el.getAttribute('aria-describedby') || '') : '';
+    const cleanAria = String(ariaLabel).replaceAll(/\s+/g, ' ').trim();
+    const cleanDesc = String(ariaDescribedBy).replaceAll(/\s+/g, ' ').trim();
+    const assocText = el.labels && el.labels[0]
+      ? String(el.labels[0].innerText || el.labels[0].textContent || '').replaceAll(/\s+/g, ' ').trim()
+      : '';
+    const ariaIsInternal = Boolean(
+      cleanAria && (
+        (cleanDesc && cleanDesc.split(/\s+/).includes(cleanAria))
+        || isInternalAriaTokenOf(cleanAria)
+      )
+    );
+    let name = assocText && assocText.toLowerCase() !== cleanAria.toLowerCase() && ariaIsInternal
+      ? assocText
+      : ariaLabel;
     if (!name) {
       const ids = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
       name = ids.map((id) => { const n = document.getElementById(id); return n ? (n.innerText || n.textContent || '') : ''; }).join(' ');
@@ -768,9 +821,75 @@
   }
 
 
+  function labeledControlOf(label) {
+    if (!label || String(label.tagName || '').toUpperCase() !== 'LABEL') return null;
+    if (label.control && label.control.nodeType === 1) return label.control;
+    const forId = typeof label.getAttribute === 'function' ? label.getAttribute('for') : null;
+    if (forId) {
+      const found = lookupByIdForField(label, forId);
+      if (found) return found;
+    }
+    if (typeof label.querySelector === 'function') {
+      try {
+        return label.querySelector('input, select, textarea');
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+
+
+  function isHiddenCheckableControl(ctrl) {
+    if (!ctrl || ctrl.nodeType !== 1) return false;
+    const cTag = String(ctrl.tagName || '').toUpperCase();
+    const cType = String((typeof ctrl.getAttribute === 'function' && ctrl.getAttribute('type')) || ctrl.type || '').toLowerCase();
+    if (cTag !== 'INPUT' || (cType !== 'checkbox' && cType !== 'radio')) return false;
+    if (typeof ctrl.getAttribute === 'function' && ctrl.getAttribute('hidden') !== null) return true;
+    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+      try {
+        const cs = window.getComputedStyle(ctrl);
+        if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return true;
+      } catch {
+        return false;
+      }
+    }
+    if (ctrl.style && (ctrl.style.display === 'none' || ctrl.style.visibility === 'hidden')) return true;
+    try {
+      const cr = typeof ctrl.getBoundingClientRect === 'function' ? ctrl.getBoundingClientRect() : null;
+      if (!cr || cr.width <= 2 || cr.height <= 2) return true;
+    } catch {
+      return false;
+    }
+    return false;
+  }
+
+
   function controlSummary(el, vw, vh) {
     if (!el || el.nodeType !== 1 || isTarkUiNode(el)) return null;
     const tag = String(el.tagName || '').toUpperCase();
+    if (tag === 'LABEL') {
+      if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+        let lStyle;
+        try { lStyle = window.getComputedStyle(el); } catch { lStyle = null; }
+        if (lStyle && (lStyle.display === 'none' || lStyle.visibility === 'hidden' || Number.parseFloat(lStyle.opacity) === 0)) return null;
+      }
+      let lRect;
+      try { lRect = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null; } catch { lRect = null; }
+      if (!lRect || lRect.width <= 0 || lRect.height <= 0 || lRect.bottom <= 0 || lRect.right <= 0 || lRect.top >= vh || lRect.left >= vw) return null;
+      const ctrl = labeledControlOf(el);
+      if (!isHiddenCheckableControl(ctrl) || isMaskedField(ctrl)) return null;
+      const ctrlType = String((typeof ctrl.getAttribute === 'function' && ctrl.getAttribute('type')) || ctrl.type || '').toLowerCase();
+      const rawLabel = (typeof el.getAttribute === 'function' && el.getAttribute('aria-label'))
+        || (typeof el.innerText === 'string' ? el.innerText : (el.textContent || ''))
+        || (typeof el.getAttribute === 'function' && el.getAttribute('title'))
+        || ctrl.id
+        || (typeof ctrl.getAttribute === 'function' && ctrl.getAttribute('name'))
+        || 'label';
+      const labelText = String(rawLabel).replaceAll(/\s+/g, ' ').trim().slice(0, 60);
+      const checked = 'checked' in ctrl ? Boolean(ctrl.checked) : (typeof ctrl.getAttribute === 'function' && ctrl.getAttribute('checked') !== null);
+      return `[${ctrlType} ${labelText}: ${checked ? 'checked' : 'unchecked'}]`;
+    }
     const maskedHolder = tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT' && isMaskedField(el);
     if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT' && !maskedHolder) return null;
     const type = String((typeof el.getAttribute === 'function' && el.getAttribute('type')) || el.type || 'text').toLowerCase();

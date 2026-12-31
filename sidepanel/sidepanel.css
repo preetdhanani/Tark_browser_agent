@@ -3354,3 +3354,6 @@ a.audit-url:focus-visible { outline: 2px solid var(--accent); outline-offset: 1p
   height: 14px;
   flex: none;
 }
+
+#pictureChoice[hidden], #extraStorage[hidden], #moreHistory[hidden], #btnToggleHistory[hidden] { display: none; }
+#pictureChoice { padding: 10px 14px; border-bottom: 1px solid var(--border); }

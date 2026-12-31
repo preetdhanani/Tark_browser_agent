@@ -82,10 +82,13 @@ interface AnthropicHeaders {
   [name: string]: string;
 }
 
+type AnthropicCacheControl = { type: 'ephemeral' };
+
 type AnthropicToolPayload = {
   name: string;
   description: string;
   input_schema: JsonObject;
+  cache_control?: AnthropicCacheControl;
 };
 
 function parseJsonObject(raw: string | JsonObject | undefined): JsonObject {
@@ -236,6 +239,8 @@ export async function callAnthropicWithTools(
     headers['x-api-key'] = apiKey;
   }
 
+  const usePromptCache = !custom && root === 'https://api.anthropic.com';
+
   const anthropicTools: Array<AnthropicToolPayload> = (tools || []).map((t) => ({
     name: t.name,
     description: t.description || '',
@@ -250,8 +255,14 @@ export async function callAnthropicWithTools(
     temperature: settings.temperature ?? 0.1,
     stream: true
   };
-  if (system) payload.system = system;
+  if (system) {
+    payload.system = usePromptCache
+      ? [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }]
+      : system;
+  }
   if (anthropicTools.length) {
+    const lastTool = anthropicTools.at(-1);
+    if (usePromptCache && lastTool) lastTool.cache_control = { type: 'ephemeral' };
     payload.tools = anthropicTools;
     payload.tool_choice = { type: toolChoice === 'none' ? 'none' : 'auto' };
   }

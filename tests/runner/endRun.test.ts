@@ -74,6 +74,28 @@ test('Stop writes the "Stopped by you" row the panel draws', async (t) => {
   assert.deepEqual(runner.stop(), { success: false, error: 'No task is running or paused.' }, 'a stopped run cannot be stopped again');
 });
 
+test('endRun releases the MCP transcript but keeps the client for post-run screenshots', async (t) => {
+  const restore = fakeChrome({ storage: true, tabs: true, dom: true }).install();
+  t.after(restore);
+  t.mock.method(cdp, 'detach', async () => {});
+  const runner = new AgentRunner(623, 'default');
+  const calls = { stops: 0, releases: 0 };
+  const loop = {
+    stop() { calls.stops += 1; },
+    releaseTranscript() { calls.releases += 1; },
+    getScreenshot: async (imageId: string) => imageId === 'shot_1' ? { data: 'AAA', mediaType: 'image/jpeg' } : null
+  };
+  (runner as any).mcpClient = loop;
+  runner.recordEntry({ type: 'user_goal', turn: 1, prompt: 'Do it', timestamp: '', isNewRun: true });
+  runner.setRunStatus('running');
+  assert.equal(runner.endRun('idle', finishEntry('Done.', '', undefined, 'done')), true);
+  assert.equal(calls.stops, 1, 'the loop was told to stop');
+  assert.equal(calls.releases, 1, 'the transcript was released');
+  assert.equal((runner as any).mcpClient, loop, 'the client stays attached');
+  assert.deepEqual(await runner.getScreenshot('shot_1'), { data: 'AAA', mediaType: 'image/jpeg' });
+  assert.equal(await runner.getScreenshot('missing'), null);
+});
+
 test('New chat stops the loop before it clears the thread', async (t) => {
   const restore = fakeChrome({ storage: true, tabs: true, dom: true }).install();
   t.after(restore);

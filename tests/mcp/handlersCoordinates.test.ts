@@ -93,7 +93,8 @@ function makeContext(options: {
     screenshotDepsFor: options.screenshotDepsFor ?? unused,
     handlePendingChildTab: unused,
     observed: unused,
-    pagePreview: unused
+    pagePreview: unused,
+    savedRecords: unused
   };
 }
 

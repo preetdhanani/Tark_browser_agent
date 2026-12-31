@@ -8,6 +8,7 @@ export interface RunSnapshot {
   status: RunStatus;
   task: string;
   history: Array<HistoryEntry>;
+  historyCount?: number;
   planSteps: Array<{ text: string; status: string }>;
   stepCount: number;
   pauseReason: 'user' | null;
@@ -111,6 +112,7 @@ function parseRunSnapshot(raw: JsonValue | undefined): RunSnapshot | null {
     stateVersion: typeof raw.stateVersion === 'number' ? raw.stateVersion : 0,
     savedAt: typeof raw.savedAt === 'number' ? raw.savedAt : 0,
   };
+  if (typeof raw.historyCount === 'number') out.historyCount = raw.historyCount;
   if (raw.lastCall === null) out.lastCall = null;
   else if (isJsonObject(raw.lastCall)) {
     out.lastCall = {
@@ -156,6 +158,7 @@ function snapshotToJson(snapshot: RunSnapshot): JsonObject {
     stateVersion: snapshot.stateVersion,
     savedAt: snapshot.savedAt,
   };
+  if (snapshot.historyCount !== undefined) out.historyCount = snapshot.historyCount;
   if (snapshot.lastCall !== undefined) out.lastCall = snapshot.lastCall ? { ...snapshot.lastCall } : null;
   if (snapshot.peakCallTokens !== undefined) out.peakCallTokens = snapshot.peakCallTokens;
   if (snapshot.runStats !== undefined) out.runStats = snapshot.runStats ? { ...snapshot.runStats } : null;

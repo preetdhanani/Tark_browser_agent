@@ -167,7 +167,7 @@ Effort sets how hard the model thinks, never how many steps a run takes (that is
 It resolves what a model takes in this order: a custom endpoint takes nothing; a model that refused the fields at run time takes nothing; what the endpoint reported wins (OpenRouter `supported_parameters` and `reasoning.supported_efforts`, Gemini `thinking`, Anthropic `capabilities`, Ollama `capabilities` and `thinking.values`); then the built-in list of model families.
 Discovery is kept in `chrome.storage.local` under `effort_capabilities`.
 The tool calls in `src/background/llm/index.ts` apply the fields, and a 400 that refuses one is sent again without it, or with a value from the "expected one of" list of the error.
-The tool loop (`src/background/mcp/client.ts`) sends the chosen level on the first round, after a failed tool and at the step limit, and one level less on routine rounds unless `effortAdaptive` is false.
+The tool loop (`src/background/mcp/client.ts`) always sends the chosen effort level on every round.
 Each "Model call" log event carries the effort as chosen and as sent, and the model's reasoning text when the provider returns it.
 The side panel asks `GET_EFFORT_SUPPORT` whenever the model changes and offers only the supported levels.
 Tests: `tests/llm/effort.test.ts` covers effort normalization, support discovery, and fallback behavior.
@@ -187,7 +187,7 @@ The side panel renders a run as cards in one timeline (`sidepanel/sidepanel.js`,
 - **Partial Card**: the card of a run that ended before it finished (a Stop, the step cap, a blocked site, a worker restart).
   It is never "Done" and never gets the complete icon: the subtitle says why the run ended, and a stopped or interrupted run gets a Resume button that sends "Resume the unfinished task." like a typed prompt.
 - **Studio Mono Theme (`sidepanel/sidepanel.css`)**: monospace typography and status indicators, using the `--surface` variable for hover and active states.
-- **Settings**: model and provider, context window, step limit (up to 1,000), delay, Ollama num_predict, LLM timeout, the default effort, and whether routine steps think one level less (`effortAdaptive`).
+- **Settings**: model and provider, context window, step limit (up to 1,000), delay, Ollama num_predict, LLM timeout, and the default effort.
   There are no planner or reflect model overrides: the agent plans and acts with the same model.
 - **Message Dispatch**: `src/background/background.ts` handles `CONFIRM_ACTION` and `APPROVE_PLAN` from the side panel, forwarding the decision into the runner.
 Tests in `tests/sidepanel/cards.test.js` cover the card HTML rendering and event handlers.

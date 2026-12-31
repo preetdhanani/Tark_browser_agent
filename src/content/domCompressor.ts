@@ -9,12 +9,13 @@ import {
 } from './pageText.ts';
 import { generateDocId, getElementFromMap, isAttached, resolveElementWithStatus } from './refMap.ts';
 import type { ElementMap, ResolveElementResult } from './refMap.ts';
-import { associatedLabelText, childImgAltTexts, childSvgIconHints, computeRole, computeFieldKind, computeFormKind, computeHrefDomain, getElementSummary as formatElementSummary, getFocusedElementInfo, siblingLabelText, visibleElementText } from './perception.ts';
+import { associatedLabelText, childImgAltTexts, childSvgIconHints, computeRole, computeFieldKind, computeFormKind, computeHrefDomain, getElementSummary as formatElementSummary, getFocusedElementInfo, isControlChecked, isControlDisabled, MASKED_FIELD_KINDS, proxyCheckableKind, selectedOptionText, siblingLabelText, visibleElementText } from './perception.ts';
 import type { FormattedElement, ElementInfoRecord } from './perception.ts';
 import {
   getCssPath,
   findInteractiveElements,
   isVisible,
+  labeledControl,
   orderByViewport,
   viewportPosition
 } from './snapshot.ts';
@@ -65,6 +66,9 @@ export interface FindFields {
   alt: string;
   hrefPath: string;
   role: string;
+  id?: string;
+  state?: string;
+  value?: string;
 }
 
 export interface FindCandidate<T> {
@@ -75,8 +79,10 @@ export interface FindCandidate<T> {
 }
 
 const FIND_FIELD_WEIGHTS: Array<[keyof FindFields, number]> = [
-  ['text', 3], ['ariaLabel', 3], ['placeholder', 2], ['name', 2], ['title', 2], ['alt', 2], ['hrefPath', 1], ['role', 1]
+  ['text', 3], ['ariaLabel', 3], ['placeholder', 2], ['name', 2], ['id', 2], ['state', 2], ['title', 2], ['alt', 2], ['value', 1], ['hrefPath', 1], ['role', 1]
 ];
+
+const CHECKABLE_ROLES = new Set(['checkbox', 'radio', 'switch', 'menuitemcheckbox', 'menuitemradio']);
 
 const FIND_FILLER = new Set(['a', 'an', 'the', 'or', 'and', 'of', 'to', 'for', 'on', 'in', 'link', 'button', 'element', 'page', 'field', 'input', 'box', 'tab', 'icon', 'menu', 'item']);
 
@@ -419,19 +425,67 @@ export class DOMCompressor {
         }
       }
       const attr = (name: string): string => (el.getAttribute && el.getAttribute(name)) || '';
+      const rawProxy = tag === 'label' ? labeledControl(el) : null;
+      const rawProxyTag = rawProxy ? (rawProxy.tagName || '').toLowerCase() : '';
+      const rawProxyType = rawProxy
+        ? (((rawProxy.getAttribute && rawProxy.getAttribute('type')) || ('type' in rawProxy && typeof rawProxy.type === 'string' ? rawProxy.type : '') || '').toLowerCase())
+        : '';
+      const proxy = rawProxy && !(rawProxyTag === 'input' && rawProxyType === 'hidden') ? rawProxy : null;
+      const proxyTag = proxy ? rawProxyTag : '';
+      const proxyType = proxy ? rawProxyType : '';
+      const proxyAttr = (name: string): string => (proxy && proxy.getAttribute && proxy.getAttribute(name)) || '';
+      const proxyKind = proxyCheckableKind(proxy);
+      const elRole = attr('role').toLowerCase();
+      const isCheckable = (tag === 'input' && (type === 'checkbox' || type === 'radio'))
+        || Boolean(proxyKind)
+        || CHECKABLE_ROLES.has(elRole)
+        || (typeof el.getAttribute === 'function' && el.getAttribute('aria-checked') !== null);
+      const stateTokens: Array<string> = [];
+      if (isCheckable) {
+        const isChecked = isControlChecked(el) || Boolean(proxyKind && proxy && isControlChecked(proxy));
+        stateTokens.push(isChecked ? 'checked' : 'unchecked');
+      }
+      if (isControlDisabled(el) || (proxy ? isControlDisabled(proxy) : false)) stateTokens.push('disabled');
+      if (attr('aria-selected') === 'true') stateTokens.push('selected');
+      if (attr('aria-pressed') === 'true') stateTokens.push('pressed');
+      if (attr('aria-invalid') === 'true') stateTokens.push('invalid');
+      const expandedAttr = typeof el.getAttribute === 'function' ? el.getAttribute('aria-expanded') : null;
+      if (expandedAttr === 'true') stateTokens.push('expanded');
+      else if (expandedAttr === 'false') stateTokens.push('collapsed');
+
+      const fieldKind = this.computeFieldKind(el, tag, type);
+      const proxyFieldKind = proxy ? this.computeFieldKind(proxy, proxyTag, proxyType) : undefined;
+      const isMasked = Boolean((fieldKind && MASKED_FIELD_KINDS.has(fieldKind)) || (proxyFieldKind && MASKED_FIELD_KINDS.has(proxyFieldKind)));
+      let valueField = '';
+      if (!isMasked) {
+        if (tag === 'select') {
+          valueField = selectedOptionText(el);
+        } else if (tag === 'input' || tag === 'textarea') {
+          if (type === 'checkbox' || type === 'radio') {
+            valueField = attr('value');
+          } else if (type !== 'hidden' && type !== 'file' && type !== 'password' && type !== 'submit' && type !== 'button' && type !== 'reset' && type !== 'image') {
+            const rawVal = 'value' in el && typeof el.value === 'string' ? el.value : attr('value');
+            valueField = rawVal ? rawVal.slice(0, 80) : '';
+          }
+        }
+      }
+
       const buttonValue = tag === 'input' && (type === 'submit' || type === 'button' || type === 'reset') && 'value' in el && typeof el.value === 'string'
         ? el.value
         : '';
       const sibLabel = siblingLabelText(el, tag, type);
       const fields: FindFields = {
         text: [visibleElementText(el), buttonValue, sibLabel].filter(Boolean).join(' '),
-        ariaLabel: [attr('aria-label'), associatedLabelText(el), sibLabel].filter(Boolean).join(' '),
+        ariaLabel: [attr('aria-label'), proxyAttr('aria-label'), associatedLabelText(el), sibLabel].filter(Boolean).join(' '),
         placeholder: attr('placeholder'),
-        name: attr('name'),
+        name: [attr('name'), proxyAttr('name')].filter(Boolean).join(' '),
         title: attr('title'),
         alt: [attr('alt'), ...childImgAltTexts(el), ...childSvgIconHints(el, win)].filter(Boolean).join(' '),
         hrefPath,
-        role: this.computeRole(el, tag, type)
+        role: [this.computeRole(el, tag, type), proxy ? this.computeRole(proxy, proxyTag, proxyType) : ''].filter(Boolean).join(' '),
+        id: [el.id || attr('id'), attr('for'), proxy ? (proxy.id || proxyAttr('id')) : ''].filter(Boolean).join(' '),
+        state: stateTokens.join(' '),
+        value: valueField
       };
       return { item: el, fields, inViewport: pos.inViewport, distance: pos.distance };
     });

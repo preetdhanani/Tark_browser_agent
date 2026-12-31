@@ -124,6 +124,29 @@ const CASES: Array<{ name: string; spec: { tag: string; attrs?: Record<string, s
   { name: 'contenteditable digit otp', spec: { tag: 'div', editable: true, attrs: { 'aria-label': '6-digit code' } } },
   { name: 'role textbox card', spec: { tag: 'div', attrs: { role: 'textbox', 'aria-label': 'Card number' } } },
   { name: 'non-input button aria-label card stays undefined', spec: { tag: 'button', attrs: { 'aria-label': 'Card number' } } },
+  { name: 'attribute_code is text', spec: { tag: 'input', attrs: { name: 'attribute_code' } } },
+  { name: 'qualified filter attribute_code is text', spec: { tag: 'input', attrs: { name: 'attribute_code', id: 'attributeGrid_filter_attribute_code' } } },
+  { name: 'bracketed filter attribute_code is text', spec: { tag: 'input', attrs: { name: 'filter[attribute_code]' } } },
+  { name: 'dotted attribute.code is text', spec: { tag: 'input', attrs: { name: 'attribute.code' } } },
+  { name: 'tax_code is text', spec: { tag: 'input', attrs: { name: 'tax_code' } } },
+  { name: 'otp cross-attribute bare code', spec: { tag: 'input', attrs: { name: 'x2', placeholder: 'Code' } } },
+  { name: 'otp code_input', spec: { tag: 'input', attrs: { name: 'code_input' } } },
+  { name: 'otp auth.code', spec: { tag: 'input', attrs: { name: 'auth.code' } } },
+  { name: 'otp attribute_code with enter code placeholder', spec: { tag: 'input', attrs: { name: 'attribute_code', placeholder: 'Enter code' } } },
+  { name: 'checkbox name=code stays undefined', spec: { tag: 'input', attrs: { type: 'checkbox', name: 'code', id: 'id_707', value: 'bestsellers' } } },
+  { name: 'checkbox show password stays undefined', spec: { tag: 'input', attrs: { type: 'checkbox', 'aria-label': 'Show password' } } },
+  { name: 'checkbox remember_card stays undefined', spec: { tag: 'input', attrs: { type: 'checkbox', name: 'remember_card' } } },
+  { name: 'radio payment_method card stays undefined', spec: { tag: 'input', attrs: { type: 'radio', name: 'payment_method', 'aria-label': 'Card number' } } },
+  { name: 'submit verify code stays undefined', spec: { tag: 'input', attrs: { type: 'submit', value: 'Verify code' } } },
+  { name: 'button card number stays undefined', spec: { tag: 'input', attrs: { type: 'button', value: 'Card number' } } },
+  { name: 'reset password stays undefined', spec: { tag: 'input', attrs: { type: 'reset', value: 'Reset password' } } },
+  { name: 'hidden csrf_token stays undefined', spec: { tag: 'input', attrs: { type: 'hidden', name: 'csrf_token', value: 'abc' } } },
+  { name: 'file verification_doc stays undefined', spec: { tag: 'input', attrs: { type: 'file', name: 'verification_doc' } } },
+  { name: 'image card alt stays undefined', spec: { tag: 'input', attrs: { type: 'image', alt: 'Pay with card' } } },
+  { name: 'range code stays undefined', spec: { tag: 'input', attrs: { type: 'range', name: 'code' } } },
+  { name: 'color card_color stays undefined', spec: { tag: 'input', attrs: { type: 'color', name: 'card_color' } } },
+  { name: 'number otp_code stays otp', spec: { tag: 'input', attrs: { type: 'number', name: 'otp_code' } } },
+  { name: 'tel cc-number stays cc', spec: { tag: 'input', attrs: { type: 'tel', name: 'cc-number' } } },
 ];
 
 test('the content.js classifier matches perception.ts computeFieldKind on every case', async () => {  for (const { name, spec } of CASES) {
@@ -268,4 +291,95 @@ test('C2: accessible labels, placeholders, titles, aria-labelledby and non-input
   assert.equal(computeFieldKind(withDoc({ tag: 'div', editable: true, attrs: { 'aria-label': 'API token' } }), 'div', ''), 'otp');
   assert.equal(computeFieldKind(withDoc({ tag: 'div', attrs: { role: 'textbox', 'aria-label': 'Card number' } }), 'div', ''), 'cc');
   assert.equal(computeFieldKind(withDoc({ tag: 'button', attrs: { 'aria-label': 'Card number' } }), 'button', ''), undefined);
+});
+
+const BENIGN_DOMAIN_CODE_CASES: Array<{ spec: { tag: string; attrs?: Record<string, string> }; kind: string; why: string }> = [
+  { spec: { tag: 'input', attrs: { name: 'attribute_code' } }, kind: 'text', why: 'attribute_code is a qualified domain code' },
+  { spec: { tag: 'input', attrs: { name: 'attribute_code', id: 'attributeGrid_filter_attribute_code' } }, kind: 'text', why: 'each evidence piece has a domain qualifier before code' },
+  { spec: { tag: 'input', attrs: { name: 'tax_code' } }, kind: 'text', why: 'tax_code is fillable' },
+  { spec: { tag: 'input', attrs: { name: 'store_code' } }, kind: 'text', why: 'store_code is fillable' },
+  { spec: { tag: 'input', attrs: { name: 'category_code' } }, kind: 'text', why: 'category_code is fillable' },
+  { spec: { tag: 'input', attrs: { name: 'gl_code' } }, kind: 'text', why: 'gl_code is fillable' },
+  { spec: { tag: 'input', attrs: { name: 'hs_code' } }, kind: 'text', why: 'hs_code is fillable' },
+  { spec: { tag: 'input', attrs: { name: 'carrier_code' } }, kind: 'text', why: 'carrier_code is fillable' },
+  { spec: { tag: 'input', attrs: { name: 'project_code' } }, kind: 'text', why: 'project_code is fillable' },
+  { spec: { tag: 'input', attrs: { name: 'locale_code' } }, kind: 'text', why: 'locale_code is fillable' },
+  { spec: { tag: 'input', attrs: { name: 'reason_code' } }, kind: 'text', why: 'reason_code is fillable' },
+  { spec: { tag: 'input', attrs: { name: 'dial_code' } }, kind: 'text', why: 'dial_code is fillable' },
+  { spec: { tag: 'input', attrs: { name: 'filter[attribute_code]' } }, kind: 'text', why: 'bracketed attribute_code stays fillable' },
+  { spec: { tag: 'input', attrs: { name: 'attribute.code' } }, kind: 'text', why: 'dotted attribute.code stays fillable' },
+];
+
+test('benign domain *_code fields classify as text when every code piece is domain-qualified', () => {
+  for (const { spec, kind, why } of BENIGN_DOMAIN_CODE_CASES) {
+    const el = domEl(spec);
+    const got = computeFieldKind(el, spec.tag, spec.attrs?.type ?? '');
+    assert.equal(got, kind, `${JSON.stringify(spec.attrs)}: ${why} (got ${JSON.stringify(got)})`);
+  }
+});
+
+const OTP_SECURITY_REGRESSION_CASES: Array<{ spec: { tag: string; attrs?: Record<string, string> }; why: string }> = [
+  { spec: { tag: 'input', attrs: { name: 'code' } }, why: 'bare name=code stays masked' },
+  { spec: { tag: 'input', attrs: { name: 'code', id: 'input_1' } }, why: 'generic id cannot qualify bare name=code' },
+  { spec: { tag: 'input', attrs: { name: 'x2', placeholder: 'Code' } }, why: 'cross-attribute join cannot qualify bare placeholder=Code' },
+  { spec: { tag: 'input', attrs: { name: 'field_1', id: 'code' } }, why: 'generic name cannot qualify bare id=code' },
+  { spec: { tag: 'input', attrs: { placeholder: 'Enter code' } }, why: 'generic prompt verb enter cannot qualify code' },
+  { spec: { tag: 'input', attrs: { placeholder: 'Enter 6-digit code' } }, why: '6-digit code is an OTP' },
+  { spec: { tag: 'input', attrs: { name: 'code_1' } }, why: 'numeric suffix code_1 is unqualified' },
+  { spec: { tag: 'input', attrs: { name: 'code_input' } }, why: 'code_input must not be treated as a code editor' },
+  { spec: { tag: 'input', attrs: { name: 'reset_code' } }, why: 'reset_code is a security code' },
+  { spec: { tag: 'input', attrs: { name: 'recovery_code' } }, why: 'recovery_code is a security code' },
+  { spec: { tag: 'input', attrs: { name: 'backup_code' } }, why: 'backup_code is a security code' },
+  { spec: { tag: 'input', attrs: { name: 'auth_code' } }, why: 'auth_code is a security code' },
+  { spec: { tag: 'input', attrs: { name: 'auth.code' } }, why: 'auth.code is a security code' },
+  { spec: { tag: 'input', attrs: { name: 'login_code' } }, why: 'login_code is a security code' },
+  { spec: { tag: 'input', attrs: { name: 'confirmation_code' } }, why: 'confirmation_code is a security code' },
+  { spec: { tag: 'input', attrs: { name: '2fa_code' } }, why: '2fa_code is a security code' },
+  { spec: { tag: 'input', attrs: { name: 'mfa_code' } }, why: 'mfa_code is a security code' },
+  { spec: { tag: 'input', attrs: { name: 'totp_code' } }, why: 'totp_code is a security code' },
+  { spec: { tag: 'input', attrs: { name: 'sms_code' } }, why: 'sms_code is a security code' },
+  { spec: { tag: 'input', attrs: { name: 'email_code' } }, why: 'email_code is a security code' },
+  { spec: { tag: 'input', attrs: { name: 'device_code' } }, why: 'device_code is a security code' },
+  { spec: { tag: 'input', attrs: { name: 'attribute_code', autocomplete: 'one-time-code' } }, why: 'one-time-code autocomplete overrides benign name' },
+  { spec: { tag: 'input', attrs: { name: 'attribute_code', placeholder: 'Enter code' } }, why: 'unqualified placeholder forces fail-closed to otp' },
+  { spec: { tag: 'input', attrs: { name: 'promo_code', placeholder: 'Code' } }, why: 'bare Code in another attribute forces fail-closed to otp' },
+  { spec: { tag: 'input', attrs: { name: 'reset_code', id: 'promo_code' } }, why: 'explicit security code overrides benign qualifier in another attribute' },
+  { spec: { tag: 'input', attrs: { name: 'auth.code', id: 'store_code' } }, why: 'dotted auth.code overrides benign qualifier in another attribute' },
+];
+
+test('security-regression guards: bare, generic, and explicit OTP/security code fields stay masked as otp', () => {
+  for (const { spec, why } of OTP_SECURITY_REGRESSION_CASES) {
+    const el = domEl(spec);
+    const got = computeFieldKind(el, spec.tag, spec.attrs?.type ?? '');
+    assert.equal(got, 'otp', `${JSON.stringify(spec.attrs)}: ${why} (got ${JSON.stringify(got)})`);
+  }
+});
+
+test('all 10 non-text input types return undefined while text/omitted/number/tel/password/contenteditable keep masked kinds', () => {
+  const nonTextSpecs: Array<{ tag: string; attrs?: Record<string, string>; value?: string }> = [
+    { tag: 'input', attrs: { type: 'checkbox', name: 'code', id: 'id_707' }, value: 'bestsellers' },
+    { tag: 'input', attrs: { type: 'checkbox', 'aria-label': 'Show password' } },
+    { tag: 'input', attrs: { type: 'checkbox', name: 'remember_card' } },
+    { tag: 'input', attrs: { type: 'radio', name: 'payment_method', 'aria-label': 'Card number' } },
+    { tag: 'input', attrs: { type: 'submit', value: 'Verify code' } },
+    { tag: 'input', attrs: { type: 'button', value: 'Card number' } },
+    { tag: 'input', attrs: { type: 'reset', value: 'Reset password' } },
+    { tag: 'input', attrs: { type: 'hidden', name: 'csrf_token', value: 'abc' } },
+    { tag: 'input', attrs: { type: 'file', name: 'verification_doc' } },
+    { tag: 'input', attrs: { type: 'image', alt: 'Pay with card' } },
+    { tag: 'input', attrs: { type: 'range', name: 'code' } },
+    { tag: 'input', attrs: { type: 'color', name: 'card_color' } },
+  ];
+  for (const spec of nonTextSpecs) {
+    const el = domEl(spec);
+    assert.equal(computeFieldKind(el, 'input', spec.attrs?.type ?? ''), undefined, `explicit type ${spec.attrs?.type}`);
+    assert.equal(computeFieldKind(el, 'input', ''), undefined, `empty type arg fallback ${spec.attrs?.type}`);
+  }
+
+  assert.equal(computeFieldKind(domEl({ tag: 'input', attrs: { type: 'text', name: 'otp_code' } }), 'input', 'text'), 'otp');
+  assert.equal(computeFieldKind(domEl({ tag: 'input', attrs: { name: 'code' } }), 'input', ''), 'otp');
+  assert.equal(computeFieldKind(domEl({ tag: 'input', attrs: { type: 'number', name: 'otp_code' } }), 'input', 'number'), 'otp');
+  assert.equal(computeFieldKind(domEl({ tag: 'input', attrs: { type: 'tel', name: 'cc-number' } }), 'input', 'tel'), 'cc');
+  assert.equal(computeFieldKind(domEl({ tag: 'input', attrs: { type: 'password' } }), 'input', 'password'), 'password');
+  assert.equal(computeFieldKind(domEl({ tag: 'div', editable: true, attrs: { 'aria-label': 'Verification code' } }), 'div', ''), 'otp');
 });

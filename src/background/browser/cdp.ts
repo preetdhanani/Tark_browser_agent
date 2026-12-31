@@ -14,6 +14,7 @@ export interface AttachedTabInfo {
   attachedAt: number;
   lastUsedAt?: number;
   userDetached?: boolean;
+  windowId?: number;
 }
 
 export interface HandledDialog {
@@ -59,6 +60,7 @@ export class CDPManager {
   private inAttach = new Set<number>();
   private detachSeq = new Map<number, number>();
   private attachControllers = new Map<number, AbortController>();
+  private settledWindows = new Set<number>();
 
   constructor(options: CDPManagerOptions = {}) {
     this.attachTimeoutMs = options.attachTimeoutMs ?? DEFAULT_ATTACH_TIMEOUT_MS;
@@ -88,6 +90,7 @@ export class CDPManager {
               info.userDetached = true;
             } else {
               this.attachedTabs.delete(source.tabId);
+              this.clearSettledWindowIfUnused(info.windowId);
             }
           }
         }
@@ -254,7 +257,7 @@ export class CDPManager {
         Logger.debug('CDP', 'Page.enable skipped', error);
       }
 
-      await this.waitForYellowBarSettle(tabId, attachSignal);
+      const windowId = await this.waitForYellowBarSettle(tabId, attachSignal);
 
       if (attachSignal.aborted || (this.detachSeq.get(tabId) ?? 0) !== seq) {
         await Promise.resolve(chrome.debugger.detach(target)).catch(() => undefined);
@@ -265,13 +268,13 @@ export class CDPManager {
       this.detachedMidAttach.delete(tabId);
       if (endedReason !== undefined) {
         if (endedReason === 'canceled_by_user') {
-          this.attachedTabs.set(tabId, { attachedAt: Date.now(), userDetached: true });
+          this.attachedTabs.set(tabId, { attachedAt: Date.now(), userDetached: true, windowId });
           return;
         }
         throw new Error(`Debugger detached from the tab while attaching (${endedReason}).`);
       }
       const now = Date.now();
-      this.attachedTabs.set(tabId, { attachedAt: now, lastUsedAt: now });
+      this.attachedTabs.set(tabId, { attachedAt: now, lastUsedAt: now, windowId });
       return;
     }
   }
@@ -300,7 +303,9 @@ export class CDPManager {
       this.attachControllers.delete(tabId);
       controller.abort(new Error('Debugger detached while attaching.'));
     }
+    const prev = this.attachedTabs.get(tabId);
     this.attachedTabs.delete(tabId);
+    this.clearSettledWindowIfUnused(prev?.windowId);
     this.recentDialogs.delete(tabId);
 
     if (!this.hasDebugger()) {
@@ -412,15 +417,27 @@ export class CDPManager {
     }
   }
 
-  private async waitForYellowBarSettle(tabId: number, signal?: AbortSignal): Promise<void> {
-    if (signal?.aborted) return;
-    if (typeof chrome === 'undefined' || !chrome.scripting || !chrome.scripting.executeScript) {
+  private clearSettledWindowIfUnused(windowId: number | undefined): void {
+    if (windowId === undefined) {
+      if (this.attachedTabs.size === 0) this.settledWindows.clear();
       return;
     }
-    if (this.attachedTabs.size > 0) return;
+    for (const info of this.attachedTabs.values()) {
+      if (!info.userDetached && info.windowId === windowId) return;
+    }
+    this.settledWindows.delete(windowId);
+  }
+
+  private async waitForYellowBarSettle(tabId: number, signal?: AbortSignal): Promise<number | undefined> {
+    if (signal?.aborted) return undefined;
+    if (typeof chrome === 'undefined' || !chrome.scripting || !chrome.scripting.executeScript) {
+      return undefined;
+    }
     const tab = await getTab(tabId);
-    if (signal?.aborted) return;
-    if (tab && tab.active === false) return;
+    if (signal?.aborted) return undefined;
+    const windowId = tab?.windowId ?? 0;
+    if (tab && tab.active === false) return windowId;
+    if (this.settledWindows.has(windowId)) return windowId;
 
     const readHeight = async (): Promise<number> => {
       if (signal?.aborted) return 0;
@@ -456,20 +473,28 @@ export class CDPManager {
     };
 
     const initialHeight = await readHeight();
-    if (initialHeight === 0 || signal?.aborted) return;
+    if (initialHeight === 0 || signal?.aborted) return windowId;
 
     const start = Date.now();
     const TIMEOUT_MS = 1500;
+    let sawShrink = false;
+    let lastHeight = initialHeight;
 
     while (!signal?.aborted && Date.now() - start < TIMEOUT_MS) {
       await this.sleepDelay(100, signal);
-      if (signal?.aborted) return;
+      if (signal?.aborted) return windowId;
       const current = await readHeight();
       if (current > 0 && current < initialHeight) {
-        await this.sleepDelay(250, signal);
-        return;
+        sawShrink = true;
       }
+      if (sawShrink && current > 0 && current === lastHeight) {
+        this.settledWindows.add(windowId);
+        return windowId;
+      }
+      if (current > 0) lastHeight = current;
     }
+    if (!signal?.aborted) this.settledWindows.add(windowId);
+    return windowId;
   }
 }
 

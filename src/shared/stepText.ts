@@ -73,6 +73,12 @@ export function describeStep(tool: string, args: JsonObject = {}, label = ''): s
       what = args.element_id !== undefined && args.element_id !== null ? `Reading the text of ${element(args.element_id)}${part}` : `Reading the page text${part}`;
       break;
     }
+    case 'query_table': {
+      const where = args.source === 'saved' ? 'saved records' : 'page tables';
+      const which = typeof args.table === 'number' ? ` #${args.table}` : '';
+      what = `Querying ${where}${which}`;
+      break;
+    }
     case 'web_search': what = `Searching the web for "${short(args.query, 80)}"`; break;
     case 'fetch_url': {
       const partNum = typeof args.part === 'number' ? args.part : 0;
