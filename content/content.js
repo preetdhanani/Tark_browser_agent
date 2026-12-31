@@ -1270,6 +1270,115 @@
     };
   }
 
+  function nextComposedAncestor(node) {
+    if (!node) return null;
+    if (node.assignedSlot) return node.assignedSlot;
+    if (node.parentElement) return node.parentElement;
+    if (node.parentNode && node.parentNode.host) return node.parentNode.host;
+    return node.parentNode || null;
+  }
+
+  function parseOpacity(style) {
+    if (!style || style.opacity === undefined || style.opacity === null) return null;
+    const raw = String(style.opacity).trim();
+    if (!raw) return null;
+    const value = Number(raw);
+    return Number.isFinite(value) ? value : null;
+  }
+
+  const LABEL_ANCESTOR_BLOCK_ROLES = new Set(['button', 'link', 'menuitem', 'tab']);
+
+  function isContentEditableNode(node) {
+    if (node.isContentEditable === true) return true;
+    if (typeof node.getAttribute !== 'function') return false;
+    const ce = node.getAttribute('contenteditable');
+    if (ce === null) return false;
+    const lowerCe = String(ce).toLowerCase();
+    return lowerCe === '' || lowerCe === 'true' || lowerCe === 'plaintext-only';
+  }
+
+  function isInteractiveLabelNode(node) {
+    if (!node || node.nodeType !== 1) return false;
+    if (isInteractiveSelf(node)) return true;
+    const tag = String(node.tagName || '').toUpperCase();
+    if (tag === 'SUMMARY' || isContentEditableNode(node)) return true;
+    if (typeof node.getAttribute === 'function') {
+      const ti = node.getAttribute('tabindex');
+      if (ti !== null && String(ti).trim() !== '') {
+        const parsed = Number(ti);
+        if (Number.isFinite(parsed) && parsed >= 0) return true;
+      }
+    }
+    return false;
+  }
+
+  function isUnsafeLabelContext(lbl) {
+    let cur = lbl;
+    for (let depth = 0; cur && depth < 512; depth++) {
+      const tag = String(cur.tagName || '').toUpperCase();
+      if (tag === 'BODY' || tag === 'HTML') return false;
+      if (tag === 'A' || tag === 'BUTTON' || tag === 'SUMMARY' || isContentEditableNode(cur)) return true;
+      if (typeof cur.getAttribute === 'function') {
+        const role = String(cur.getAttribute('role') || '').trim().toLowerCase();
+        if (role && LABEL_ANCESTOR_BLOCK_ROLES.has(role)) return true;
+      }
+      cur = nextComposedAncestor(cur);
+    }
+    return Boolean(cur);
+  }
+
+  function isTransparentCheckable(el) {
+    if (!el || String(el.tagName || '').toLowerCase() !== 'input') return false;
+    const type = String((typeof el.getAttribute === 'function' ? el.getAttribute('type') : '') || el.type || '').toLowerCase();
+    if (type !== 'checkbox' && type !== 'radio') return false;
+    if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return false;
+    let style;
+    try { style = window.getComputedStyle(el); } catch { return false; }
+    const opacity = parseOpacity(style);
+    return opacity !== null && opacity >= 0 && opacity < 0.1;
+  }
+
+  function isSafeLabelHit(target, lbl, hit) {
+    if (!hit) return false;
+    if (hit === target) return true;
+    if (!isLabelForTarget(target, hit)) return false;
+    if (hit !== lbl && !composedContains(lbl, hit)) return false;
+    let node = hit;
+    for (let depth = 0; node && node !== lbl && depth < 64; depth++) {
+      if (isInteractiveLabelNode(node)) return false;
+      node = nextComposedAncestor(node);
+    }
+    return node === lbl;
+  }
+
+  function resolveLabelPoint(el) {
+    if (!isTransparentCheckable(el)) return null;
+    const labels = el.labels;
+    if (!labels || typeof labels.length !== 'number' || labels.length === 0) return null;
+    for (let i = 0; i < labels.length; i++) {
+      const lbl = labels[i];
+      if (!lbl || lbl.control !== el || typeof lbl.getBoundingClientRect !== 'function') continue;
+      if (isUnsafeLabelContext(lbl)) continue;
+      if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+        let lblStyle;
+        try { lblStyle = window.getComputedStyle(lbl); } catch { continue; }
+        if (!lblStyle || lblStyle.display === 'none' || lblStyle.visibility === 'hidden' || lblStyle.pointerEvents === 'none') continue;
+        const lblOpacity = parseOpacity(lblStyle);
+        if (lblOpacity !== null && lblOpacity < 0.1) continue;
+      }
+      const lr = lbl.getBoundingClientRect();
+      if (!lr || lr.width <= 0 || lr.height <= 0) continue;
+      const lx = Math.round(lr.left + lr.width / 2);
+      const ly = Math.round(lr.top + lr.height / 2);
+      const initialLabelHit = deepElementFromPoint(lx, ly);
+      const labelHit = initialLabelHit ? pierceNonBlockingHit(lx, ly, initialLabelHit) : null;
+      if (isSafeLabelHit(el, lbl, labelHit)) {
+        return { x: lx, y: ly, element: lbl };
+      }
+    }
+    return null;
+  }
+
   chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     const { action, payload } = request;
 
@@ -1316,7 +1425,6 @@
           });
         }
 
-        const nextComposedAncestor = (node) => node.assignedSlot || node.parentElement || (node.parentNode && node.parentNode.host ? node.parentNode.host : null);
         const el = resolved.element;
         const savedWinX = typeof window.scrollX === 'number' ? window.scrollX : null;
         const savedWinY = typeof window.scrollY === 'number' ? window.scrollY : null;
@@ -1384,20 +1492,27 @@
               restoreScroll();
               return sendResponse({ success: false, error: `Element [${payload?.element_id}] has zero size.` });
             }
-            const x = Math.round(rect.left + rect.width / 2);
-            const y = Math.round(rect.top + rect.height / 2);
+            let x = Math.round(rect.left + rect.width / 2);
+            let y = Math.round(rect.top + rect.height / 2);
+            let clickTarget = el;
 
             const initialHit = deepElementFromPoint(x, y);
             const hit = initialHit && !isAcceptedHit(el, initialHit) ? pierceNonBlockingHit(x, y, initialHit) : initialHit;
 
             if (hit && !isAcceptedHit(el, hit)) {
-              restoreScroll();
-              const obscuredBy = describeElement(hit);
-              return sendResponse({
-                success: false,
-                obscuredBy,
-                error: `Element [${payload?.element_id}] is covered by <${obscuredBy}>.`
-              });
+              const labelPoint = resolveLabelPoint(el);
+              if (!labelPoint) {
+                restoreScroll();
+                const obscuredBy = describeElement(hit);
+                return sendResponse({
+                  success: false,
+                  obscuredBy,
+                  error: `Element [${payload?.element_id}] is covered by <${obscuredBy}>.`
+                });
+              }
+              x = labelPoint.x;
+              y = labelPoint.y;
+              clickTarget = labelPoint.element;
             }
 
             const tag = el.tagName ? el.tagName.toLowerCase() : '';
@@ -1407,7 +1522,7 @@
 
             if (window.actionExecutor) {
               if (typeof window.actionExecutor.highlightElement === 'function') {
-                window.actionExecutor.highlightElement(el);
+                window.actionExecutor.highlightElement(clickTarget);
               }
               if (typeof window.actionExecutor.animateCursor === 'function') {
                 window.actionExecutor.animateCursor(x, y);
