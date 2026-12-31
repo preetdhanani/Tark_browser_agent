@@ -187,13 +187,13 @@ export const TARK_TOOLS: Array<ToolDef> = [
   },
   {
     name: 'type',
-    description: 'Type text into a field, select an option in a <select> dropdown, or set a date/time/color picker. By default mode="replace" selects everything first and replaces it (pass text="" to clear); mode="append" moves to the end and adds text; mode="insert" types at the current cursor/selection without selecting all. With element_id it clicks that field first. Without element_id it types into the focused element. Set submit=true to press Enter after typing. The result reads the field back.',
+    description: 'Type text into a field, select an option in a <select> dropdown, or set a date/time/color picker. By default mode="replace" selects everything first and replaces it (pass text="" to clear a text field); mode="append" moves to the end and adds text, or on <select multiple> adds an option without clearing existing selections; mode="insert" types at the current cursor/selection without selecting all. With element_id it clicks that field first. Without element_id it types into the focused element. Set submit=true to press Enter after typing. The result reads the field back.',
     inputSchema: { 
       type: 'object', 
       properties: { 
         element_id: { type: 'number', minimum: 1, description: 'Positive integer field ID from get_page_elements or find (never a text query). Leave it out to type into the focused element' },
         text: { type: 'string' },
-        mode: { type: 'string', enum: ['replace', 'append', 'insert'], default: 'replace', description: 'replace (default) the whole content, append at the end, or insert at the current cursor' },
+        mode: { type: 'string', enum: ['replace', 'append', 'insert'], default: 'replace', description: 'replace (default) the whole text or pick one option, append at the end (or add an option on <select multiple>), or insert at the current cursor' },
         submit: { type: 'boolean', default: false },
         reason: { type: 'string', description: REASON_TEXT }
       }, 

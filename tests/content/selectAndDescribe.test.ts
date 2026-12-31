@@ -7,7 +7,7 @@ import {
   selectedOptionLabels,
   selectedOptionText,
 } from '../../src/content/perception.ts';
-import { describeElement, execute, readableText, setFieldValue } from '../../src/content/actions.ts';
+import { describeElement, doType, execute, readableText, setFieldValue } from '../../src/content/actions.ts';
 import { visibleText } from '../../src/content/pageText.ts';
 import { describePointElement } from '../../src/content/screenshotPrivacy.ts';
 import { extractTablesFromDocument } from '../../src/content/tableExtract.ts';
@@ -775,4 +775,153 @@ test('content.js controlSummary observes second selected option changes in selec
   assert.equal(endRes.effect, 'dom_changed');
   assert.match(endRes.detail?.removed ?? '', /\[select select "Tags": Alpha\]/);
   assert.match(endRes.detail?.added ?? '', /\[select select "Tags": Alpha, Gamma\]/);
+});
+
+test('doType on select handles append on multiple, replace, and rejects append on single or insert on select', () => {
+  const makeWritableSelect = (
+    multiple: boolean,
+    opts: Array<{ value: string; text: string; labelAttr?: string; selected?: boolean; disabled?: boolean; disabledAttrOnly?: boolean; groupDisabled?: boolean }>,
+    multipleAttr = multiple
+  ) => {
+    const events: Array<string> = [];
+    const options = opts.map((o) => ({
+      nodeType: 1,
+      tagName: 'OPTION',
+      value: o.value,
+      textContent: o.text,
+      disabled: o.disabledAttrOnly ? undefined : Boolean(o.disabled),
+      selected: Boolean(o.selected),
+      parentElement: o.groupDisabled ? { tagName: 'OPTGROUP', disabled: true, getAttribute: (n: string) => (n === 'disabled' ? '' : null) } : null,
+      getAttribute: (name: string) => {
+        if (name === 'disabled' && (o.disabled || o.disabledAttrOnly)) return '';
+        if (name === 'value') return o.value;
+        if (name === 'label' && o.labelAttr !== undefined) return o.labelAttr;
+        return null;
+      },
+    }));
+    const el: any = {
+      nodeType: 1,
+      tagName: 'SELECT',
+      multiple,
+      options,
+      get selectedIndex() {
+        return options.findIndex((o) => o.selected);
+      },
+      get value() {
+        const idx = options.findIndex((o) => o.selected);
+        return idx >= 0 ? options[idx].value : '';
+      },
+      set value(v: string) {
+        let matched = false;
+        for (const o of options) {
+          if (!matched && o.value === v) {
+            o.selected = true;
+            matched = true;
+          } else {
+            o.selected = false;
+          }
+        }
+      },
+      getAttribute: (name: string) => (name === 'multiple' && multipleAttr ? '' : null),
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 140, height: 80, right: 140, bottom: 80 }),
+      dispatchEvent: (ev: Event) => {
+        events.push(ev.type);
+        return true;
+      },
+      focus: () => {},
+      scrollIntoView: () => {},
+    };
+    return { el, events, selected: () => options.flatMap((o) => (o.selected ? [o.value] : [])), selectedTexts: () => options.flatMap((o) => (o.selected ? [o.textContent] : [])) };
+  };
+
+  const runType = (el: any, text: string, mode: 'replace' | 'append' | 'insert', id: number | '' = 1) =>
+    withGlobals({ window: fakeWin }, () => doType(id, text, false, {
+      doc: { activeElement: el } as unknown as Document,
+      resolveElement: () => el,
+      highlightElement: () => {},
+      showClickEffect: () => {},
+      animateCursor: () => {},
+      describeElement,
+      setFieldValue,
+      doClick: () => ({ success: true }),
+      doType: () => ({ success: true }),
+    }, mode));
+
+  const multi = makeWritableSelect(true, [
+    { value: '1', text: 'Alpha', selected: true },
+    { value: '2', text: '  Beta   Option ' },
+    { value: '3', text: 'Gamma', labelAttr: 'Gamma Label' },
+    { value: '4', text: 'Blocked', disabled: true },
+    { value: '5', text: 'AttrBlocked', disabledAttrOnly: true },
+    { value: '6', text: 'GroupBlocked', groupDisabled: true },
+  ]);
+
+  const appendOk = runType(multi.el, 'beta option', 'append');
+  assert.equal(appendOk.success, true);
+  assert.deepEqual(multi.selected(), ['1', '2']);
+  assert.deepEqual(multi.events, ['input', 'change']);
+
+  const appendDuplicate = runType(multi.el, 'Alpha', 'append');
+  assert.equal(appendDuplicate.success, true);
+  assert.deepEqual(multi.selected(), ['1', '2']);
+  assert.deepEqual(multi.events, ['input', 'change']);
+
+  const appendByLabelAttr = runType(multi.el, 'Gamma Label', 'append');
+  assert.equal(appendByLabelAttr.success, true);
+  assert.deepEqual(multi.selected(), ['1', '2', '3']);
+
+  const emptyTextLabelOnly = makeWritableSelect(true, [
+    { value: 'fr', text: '', labelAttr: 'France' },
+  ]);
+  assert.equal(runType(emptyTextLabelOnly.el, '', 'replace').success, false);
+  assert.equal(runType(emptyTextLabelOnly.el, '   ', 'append').success, false);
+  assert.deepEqual(emptyTextLabelOnly.selected(), []);
+
+  const appendMissing = runType(multi.el, 'Missing', 'append');
+  assert.equal(appendMissing.success, false);
+  assert.match(appendMissing.error ?? '', /Gamma Label/);
+  assert.doesNotMatch(appendMissing.error ?? '', /AttrBlocked|Blocked|GroupBlocked/);
+  assert.deepEqual(multi.selected(), ['1', '2', '3']);
+
+  assert.equal(runType(multi.el, 'Blocked', 'append').success, false);
+  assert.equal(runType(multi.el, 'AttrBlocked', 'append').success, false);
+  assert.equal(runType(multi.el, 'GroupBlocked', 'append').success, false);
+  assert.deepEqual(multi.selected(), ['1', '2', '3']);
+
+  const focusedAppend = makeWritableSelect(true, [
+    { value: 'x', text: 'First', selected: true },
+    { value: 'y', text: 'Second' },
+  ]);
+  assert.equal(runType(focusedAppend.el, 'Second', 'append', '').success, true);
+  assert.deepEqual(focusedAppend.selected(), ['x', 'y']);
+
+  const insertMulti = runType(multi.el, 'Alpha', 'insert');
+  assert.equal(insertMulti.success, false);
+  assert.match(insertMulti.error ?? '', /mode="insert"/);
+  assert.deepEqual(multi.selected(), ['1', '2', '3']);
+
+  const replaceMulti = runType(multi.el, 'Beta Option', 'replace');
+  assert.equal(replaceMulti.success, true);
+  assert.deepEqual(multi.selected(), ['2']);
+
+  const dupValues = makeWritableSelect(true, [
+    { value: 'same', text: 'First Dup', selected: true },
+    { value: 'same', text: 'Second Dup' },
+  ]);
+  assert.equal(runType(dupValues.el, 'Second Dup', 'replace').success, true);
+  assert.deepEqual(dupValues.selectedTexts(), ['Second Dup']);
+
+  const singleWithAttr = makeWritableSelect(false, [
+    { value: 'a', text: 'One', selected: true },
+    { value: 'b', text: 'Two' },
+  ], true);
+  const appendSingle = runType(singleWithAttr.el, 'Two', 'append');
+  assert.equal(appendSingle.success, false);
+  assert.match(appendSingle.error ?? '', /single-select/);
+  assert.deepEqual(singleWithAttr.selected(), ['a']);
+
+  const insertSingle = runType(singleWithAttr.el, 'Two', 'insert');
+  assert.equal(insertSingle.success, false);
+  assert.match(insertSingle.error ?? '', /mode="insert"/);
+  assert.deepEqual(singleWithAttr.selected(), ['a']);
 });

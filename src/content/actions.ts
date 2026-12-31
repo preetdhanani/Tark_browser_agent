@@ -231,30 +231,60 @@ function isDisabledOption(opt: Element): boolean {
   return typeof opt.getAttribute === 'function' && opt.getAttribute('disabled') !== null;
 }
 
+function applySelectOption(el: HTMLSelectElement, str: string, append: boolean): SetFieldValueResult {
+  const multiple = isSelectMultiple(el);
+  if (append && !multiple) {
+    return {
+      success: false,
+      error: 'Cannot use mode="append" on a single-select dropdown; use mode="replace" to choose one option.'
+    };
+  }
+  const allOptions = Array.from(el.options || []);
+  const options = allOptions.filter((o) => !isDisabledOption(o) && !isDisabledOptGroup(o.parentElement));
+  const needle = str.trim().replaceAll(/\s+/g, ' ');
+  const needleLower = needle.toLowerCase();
+  const match =
+    options.find((o) => o.value === str) ||
+    (needle
+      ? options.find((o) => optionDisplayText(o) === needle) ||
+        options.find((o) => optionDisplayText(o).toLowerCase() === needleLower) ||
+        options.find((o) => (o.textContent || '').trim().replaceAll(/\s+/g, ' ').toLowerCase() === needleLower)
+      : undefined);
+  if (!match) {
+    const available: Array<string> = [];
+    for (const o of options) {
+      const label = optionDisplayText(o);
+      if (label) {
+        available.push(label);
+        if (available.length >= 12) break;
+      }
+    }
+    return {
+      success: false,
+      error: `No option matching "${str}" in this dropdown. Available: ${available.join(' | ') || '(none)'}`
+    };
+  }
+  if (append) {
+    if (isOptionSelected(match)) return { success: true };
+    match.selected = true;
+  } else if (multiple) {
+    for (const o of allOptions) {
+      o.selected = o === match;
+    }
+  } else {
+    el.value = match.value;
+  }
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+  return { success: true };
+}
+
 export function setFieldValue(el: Element, text: unknown): SetFieldValueResult {
   const tag = (el.tagName || '').toUpperCase();
   const str = text === null || text === undefined ? '' : String(text);
 
   if (isSelectElement(el)) {
-    const options = Array.from(el.options || []).filter((o) => !o.disabled && !isDisabledOptGroup(o.parentElement));
-    const match =
-      options.find((o) => o.value === str) ||
-      options.find((o) => (o.textContent || '').trim() === str.trim()) ||
-      options.find((o) => (o.textContent || '').trim().toLowerCase() === str.trim().toLowerCase());
-    if (!match) {
-      const available = options
-        .map((o) => (o.textContent || o.value || '').trim())
-        .filter(Boolean)
-        .slice(0, 12);
-      return {
-        success: false,
-        error: `No option matching "${str}" in this dropdown. Available: ${available.join(' | ') || '(none)'}`
-      };
-    }
-    el.value = match.value;
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-    el.dispatchEvent(new Event('change', { bubbles: true }));
-    return { success: true };
+    return applySelectOption(el, str, false);
   }
 
   if (isTextFieldElement(el)) {
@@ -442,32 +472,47 @@ export function doType(
   const effectiveMode = mode === 'append' ? 'append' : mode === 'insert' ? 'insert' : 'replace';
   const rawStr = text === null || text === undefined ? '' : String(text);
   const tag = (el.tagName || '').toUpperCase();
-  let valueToSet = text;
-  if (effectiveMode !== 'replace' && (tag === 'INPUT' || tag === 'TEXTAREA')) {
-    const inputType = tag === 'INPUT' ? String(el.getAttribute('type') || '').toLowerCase() : '';
-    if (!PICKER_INPUT_TYPES.has(inputType) && 'value' in el && typeof el.value === 'string') {
-      const existing = el.value;
-      if (effectiveMode === 'append') {
-        valueToSet = existing + rawStr;
-      } else {
-        let start: number | null = null;
-        let end: number | null = null;
-        try {
-          if ('selectionStart' in el && typeof el.selectionStart === 'number') start = el.selectionStart;
-          if ('selectionEnd' in el && typeof el.selectionEnd === 'number') end = el.selectionEnd;
-        } catch {
-          start = null;
-        }
-        valueToSet = start !== null ? existing.slice(0, start) + rawStr + existing.slice(end ?? start) : existing + rawStr;
-      }
+  if (isSelectElement(el) && effectiveMode !== 'replace') {
+    if (effectiveMode === 'insert') {
+      return {
+        success: false,
+        error: isSelectMultiple(el)
+          ? 'Cannot use mode="insert" on a <select> dropdown; use mode="replace" or mode="append".'
+          : 'Cannot use mode="insert" on a single-select dropdown; use mode="replace".'
+      };
     }
-  } else if (effectiveMode !== 'replace' && 'isContentEditable' in el && el.isContentEditable) {
-    valueToSet = `${el.textContent || ''}${rawStr}`;
-  }
+    const applied = applySelectOption(el, rawStr, true);
+    if (!applied.success) {
+      return { success: false, error: applied.error };
+    }
+  } else {
+    let valueToSet = text;
+    if (effectiveMode !== 'replace' && (tag === 'INPUT' || tag === 'TEXTAREA')) {
+      const inputType = tag === 'INPUT' ? String(el.getAttribute('type') || '').toLowerCase() : '';
+      if (!PICKER_INPUT_TYPES.has(inputType) && 'value' in el && typeof el.value === 'string') {
+        const existing = el.value;
+        if (effectiveMode === 'append') {
+          valueToSet = existing + rawStr;
+        } else {
+          let start: number | null = null;
+          let end: number | null = null;
+          try {
+            if ('selectionStart' in el && typeof el.selectionStart === 'number') start = el.selectionStart;
+            if ('selectionEnd' in el && typeof el.selectionEnd === 'number') end = el.selectionEnd;
+          } catch {
+            start = null;
+          }
+          valueToSet = start !== null ? existing.slice(0, start) + rawStr + existing.slice(end ?? start) : existing + rawStr;
+        }
+      }
+    } else if (effectiveMode !== 'replace' && 'isContentEditable' in el && el.isContentEditable) {
+      valueToSet = `${el.textContent || ''}${rawStr}`;
+    }
 
-  const applied = context.setFieldValue(el, valueToSet);
-  if (!applied.success) {
-    return { success: false, error: applied.error };
+    const applied = context.setFieldValue(el, valueToSet);
+    if (!applied.success) {
+      return { success: false, error: applied.error };
+    }
   }
 
   if (submit) {
